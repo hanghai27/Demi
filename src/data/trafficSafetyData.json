@@ -1,0 +1,182 @@
+{
+  "suggestedQuestions": [
+    {
+      "id": "sug-alcohol",
+      "topic": "Nồng độ cồn",
+      "question": "Mức phạt nồng độ cồn?"
+    },
+    {
+      "id": "sug-helmet",
+      "topic": "Mũ bảo hiểm",
+      "question": "Quy định đội mũ bảo hiểm?"
+    },
+    {
+      "id": "sug-underage",
+      "topic": "Độ tuổi lái xe",
+      "question": "Đi xe máy khi chưa đủ tuổi bị phạt bao nhiêu?"
+    },
+    {
+      "id": "sug-crossing",
+      "topic": "Người đi bộ",
+      "question": "Kỹ năng qua đường an toàn?"
+    },
+    {
+      "id": "sug-redlight",
+      "topic": "Tín hiệu đèn",
+      "question": "Mức phạt vượt đèn đỏ?"
+    },
+    {
+      "id": "sug-phone",
+      "topic": "Thiết bị di động",
+      "question": "Dùng điện thoại khi lái xe bị phạt sao?"
+    }
+  ],
+  "legalSources": [
+    {
+      "id": "decree-168-2024",
+      "title": "Nghị định 168/2024/NĐ-CP — Cổng Thông tin điện tử Chính phủ",
+      "url": "https://vanban.chinhphu.vn/?pageid=27160&docid=212167&classid=1&orggroupid=2",
+      "effectiveDate": "2025-01-01"
+    }
+  ],
+  "qaData": [
+    {
+      "id": "greeting",
+      "keywords": [
+        "xin chào",
+        "chào",
+        "chào bạn",
+        "chào buổi sáng",
+        "chào buổi chiều",
+        "chào buổi tối",
+        "hello",
+        "hi",
+        "hey",
+        "alo",
+        "bạn ơi",
+        "chào demi",
+        "bắt đầu"
+      ],
+      "answer": "Xin chào! Mình là Demi, trợ lý thông tin an toàn giao thông. Bạn có thể hỏi về mức phạt, nồng độ cồn, mũ bảo hiểm, độ tuổi và giấy phép lái xe, tốc độ, đèn tín hiệu, tai nạn hoặc kỹ năng đi đường. Gõ /help để xem lệnh học, nhập và xuất dữ liệu."
+    },
+    {
+      "id": "helmet",
+      "keywords": [
+        "mũ bảo hiểm",
+        "đội mũ",
+        "không đội mũ",
+        "cài quai",
+        "quy định đội mũ bảo hiểm",
+        "mức phạt không đội mũ bảo hiểm"
+      ],
+      "answer": "Theo Nghị định xử phạt vi phạm giao thông đường bộ:\n• Người điều khiển hoặc người ngồi trên xe mô tô, xe gắn máy (kể cả xe máy điện) không đội mũ bảo hiểm hoặc đội mũ bảo hiểm nhưng không cài quai đúng quy cách sẽ bị phạt tiền từ 400.000 đồng đến 600.000 đồng.\n• Lưu ý: Hãy chọn mũ có tem kiểm định CR, phần vỏ cứng chịu lực và cài quai vừa khít dưới cằm (chừa khoảng 2 ngón tay)."
+    },
+    {
+      "id": "alcohol",
+      "keywords": [
+        "nồng độ cồn",
+        "uống rượu",
+        "uống bia",
+        "rượu bia",
+        "say xỉn",
+        "mức phạt nồng độ cồn",
+        "nồng độ cồn xe máy",
+        "nồng độ cồn ô tô",
+        "mức 1 nồng độ cồn",
+        "mức 2 nồng độ cồn",
+        "mức 3 nồng độ cồn"
+      ],
+      "answer": "Theo Nghị định 168/2024/NĐ-CP (hiệu lực từ 01/01/2025), mức xử phạt nồng độ cồn:\nXe mô tô, xe gắn máy:\n• Mức 1 (không quá 50 mg/100 ml máu hoặc 0,25 mg/lít khí thở): phạt 2.000.000–3.000.000 đồng, trừ 04 điểm giấy phép lái xe.\n• Mức 2 (trên 50 đến 80 mg/100 ml máu hoặc trên 0,25 đến 0,4 mg/lít khí thở): phạt 6.000.000–8.000.000 đồng, trừ 10 điểm giấy phép lái xe.\n• Mức 3 (trên 80 mg/100 ml máu hoặc trên 0,4 mg/lít khí thở): phạt 8.000.000–10.000.000 đồng, tước giấy phép lái xe 22–24 tháng.\nÔ tô:\n• Mức 1: phạt 6.000.000–8.000.000 đồng, trừ 04 điểm giấy phép lái xe.\n• Mức 2: phạt 18.000.000–20.000.000 đồng, trừ 10 điểm giấy phép lái xe.\n• Mức 3: phạt 30.000.000–40.000.000 đồng, tước giấy phép lái xe 22–24 tháng.\nĐã uống rượu, bia thì không lái xe. Hãy chọn phương tiện thay thế an toàn."
+    },
+    {
+      "id": "underage",
+      "keywords": [
+        "chưa đủ tuổi",
+        "độ tuổi",
+        "dưới 18 tuổi",
+        "dưới 16 tuổi",
+        "học sinh đi xe máy",
+        "đi xe máy khi chưa đủ tuổi",
+        "xe dưới 50cc",
+        "bao nhiêu tuổi được lái xe"
+      ],
+      "answer": "Theo quy định về độ tuổi điều khiển phương tiện:\n• Người đủ 16 tuổi trở lên được điều khiển xe gắn máy dưới 50 cm³.\n• Người đủ 18 tuổi trở lên được điều khiển xe mô tô hai bánh, ba bánh có dung tích xi-lanh từ 50 cm³ trở lên và phải có giấy phép lái xe phù hợp."
+    },
+    {
+      "id": "crossing",
+      "keywords": [
+        "qua đường",
+        "sang đường",
+        "đi bộ",
+        "vạch kẻ đường",
+        "kỹ năng qua đường an toàn"
+      ],
+      "answer": "Kỹ năng qua đường an toàn cho người đi bộ gồm 4 bước:\n1. Đi trên vỉa hè hoặc sát lề đường bên phải, chỉ sang đường tại nơi có vạch kẻ đường, cầu vượt hoặc hầm bộ hành.\n2. Dừng lại ở mép đường, quan sát kỹ cả hai hướng (trái - phải - trái) và chờ đèn tín hiệu dành cho người đi bộ chuyển xanh.\n3. Giơ tay ra hiệu rõ ràng để tài xế dễ nhận biết khi cần qua đường ở nút giao không có đèn.\n4. Đi bộ dứt khoát theo đường thẳng, không vừa đi vừa nhìn điện thoại hoặc chạy băng qua bất ngờ trước đầu xe lớn."
+    },
+    {
+      "id": "redlight",
+      "keywords": ["vượt đèn đỏ", "đèn đỏ", "đèn vàng", "tín hiệu đèn", "không chấp hành đèn tín hiệu"],
+      "answer": "Theo Nghị định 168/2024/NĐ-CP:\n• Xe mô tô, xe gắn máy không chấp hành hiệu lệnh đèn tín hiệu: phạt 4.000.000–6.000.000 đồng, trừ 04 điểm giấy phép lái xe. Nếu gây tai nạn: phạt 10.000.000–14.000.000 đồng, trừ 10 điểm.\n• Ô tô không chấp hành hiệu lệnh đèn tín hiệu: phạt 18.000.000–20.000.000 đồng, trừ 06 điểm giấy phép lái xe."
+    },
+    {
+      "id": "phone",
+      "keywords": ["điện thoại", "nghe điện thoại", "dùng điện thoại", "nhắn tin", "điện thoại xe máy", "điện thoại ô tô"],
+      "answer": "Dùng tay cầm và sử dụng điện thoại khi đang điều khiển xe:\n• Xe mô tô, xe gắn máy: phạt 800.000–1.000.000 đồng, trừ 04 điểm giấy phép lái xe.\n• Ô tô: phạt 4.000.000–6.000.000 đồng, trừ 04 điểm giấy phép lái xe.\nNếu cần sử dụng điện thoại, hãy dừng xe ở nơi an toàn trước."
+    },
+    {
+      "id": "passengers",
+      "keywords": ["chở quá số người", "chở 2 người", "chở hai người", "chở quá người", "xe máy chở người"],
+      "answer": "Theo Nghị định 168/2024/NĐ-CP, người điều khiển xe mô tô, xe gắn máy chở 02 người trên xe bị phạt 400.000–600.000 đồng, trừ các trường hợp chở người bệnh đi cấp cứu, trẻ em dưới 12 tuổi, người già yếu hoặc người khuyết tật."
+    },
+    {
+      "id": "child-front-seat",
+      "keywords": ["trẻ em ngồi phía trước", "trẻ dưới 6 tuổi xe máy", "chở trẻ em xe máy", "trẻ em ngồi trước xe máy"],
+      "answer": "Người điều khiển xe mô tô, xe gắn máy chở trẻ em dưới 06 tuổi ngồi phía trước bị phạt 8.000.000–10.000.000 đồng và bị tước quyền sử dụng giấy phép lái xe từ 10 đến 12 tháng."
+    },
+    {
+      "id": "speeding",
+      "keywords": ["quá tốc độ", "chạy quá tốc độ", "tốc độ xe máy", "vượt tốc độ", "phạt tốc độ"],
+      "answer": "Mức phạt xe mô tô, xe gắn máy chạy quá tốc độ theo thông tin Nghị định 168/2024/NĐ-CP:\n• Quá từ 05 đến dưới 10 km/h: phạt 400.000–600.000 đồng.\n• Quá từ 10 đến 20 km/h: phạt 800.000–1.000.000 đồng, trừ 02 điểm giấy phép lái xe.\n• Quá trên 20 km/h: phạt 6.000.000–8.000.000 đồng, trừ 04 điểm giấy phép lái xe."
+    },
+    {
+      "id": "wrong-way",
+      "keywords": ["đi ngược chiều", "ngược chiều đường một chiều", "biển cấm đi ngược chiều", "phạt đi ngược chiều"],
+      "answer": "Điều khiển xe mô tô, xe gắn máy đi ngược chiều đường một chiều hoặc đường có biển cấm đi ngược chiều bị phạt 4.000.000–6.000.000 đồng và trừ 04 điểm giấy phép lái xe."
+    },
+    {
+      "id": "reckless-driving",
+      "keywords": ["lạng lách", "đánh võng", "rú ga", "nẹt pô", "bóp còi gây ồn"],
+      "answer": "Điều khiển xe mô tô, xe gắn máy lạng lách, đánh võng, rú ga liên tục hoặc bóp còi, nẹt pô gây tiếng ồn bị phạt 8.000.000–10.000.000 đồng và tước quyền sử dụng giấy phép lái xe từ 02 đến 04 tháng."
+    },
+    {
+      "id": "seatbelt",
+      "keywords": ["dây an toàn", "thắt dây an toàn", "không thắt dây", "phạt dây an toàn ô tô"],
+      "answer": "Người điều khiển ô tô và người ngồi trên xe tại vị trí có trang bị dây an toàn nhưng không thắt dây bị phạt 800.000–1.000.000 đồng."
+    },
+    {
+      "id": "highway-stopping",
+      "keywords": ["dừng xe cao tốc", "đỗ xe cao tốc", "dừng đỗ trên cao tốc", "phạt dừng xe cao tốc"],
+      "answer": "Ô tô dừng, đỗ trên đường cao tốc không đúng quy định bị phạt 12.000.000–14.000.000 đồng và trừ 06 điểm giấy phép lái xe."
+    },
+    {
+      "id": "accident-duties",
+      "keywords": ["tai nạn giao thông phải làm gì", "trách nhiệm khi tai nạn", "xử lý khi xảy ra tai nạn", "gặp tai nạn giao thông"],
+      "answer": "Khi xảy ra tai nạn giao thông, người liên quan cần:\n1. Dừng ngay phương tiện và giữ nguyên hiện trường.\n2. Cấp cứu người bị nạn.\n3. Báo ngay cho cơ quan Công an hoặc chính quyền địa phương gần nhất.\n4. Ở lại hiện trường cho đến khi cơ quan có thẩm quyền đến giải quyết."
+    },
+    {
+      "id": "hit-and-run",
+      "keywords": ["gây tai nạn bỏ chạy", "không dừng lại sau tai nạn", "không cứu người bị nạn", "bỏ mặc người bị nạn"],
+      "answer": "Người lái ô tô gây tai nạn giao thông nhưng không dừng lại, không cứu giúp người bị nạn bị phạt 16.000.000–18.000.000 đồng và tước quyền sử dụng giấy phép lái xe từ 06 đến 08 tháng. Khi xảy ra tai nạn, hãy dừng xe, hỗ trợ cấp cứu và báo cơ quan chức năng."
+    },
+    {
+      "id": "safe-distance",
+      "keywords": ["khoảng cách an toàn", "khoảng cách giữa hai xe", "giữ khoảng cách", "khoảng cách tối thiểu"],
+      "answer": "Khoảng cách an toàn tối thiểu giữa hai xe theo tốc độ:\n• Dưới 60 km/h: 35 m.\n• Từ 60 đến 80 km/h: 55 m.\n• Từ 80 đến 100 km/h: 70 m.\n• Từ 100 đến 120 km/h: 100 m.\nHãy tăng khoảng cách khi thời tiết, mặt đường hoặc tầm nhìn không thuận lợi."
+    },
+    {
+      "id": "documents",
+      "keywords": ["giấy tờ", "bằng lái", "giấy phép lái xe", "không có bằng lái", "không mang bằng lái", "bảo hiểm xe", "cà vẹt"],
+      "answer": "Khi điều khiển xe máy tham gia giao thông, bạn cần mang theo đầy đủ (bản giấy hoặc tích hợp hợp lệ trên VNeID):\n1. Giấy phép lái xe phù hợp với loại xe đang điều khiển.\n2. Giấy đăng ký xe.\n3. Giấy chứng nhận bảo hiểm trách nhiệm dân sự bắt buộc còn hiệu lực.\n4. Căn cước công dân.\nMức phạt liên quan đến giấy phép lái xe mô tô, xe gắn máy theo Nghị định 168/2024/NĐ-CP:\n• Không mang theo giấy phép lái xe: phạt 200.000–300.000 đồng.\n• Không có giấy phép lái xe (chưa thi hoặc đã bị thu hồi): phạt 2.000.000–3.000.000 đồng."
+    }
+  ]
+}

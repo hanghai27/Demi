@@ -1,0 +1,457 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import ChatSidebar from './components/ChatSidebar';
+import ChatWindow from './components/ChatWindow';
+import trafficSafetyData from './data/trafficSafetyData.json' with {
+  type: 'json',
+};
+import {
+  findBotResponse,
+  formatMessageTime,
+  getNextStreamIndex,
+} from './utils/chatbotEngine';
+import {
+  clearChatHistory,
+  createKnowledgeExport,
+  getKnowledgeOverrides,
+  KNOWLEDGE_LIMITS,
+  loadCustomKnowledge,
+  loadChatHistory,
+  parseKnowledgeFile,
+  parseKnowledgeImport,
+  saveCustomKnowledge,
+  saveChatHistory,
+} from './utils/chatStorage';
+
+const MAX_IMPORT_SIZE_BYTES = 32 * 1024 * 1024;
+const BASE_DATA_SIGNATURE = JSON.stringify(trafficSafetyData);
+
+export default function App() {
+  const [messages, setMessages] = useState(() => loadChatHistory());
+  const [knowledgeSnapshot, setKnowledgeSnapshot] = useState(() => ({
+    data: trafficSafetyData,
+    signature: BASE_DATA_SIGNATURE,
+  }));
+  const { data: knowledgeData, signature: baseDataSignature } =
+    knowledgeSnapshot;
+  const [customKnowledge, setCustomKnowledge] = useState([]);
+  const [isDataLoading, setIsDataLoading] = useState(true);
+  const [dataLoadError, setDataLoadError] = useState('');
+  const [isTyping, setIsTyping] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  const knowledgeImportInputRef = useRef(null);
+  const thinkingTimerRef = useRef(null);
+  const streamingTimerRef = useRef(null);
+  const activeBotIdRef = useRef(null);
+
+  const clearAllTimers = useCallback(() => {
+    if (thinkingTimerRef.current) {
+      clearTimeout(thinkingTimerRef.current);
+      thinkingTimerRef.current = null;
+    }
+    if (streamingTimerRef.current) {
+      clearInterval(streamingTimerRef.current);
+      streamingTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => clearAllTimers();
+  }, [clearAllTimers]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadLatestKnowledge = async () => {
+      try {
+        const response = await fetch(
+          `${import.meta.env.BASE_URL}trafficSafetyData.json?v=${Date.now()}`,
+          { cache: 'no-store' }
+        );
+        if (!response.ok) {
+          throw new Error(`Tải dữ liệu thất bại (${response.status}).`);
+        }
+
+        const latestData = parseKnowledgeFile(await response.text());
+        const latestSignature = JSON.stringify(latestData);
+
+        if (cancelled) {
+          return;
+        }
+
+        setKnowledgeSnapshot({
+          data: latestData,
+          signature: latestSignature,
+        });
+        setCustomKnowledge(
+          loadCustomKnowledge(
+            undefined,
+            latestSignature,
+            latestData.qaData
+          )
+        );
+      } catch (error) {
+        if (!cancelled) {
+          setCustomKnowledge(
+            loadCustomKnowledge(
+              undefined,
+              BASE_DATA_SIGNATURE,
+              trafficSafetyData.qaData
+            )
+          );
+          setDataLoadError(
+            error instanceof Error ? error.message : 'Lỗi không xác định.'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsDataLoading(false);
+        }
+      }
+    };
+
+    void loadLatestKnowledge();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Tránh ghi localStorage ở mỗi nhịp đánh máy; lưu sau khi phản hồi hoàn tất.
+  useEffect(() => {
+    if (isStreaming) {
+      return;
+    }
+
+    if (messages.length === 0) {
+      clearChatHistory();
+      return;
+    }
+    saveChatHistory(messages);
+  }, [messages, isStreaming]);
+
+  const stopStreamingCleanly = useCallback(() => {
+    clearAllTimers();
+    const activeId = activeBotIdRef.current;
+    if (activeId) {
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id === activeId ? { ...msg, isStreaming: false } : msg
+        )
+      );
+      activeBotIdRef.current = null;
+    }
+    setIsTyping(false);
+    setIsStreaming(false);
+  }, [clearAllTimers]);
+
+  const startTypewriterReply = useCallback(
+    (fullText) => {
+      const botId = `bot-${Date.now()}`;
+      const timestamp = formatMessageTime(new Date());
+      activeBotIdRef.current = botId;
+
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+      if (prefersReducedMotion) {
+        setMessages((prev) => [
+          ...prev,
+          { id: botId, sender: 'bot', text: fullText, time: timestamp, isStreaming: false },
+        ]);
+        activeBotIdRef.current = null;
+        setIsTyping(false);
+        setIsStreaming(false);
+        return;
+      }
+
+      setIsTyping(false);
+      setIsStreaming(true);
+
+      let cursor = getNextStreamIndex(fullText.length, 0, 3);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: botId,
+          sender: 'bot',
+          text: fullText.slice(0, cursor),
+          time: timestamp,
+          isStreaming: cursor < fullText.length,
+        },
+      ]);
+
+      if (cursor >= fullText.length) {
+        activeBotIdRef.current = null;
+        setIsStreaming(false);
+        return;
+      }
+
+      streamingTimerRef.current = setInterval(() => {
+        cursor = getNextStreamIndex(fullText.length, cursor, 3);
+        const done = cursor >= fullText.length;
+
+        setMessages((prev) =>
+          prev.map((msg) =>
+            msg.id === botId
+              ? {
+                  ...msg,
+                  text: fullText.slice(0, cursor),
+                  isStreaming: !done,
+                }
+              : msg
+          )
+        );
+
+        if (done) {
+          clearAllTimers();
+          activeBotIdRef.current = null;
+          setIsStreaming(false);
+        }
+      }, 20);
+    },
+    [clearAllTimers]
+  );
+
+  const appendBotReply = (text) => {
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `bot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        sender: 'bot',
+        text,
+        time: formatMessageTime(new Date()),
+        isStreaming: false,
+      },
+    ]);
+  };
+
+  const handleLearnCommand = (payload) => {
+    const separatorIndex = payload.indexOf('|');
+    if (separatorIndex < 1) {
+      appendBotReply(
+        'Cú pháp: /learn từ khóa 1, từ khóa 2 | nội dung trả lời'
+      );
+      return;
+    }
+
+    const keywords = [
+      ...new Set(
+        payload
+          .slice(0, separatorIndex)
+          .split(',')
+          .map((keyword) => keyword.trim())
+          .filter(Boolean)
+      ),
+    ];
+    const answer = payload.slice(separatorIndex + 1).trim();
+
+    if (
+      keywords.length === 0 ||
+      keywords.length > KNOWLEDGE_LIMITS.maxKeywordsPerEntry ||
+      keywords.some(
+        (keyword) => keyword.length > KNOWLEDGE_LIMITS.maxKeywordLength
+      ) ||
+      !answer ||
+      answer.length > KNOWLEDGE_LIMITS.maxAnswerLength
+    ) {
+      appendBotReply(
+        `Dữ liệu chưa hợp lệ: nhập từ 1 đến ${KNOWLEDGE_LIMITS.maxKeywordsPerEntry} từ khóa (mỗi từ khóa tối đa ${KNOWLEDGE_LIMITS.maxKeywordLength} ký tự) và câu trả lời tối đa ${KNOWLEDGE_LIMITS.maxAnswerLength.toLocaleString('vi-VN')} ký tự.`
+      );
+      return;
+    }
+
+    const entry = {
+      id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      keywords,
+      answer,
+    };
+    const updatedKnowledge = [
+      entry,
+      ...customKnowledge.filter((item) => item.id !== entry.id),
+    ];
+
+    if (
+      !saveCustomKnowledge(updatedKnowledge, undefined, baseDataSignature)
+    ) {
+      appendBotReply(
+        'Không lưu được dữ liệu trên trình duyệt. Hãy kiểm tra dung lượng lưu trữ rồi thử lại.'
+      );
+      return;
+    }
+
+    setCustomKnowledge(updatedKnowledge);
+    appendBotReply(
+      'Đã thêm dữ liệu vào kho cục bộ trên trình duyệt này. Đây không phải huấn luyện mô hình AI; dùng /export để tải dữ liệu và đưa vào dự án.'
+    );
+  };
+
+  const handleKnowledgeImport = async (event) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) {
+      return;
+    }
+
+    try {
+      if (file.size > MAX_IMPORT_SIZE_BYTES) {
+        throw new Error('Tệp vượt quá giới hạn 32 MB.');
+      }
+
+      const importedEntries = parseKnowledgeImport(await file.text());
+      const updatedKnowledge = getKnowledgeOverrides(
+        knowledgeData.qaData,
+        importedEntries
+      );
+
+      if (
+        !saveCustomKnowledge(updatedKnowledge, undefined, baseDataSignature)
+      ) {
+        throw new Error('Không lưu được dữ liệu vào trình duyệt.');
+      }
+
+      setCustomKnowledge(updatedKnowledge);
+      appendBotReply(
+        `Đã nhập ${importedEntries.length} mục và đồng bộ kho dữ liệu cục bộ; dùng /export để tải tệp cập nhật về dự án.`
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Lỗi không xác định.';
+      appendBotReply(`Không nhập được dữ liệu: ${message}`);
+    } finally {
+      input.value = '';
+    }
+  };
+
+  const exportKnowledge = () => {
+    const knowledgeFile = createKnowledgeExport(knowledgeData, customKnowledge);
+    const file = new Blob([JSON.stringify(knowledgeFile, null, 2)], {
+      type: 'application/json',
+    });
+    const fileUrl = URL.createObjectURL(file);
+    const downloadLink = document.createElement('a');
+    downloadLink.href = fileUrl;
+    downloadLink.download = 'trafficSafetyData.json';
+    document.body.appendChild(downloadLink);
+    downloadLink.click();
+    downloadLink.remove();
+    window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
+  };
+
+  const handleImportButtonClick = () => {
+    appendBotReply(
+      'Chọn tệp trafficSafetyData.json có đủ suggestedQuestions, legalSources và qaData để nhập.'
+    );
+    knowledgeImportInputRef.current?.click();
+  };
+
+  const handleExportButtonClick = () => {
+    try {
+      exportKnowledge();
+      appendBotReply(
+        'Đã xuất tệp trafficSafetyData.json. Hãy kiểm tra nội dung trước khi cập nhật dự án.'
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Lỗi không xác định.';
+      appendBotReply(`Không xuất được dữ liệu: ${message}`);
+    }
+  };
+
+  const handleSendMessage = (rawText) => {
+    const cleanText = rawText.trim();
+    if (!cleanText || isTyping || isStreaming || isDataLoading) {
+      return;
+    }
+
+    const userMsg = {
+      id: `user-${Date.now()}`,
+      sender: 'user',
+      text: cleanText,
+      time: formatMessageTime(new Date()),
+    };
+
+    setMessages((prev) => [...prev, userMsg]);
+
+    const command = cleanText.match(/^\/([a-z]+)(?:\s|$)/i)?.[1]?.toLowerCase();
+    if (command) {
+      clearAllTimers();
+      setIsTyping(false);
+      setIsStreaming(false);
+
+      if (command === 'help' || command === 'lenh') {
+        appendBotReply(
+          'Lệnh hỗ trợ:\n/learn từ khóa 1, từ khóa 2 | nội dung trả lời\n/import — chọn trafficSafetyData.json; đồng bộ kho cục bộ theo nội dung tệp\n/export — tải trafficSafetyData.json gồm dữ liệu gốc và dữ liệu đã học\n/help — xem hướng dẫn\n\nDữ liệu /learn chỉ lưu trên trình duyệt hiện tại. Muốn cập nhật GitHub Pages, hãy /export, kiểm tra nội dung rồi đưa tệp vào dự án và deploy lại.'
+        );
+      } else if (command === 'learn') {
+        handleLearnCommand(cleanText.slice(command.length + 1).trim());
+      } else if (command === 'import') {
+        handleImportButtonClick();
+      } else if (command === 'export') {
+        handleExportButtonClick();
+      } else {
+        appendBotReply('Không nhận diện được lệnh. Gõ /help để xem lệnh hỗ trợ.');
+      }
+      return;
+    }
+
+    setIsTyping(true);
+
+    clearAllTimers();
+    thinkingTimerRef.current = setTimeout(() => {
+      const replyText = findBotResponse(cleanText, [
+        ...customKnowledge,
+        ...knowledgeData.qaData,
+      ]);
+      startTypewriterReply(replyText);
+    }, 550);
+  };
+
+  const handleClearHistory = () => {
+    clearAllTimers();
+    activeBotIdRef.current = null;
+    setIsTyping(false);
+    setIsStreaming(false);
+    clearChatHistory();
+    setMessages([]);
+  };
+
+  return (
+    <div className="flex h-dvh overflow-hidden bg-slate-100 text-slate-900">
+      <ChatSidebar
+        onSelectQuestion={handleSendMessage}
+        onNewChat={handleClearHistory}
+        suggestedQuestions={knowledgeData.suggestedQuestions}
+        disabled={isTyping || isStreaming || isDataLoading}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+      />
+
+      <ChatWindow
+        messages={messages}
+        suggestedQuestions={knowledgeData.suggestedQuestions}
+        isTyping={isTyping}
+        isStreaming={isStreaming}
+        onSendMessage={handleSendMessage}
+        onStopGenerating={stopStreamingCleanly}
+        onClearHistory={handleClearHistory}
+        onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+        onImportKnowledge={handleImportButtonClick}
+        onExportKnowledge={handleExportButtonClick}
+        knowledgeActionsDisabled={
+          isTyping || isStreaming || isDataLoading
+        }
+        isDataLoading={isDataLoading}
+        dataLoadError={dataLoadError}
+      />
+      <input
+        ref={knowledgeImportInputRef}
+        type="file"
+        accept=".json,application/json"
+        aria-label="Nhập tệp dữ liệu JSON"
+        className="hidden"
+        onChange={handleKnowledgeImport}
+      />
+    </div>
+  );
+}
