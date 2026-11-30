@@ -13,7 +13,7 @@ import {
 
 const { qaData, suggestedQuestions } = trafficSafetyData;
 
-function assertUniqueIds(items) {
+function assertUniqueIds<T extends { id: string }>(items: readonly T[]) {
   assert.equal(new Set(items.map(({ id }) => id)).size, items.length);
 }
 
