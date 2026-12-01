@@ -12,6 +12,7 @@ import {
   stageKnowledgeRestore,
   commitStagedKnowledgeRestore,
   getKnowledgeRestoreStatus,
+  cleanupIncompleteKnowledgeRestores,
 } from './knowledgeBackup.js';
 
 beforeEach(async () => {
@@ -68,4 +69,48 @@ test('restores an empty snapshot without leaving old records', async () => {
   assert.equal(staged.records, 0);
   await commitStagedKnowledgeRestore(staged.restoreId);
   assert.equal(await countKnowledgeRecords(), 0);
+});
+
+
+test('cleans abandoned receiving sessions but preserves validated staged restores', async () => {
+  const database = await (await import('./knowledgeDatabase.js')).openKnowledgeDatabase();
+  const transaction = database.transaction(
+    ['metadata', 'restoreStaging'],
+    'readwrite'
+  );
+  transaction.objectStore('metadata').put({
+    key: 'restore:restore-abandoned',
+    value: {
+      restoreId: 'restore-abandoned',
+      state: 'receiving',
+      startedAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+    },
+    updatedAt: new Date().toISOString(),
+  });
+  transaction.objectStore('restoreStaging').put({
+    key: ['restore-abandoned', 0],
+    restoreId: 'restore-abandoned',
+    index: 0,
+    record: { id: 'orphan' },
+  });
+  await new Promise((resolve, reject) => {
+    transaction.oncomplete = resolve;
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
+  });
+
+  assert.equal(await cleanupIncompleteKnowledgeRestores(), 1);
+  const check = database.transaction(['metadata', 'restoreStaging'], 'readonly');
+  const metadata = await new Promise((resolve, reject) => {
+    const request = check.objectStore('metadata').get('restore:restore-abandoned');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const staged = await new Promise((resolve, reject) => {
+    const request = check.objectStore('restoreStaging').get(['restore-abandoned', 0]);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  assert.equal(metadata, undefined);
+  assert.equal(staged, undefined);
 });
