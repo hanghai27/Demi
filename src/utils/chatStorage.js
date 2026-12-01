@@ -5,8 +5,10 @@ export const CUSTOM_KNOWLEDGE_KEY = 'demi_atgt_custom_knowledge_v1';
 export const CUSTOM_KNOWLEDGE_BASE_KEY = 'demi_atgt_custom_knowledge_base_v1';
 
 export const KNOWLEDGE_LIMITS = Object.freeze({
-  maxFileEntries: 1000,
-  maxCustomEntries: 500,
+  // IndexedDB is authoritative; these limits validate legacy JSON imports/backups.
+  // Keep them high enough to avoid silently rejecting large offline knowledge stores.
+  maxFileEntries: 1000000,
+  maxCustomEntries: 1000000,
   maxKeywordsPerEntry: 30,
   maxKeywordLength: 120,
   maxAnswerLength: 10000,
@@ -376,7 +378,7 @@ const BACKUP_STORAGE_KEYS = [
 const MAX_UNKNOWN_QUESTIONS = 1000;
 const MAX_LEARNING_HISTORY = 100;
 const MAX_RESTORABLE_SNAPSHOTS = 10;
-const MAX_LEARNED_ENTRIES = 1000;
+const MAX_LEARNED_ENTRIES = 1000000;
 
 function safeRead(storage, key, fallback) {
   try { const raw = storage?.getItem(key); return raw ? JSON.parse(raw) : fallback; }

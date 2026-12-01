@@ -679,3 +679,31 @@ test('full backup restore rolls back all earlier storage writes on quota failure
   assert.equal(loadChatHistory(backing)[0].id, 'old-chat');
   assert.equal(backing.getItem(BASE_DATA_BACKUP_KEY), null);
 });
+
+
+test('legacy storage and backup validation no longer truncate learned/custom data at 1000/500 entries', () => {
+  const storage = createMemoryStorage();
+  const learned = Array.from({ length: 1001 }, (_, index) => ({
+    id: `learned-${index}`,
+    question: `Câu hỏi learned ${index}?`,
+    answer: `Câu trả lời ${index}.`,
+    keywords: [`learned-${index}`],
+    status: 'approved',
+  }));
+  const custom = Array.from({ length: 501 }, (_, index) => ({
+    id: `custom-${index}`,
+    keywords: [`custom-${index}`],
+    answer: `Nội dung tùy chỉnh ${index}.`,
+  }));
+
+  assert.equal(saveLearnedKnowledge(learned, storage), true);
+  assert.equal(loadLearnedKnowledge(storage).length, 1001);
+  assert.equal(saveCustomKnowledge(custom, storage), true);
+  assert.equal(loadCustomKnowledge(storage).length, 501);
+
+  const backup = createFullBackup(trafficSafetyData, storage);
+  const parsed = parseFullBackup(JSON.stringify(backup));
+  const parsedStorage = parsed.storage as Record<string, any>;
+  assert.equal(parsedStorage.custom_learned.length, 1001);
+  assert.equal(parsedStorage[CUSTOM_KNOWLEDGE_KEY].length, 501);
+});

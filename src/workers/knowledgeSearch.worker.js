@@ -1,12 +1,37 @@
 import { findBestAnswer } from '../utils/chatbotEngine.js';
-import { searchKnowledgeCandidates } from '../storage/knowledgeDatabase.js';
+import { searchKnowledgeHybridCandidates } from '../storage/knowledgeDatabase.js';
 import { installKnowledgePack } from '../storage/knowledgePack.js';
+import { rebuildPretrainedEmbeddingIndex, setKnowledgeMetadata } from '../storage/knowledgeDatabase.js';
 
 self.addEventListener('message', async (event) => {
   const { requestId, type, query, manifest, buffer } = event.data || {};
-  if (type !== 'search' && type !== 'install-pack') return;
+  if (type !== 'search' && type !== 'install-pack' && type !== 'install-embedding-model') return;
 
   try {
+    if (type === 'install-embedding-model') {
+      const { installPretrainedEmbeddingModel } = await import('../storage/pretrainedEmbedding.js');
+      const model = await installPretrainedEmbeddingModel((progress) => {
+        self.postMessage({ requestId, progress: { stage: 'download', ...progress } });
+      });
+      const index = await rebuildPretrainedEmbeddingIndex({
+        batchSize: 16,
+        onProgress: (progress) => self.postMessage({
+          requestId,
+          progress: { stage: 'index', ...progress },
+        }),
+      });
+      await setKnowledgeMetadata('pretrained-embedding-v1', {
+        ready: true,
+        model: model.model,
+        dtype: model.dtype,
+        dimensions: model.dimensions,
+        indexed: index.processed,
+        installedAt: new Date().toISOString(),
+      });
+      self.postMessage({ requestId, result: { model, index } });
+      return;
+    }
+
     if (type === 'install-pack') {
       const file = new Blob([buffer]);
       const result = await installKnowledgePack({ manifest, file });
@@ -15,7 +40,7 @@ self.addEventListener('message', async (event) => {
     }
 
     if (typeof query !== 'string') return;
-    const candidates = await searchKnowledgeCandidates(query);
+    const candidates = await searchKnowledgeHybridCandidates(query);
     const result = findBestAnswer(query, candidates);
     self.postMessage({ requestId, result, candidateCount: candidates.length });
   } catch (error) {

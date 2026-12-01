@@ -1,13 +1,16 @@
 import { normalizeVietnamese } from '../utils/chatbotEngine.js';
+import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from './offlineEmbedding.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 3;
+export const KNOWLEDGE_DB_VERSION = 11;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
+export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
 export const KNOWLEDGE_BATCH_SIZE = 250;
 export const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
 
 let databasePromise;
+let pretrainedEmbeddingMetadataPromise;
 
 function requestResult(request) {
   return new Promise((resolve, reject) => {
@@ -37,7 +40,7 @@ export function openKnowledgeDatabase() {
   databasePromise = new Promise((resolve, reject) => {
     const request = indexedDB.open(KNOWLEDGE_DB_NAME, KNOWLEDGE_DB_VERSION);
 
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
       const database = request.result;
       let store;
 
@@ -50,6 +53,20 @@ export function openKnowledgeDatabase() {
       }
       if (!database.objectStoreNames.contains(KNOWLEDGE_METADATA_STORE)) {
         database.createObjectStore(KNOWLEDGE_METADATA_STORE, { keyPath: 'key' });
+      }
+      // Staging records use a source-scoped unique key, so duplicate detection
+      // stays inside IndexedDB instead of retaining every imported ID in RAM.
+      if (database.objectStoreNames.contains(KNOWLEDGE_RESTORE_STAGING_STORE) && event.oldVersion < 8) {
+        database.deleteObjectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
+      }
+      if (!database.objectStoreNames.contains(KNOWLEDGE_RESTORE_STAGING_STORE)) {
+        database.createObjectStore(KNOWLEDGE_RESTORE_STAGING_STORE, {
+          keyPath: ['restoreId', 'source', 'id'],
+        });
+      }
+      const restoreStaging = request.transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
+      if (!restoreStaging.indexNames.contains('restoreId')) {
+        restoreStaging.createIndex('restoreId', 'restoreId', { unique: false });
       }
 
       if (!store.indexNames.contains('source')) {
@@ -72,6 +89,15 @@ export function openKnowledgeDatabase() {
       if (!store.indexNames.contains('tokens')) {
         store.createIndex('tokens', 'tokens', { unique: false, multiEntry: true });
       }
+      if (!store.indexNames.contains('sourceTokenIds')) {
+        store.createIndex('sourceTokenIds', 'sourceTokenIds', { unique: false, multiEntry: true });
+      }
+      if (!store.indexNames.contains('vectorKeys')) {
+        store.createIndex('vectorKeys', 'vectorKeys', { unique: false, multiEntry: true });
+      }
+      if (!store.indexNames.contains('pretrainedVectorKeys')) {
+        store.createIndex('pretrainedVectorKeys', 'pretrainedVectorKeys', { unique: false, multiEntry: true });
+      }
       if (!store.indexNames.contains('categoryId')) {
         store.createIndex('categoryId', 'categoryId', { unique: false });
       }
@@ -80,6 +106,35 @@ export function openKnowledgeDatabase() {
       }
       if (!store.indexNames.contains('status')) {
         store.createIndex('status', 'status', { unique: false });
+      }
+
+      // Rebuild all derived search fields in one cursor pass. A single cursor
+      // prevents parallel migrations from overwriting each other's updates.
+      if (event.oldVersion < 11) {
+        const migration = store.openCursor();
+        migration.onsuccess = () => {
+          const cursor = migration.result;
+          if (!cursor) return;
+          const record = cursor.value;
+          const tokenText = normalizeVietnamese([
+            record.question || '',
+            record.answer || '',
+            ...(Array.isArray(record.aliases) ? record.aliases : []),
+            ...(Array.isArray(record.keywords) ? record.keywords : []),
+            record.title || '',
+            ...(Array.isArray(record.tags) ? record.tags : []),
+          ].join(' '));
+          record.tokens = uniqueStrings(tokenText.split(' ').filter((token) => token.length > 1), 80);
+          record.sourceTokenIds = record.tokens.map((token) => record.source + '|' + token + '|' + encodeURIComponent(record.id));
+          record.vectorKeys = getOfflineVectorKeys([
+            record.question || '',
+            record.answer || '',
+            ...(Array.isArray(record.aliases) ? record.aliases : []),
+            ...(Array.isArray(record.keywords) ? record.keywords : []),
+          ].join(' '));
+          cursor.update(record);
+          cursor.continue();
+        };
       }
     };
 
@@ -157,10 +212,10 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     100
   );
   const tokens = uniqueStrings(
-    normalizeVietnamese([question, ...aliases, record.title || '', ...(Array.isArray(record.tags) ? record.tags : [])].join(' '))
+    normalizeVietnamese([question, answer, ...aliases, record.title || '', ...(Array.isArray(record.tags) ? record.tags : [])].join(' '))
       .split(' ')
       .filter((token) => token.length > 1),
-    300
+    80
   );
 
   return {
@@ -175,6 +230,8 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     normalizedQuestion,
     normalizedAliases,
     tokens,
+    sourceTokenIds: tokens.map((token) => source + '|' + token + '|' + encodeURIComponent(id)),
+    vectorKeys: getOfflineVectorKeys([question, answer, ...aliases].join(' ')),
     locale: typeof record.locale === 'string' ? record.locale : 'vi',
     categoryId: typeof record.categoryId === 'string'
       ? record.categoryId
@@ -189,6 +246,38 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
       ? record.updatedAt
       : new Date().toISOString(),
   };
+}
+
+async function addCachedPretrainedEmbeddings(records, knownMetadata = null) {
+  try {
+    const metadata = knownMetadata || await getPretrainedEmbeddingMetadata();
+    if (!metadata?.ready) return;
+    const embedding = await import('./pretrainedEmbedding.js');
+    const vectors = await embedding.embedTextsPretrained(records.map((record) => [
+      record.question,
+      record.answer,
+      ...(record.aliases || []),
+      ...(record.keywords || []),
+    ].join(' ')));
+    if (!vectors) return;
+    for (let index = 0; index < records.length; index += 1) {
+      const vector = vectors[index];
+      records[index].pretrainedEmbedding = embedding.quantizePretrainedEmbedding(vector);
+      records[index].pretrainedVectorKeys = embedding.pretrainedEmbeddingKeys(vector);
+      records[index].pretrainedEmbeddingVersion = embedding.PRETRAINED_EMBEDDING_VERSION;
+    }
+  } catch {
+    // The deterministic lexical/subword index remains available when the
+    // pretrained model has not been downloaded or browser cache is unavailable.
+  }
+}
+
+async function addCachedPretrainedEmbeddingsInBatches(records, batchSize = 16) {
+  const metadata = await getPretrainedEmbeddingMetadata();
+  if (!metadata?.ready) return;
+  for (let offset = 0; offset < records.length; offset += batchSize) {
+    await addCachedPretrainedEmbeddings(records.slice(offset, offset + batchSize), metadata);
+  }
 }
 
 export async function putKnowledgeRecords(records, {
@@ -212,10 +301,12 @@ export async function putKnowledgeRecords(records, {
   }
 
   const database = await openKnowledgeDatabase();
+  const pretrainedMetadata = await getPretrainedEmbeddingMetadata();
   let written = 0;
 
   for (let offset = 0; offset < normalized.length; offset += batchSize) {
     const batch = normalized.slice(offset, offset + batchSize);
+    if (pretrainedMetadata?.ready) await addCachedPretrainedEmbeddings(batch, pretrainedMetadata);
     const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
     const completed = transactionResult(transaction);
     const store = transaction.objectStore(KNOWLEDGE_STORE);
@@ -260,6 +351,11 @@ export async function getKnowledgeMetadata(key) {
   return value?.value;
 }
 
+async function getPretrainedEmbeddingMetadata() {
+  pretrainedEmbeddingMetadataPromise ??= getKnowledgeMetadata('pretrained-embedding-v1').catch(() => null);
+  return pretrainedEmbeddingMetadataPromise;
+}
+
 export async function setKnowledgeMetadata(key, value) {
   if (typeof key !== 'string' || !key.trim()) {
     throw new TypeError('Khóa metadata không hợp lệ.');
@@ -273,11 +369,13 @@ export async function setKnowledgeMetadata(key, value) {
     updatedAt: new Date().toISOString(),
   });
   await completed;
+  if (key === 'pretrained-embedding-v1') pretrainedEmbeddingMetadataPromise = Promise.resolve(value);
   return true;
 }
 
 export async function putKnowledgeRecord(record, { source = 'learned' } = {}) {
   const normalized = normalizeKnowledgeRecord(record, source);
+  await addCachedPretrainedEmbeddings([normalized]);
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
   const completed = transactionResult(transaction);
@@ -316,6 +414,7 @@ export async function replaceKnowledgeSource(source, records) {
     if (ids.has(record.id)) throw new Error(`ID bị trùng trong nguồn ${source}: ${record.id}.`);
     ids.add(record.id);
   }
+  await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
   const completed = transactionResult(transaction);
@@ -349,6 +448,7 @@ export async function replaceKnowledgePack(packId, records) {
     ids.add(record.id);
   }
 
+  await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
   const completed = transactionResult(transaction);
@@ -483,6 +583,206 @@ export async function searchKnowledgeCandidates(query, {
     .map(({ record }) => record);
 }
 
+
+/**
+ * @param {{ source?: 'bundled' | 'custom' | 'learned' | 'pack' | null, limit?: number, candidateLimit?: number, minScore?: number }} options
+ */
+export async function searchPretrainedKnowledgeVectors(query, {
+  source,
+  limit,
+  candidateLimit,
+  minScore,
+}) {
+  try {
+    const metadata = await getPretrainedEmbeddingMetadata();
+    if (!metadata?.ready) return null;
+    const embedding = await import('./pretrainedEmbedding.js');
+    const [queryVector] = await embedding.embedTextsPretrained([query]);
+    if (!queryVector) return null;
+    const keys = embedding.pretrainedEmbeddingKeys(queryVector);
+    if (!keys.length) return null;
+
+    const database = await openKnowledgeDatabase();
+    const countTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const countDone = transactionResult(countTransaction);
+    const index = countTransaction.objectStore(KNOWLEDGE_STORE).index('pretrainedVectorKeys');
+    const counts = await Promise.all(keys.map(async (key) => ({
+      key,
+      count: await requestResult(index.count(IDBKeyRange.only(key))),
+    })));
+    await countDone;
+
+    const rarest = counts.filter((item) => item.count > 0)
+      .sort((left, right) => left.count - right.count || left.key.localeCompare(right.key))
+      .slice(0, 6);
+    if (!rarest.length) return null;
+
+    const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const completed = transactionResult(transaction);
+    const vectorIndex = transaction.objectStore(KNOWLEDGE_STORE).index('pretrainedVectorKeys');
+    const groups = await Promise.all(rarest.map(({ key }) =>
+      requestResult(vectorIndex.getAll(IDBKeyRange.only(key), candidateLimit))
+    ));
+    await completed;
+
+    const unique = new Map();
+    for (const record of groups.flat()) {
+      if (!record || record.status !== 'approved' || !record.pretrainedEmbedding ||
+        (source && record.source !== source)) continue;
+      unique.set(record.source + '\\u0000' + record.id, record);
+    }
+    return [...unique.values()]
+      .map((record) => ({
+        record,
+        score: embedding.cosineQuantizedEmbedding(record.pretrainedEmbedding, queryVector),
+      }))
+      .filter((item) => item.score >= minScore)
+      .sort((left, right) => right.score - left.score ||
+        left.record.source.localeCompare(right.record.source) ||
+        left.record.id.localeCompare(right.record.id))
+      .slice(0, limit);
+  } catch {
+    return null;
+  }
+}
+
+export async function searchKnowledgeVectors(query, {
+  source = null,
+  limit = 20,
+  candidateLimit = 500,
+  minScore = 0.05,
+} = {}) {
+  if (typeof query !== 'string' || !query.trim()) return [];
+  if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+    throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
+    !Number.isInteger(candidateLimit) || candidateLimit < 1 || candidateLimit > 5000 ||
+    typeof minScore !== 'number' || minScore < -1 || minScore > 1) {
+    throw new RangeError('Tham số Vector Search không hợp lệ.');
+  }
+
+  const pretrained = await searchPretrainedKnowledgeVectors(query, { source, limit, candidateLimit, minScore });
+  if (pretrained?.length) return pretrained;
+
+  const queryVector = embedTextOffline(query);
+  const vectorKeys = getOfflineVectorKeys(query, 12);
+  if (!vectorKeys.length) return [];
+  const database = await openKnowledgeDatabase();
+  const countTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const countDone = transactionResult(countTransaction);
+  const vectorIndex = countTransaction.objectStore(KNOWLEDGE_STORE).index('vectorKeys');
+  const counts = await Promise.all(vectorKeys.map(async (key) => ({
+    key,
+    count: await requestResult(vectorIndex.count(IDBKeyRange.only(key))),
+  })));
+  await countDone;
+
+  const rarestKeys = counts.filter((item) => item.count > 0)
+    .sort((left, right) => left.count - right.count || left.key.localeCompare(right.key))
+    .slice(0, 6);
+  if (!rarestKeys.length) return [];
+
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const index = transaction.objectStore(KNOWLEDGE_STORE).index('vectorKeys');
+  const groups = await Promise.all(rarestKeys.map(({ key }) =>
+    requestResult(index.getAll(IDBKeyRange.only(key), candidateLimit))
+  ));
+  await completed;
+
+  const unique = new Map();
+  for (const record of groups.flat()) {
+    if (!record || record.status !== 'approved' || (source && record.source !== source)) continue;
+    unique.set(record.source + '\u0000' + record.id, record);
+  }
+
+  return [...unique.values()]
+    .map((record) => {
+      const text = [
+        record.question,
+        record.answer,
+        ...(record.aliases || []),
+        ...(record.keywords || []),
+      ].join(' ');
+      return { record, score: cosineSimilarity(queryVector, embedTextOffline(text)) };
+    })
+    .filter((item) => item.score >= minScore)
+    .sort((left, right) => right.score - left.score ||
+      left.record.source.localeCompare(right.record.source) ||
+      left.record.id.localeCompare(right.record.id))
+    .slice(0, limit);
+}
+
+export async function rebuildPretrainedEmbeddingIndex({
+  batchSize = 32,
+  onProgress,
+} = {}) {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 128) {
+    throw new RangeError('Kích thước lô embedding phải từ 1 đến 128.');
+  }
+  const embedding = await import('./pretrainedEmbedding.js');
+  const database = await openKnowledgeDatabase();
+  const total = await countKnowledgeRecords();
+  let processed = 0;
+  let afterKey = null;
+
+  while (true) {
+    const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const completed = transactionResult(transaction);
+    const range = afterKey === null ? undefined : IDBKeyRange.lowerBound(afterKey, true);
+    const records = await requestResult(
+      transaction.objectStore(KNOWLEDGE_STORE).getAll(range, batchSize)
+    );
+    await completed;
+    if (!records.length) break;
+
+    const vectors = await embedding.embedTextsPretrained(records.map((record) => [
+      record.question,
+      record.answer,
+      ...(record.aliases || []),
+      ...(record.keywords || []),
+    ].join(' ')));
+    if (!vectors) throw new Error('Mô hình embedding chưa được cài đặt trong bộ nhớ cache của trình duyệt.');
+
+    const write = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+    const writeDone = transactionResult(write);
+    const store = write.objectStore(KNOWLEDGE_STORE);
+    for (let index = 0; index < records.length; index += 1) {
+      records[index].pretrainedEmbedding = embedding.quantizePretrainedEmbedding(vectors[index]);
+      records[index].pretrainedVectorKeys = embedding.pretrainedEmbeddingKeys(vectors[index]);
+      records[index].pretrainedEmbeddingVersion = embedding.PRETRAINED_EMBEDDING_VERSION;
+      store.put(records[index]);
+    }
+    await writeDone;
+    processed += records.length;
+    afterKey = [records[records.length - 1].source, records[records.length - 1].id];
+    if (typeof onProgress === 'function') onProgress({ processed, total });
+  }
+
+  return { processed, total };
+}
+
+export async function searchKnowledgeHybridCandidates(query, options = {}) {
+  const maxCandidates = options.maxCandidates || 1200;
+  const vectorLimit = Math.min(maxCandidates, 200);
+  const lexicalLimit = Math.max(1, maxCandidates - vectorLimit);
+  const [lexical, vector] = await Promise.all([
+    searchKnowledgeCandidates(query, { ...options, maxCandidates: lexicalLimit }),
+    searchKnowledgeVectors(query, {
+      limit: vectorLimit,
+      candidateLimit: Math.min(options.limitPerTerm || 500, 1000),
+    }),
+  ]);
+  const merged = new Map();
+  for (const item of vector) merged.set(item.record.source + '\u0000' + item.record.id, item.record);
+  for (const record of lexical) {
+    const identity = record.source + '\u0000' + record.id;
+    if (!merged.has(identity)) merged.set(identity, record);
+  }
+  return [...merged.values()].slice(0, maxCandidates);
+}
+
 export async function getKnowledgePage({
   source = 'learned',
   afterId = null,
@@ -500,39 +800,98 @@ export async function getKnowledgePage({
   }
 
   const normalizedQuery = normalizeVietnamese(query);
-  const range = IDBKeyRange.lowerBound(
-    afterId === null ? [source, ''] : [source, afterId],
-    afterId !== null
-  );
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
-  const completed = transactionResult(transaction);
-  const request = transaction.objectStore(KNOWLEDGE_STORE).openCursor(range);
   const records = [];
 
-  const cursorTask = new Promise((resolve, reject) => {
-    request.onerror = () => reject(request.error || new Error('Không thể đọc trang kiến thức.'));
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) { resolve(); return; }
-      const record = cursor.value;
-      if (record.source !== source) { resolve(); return; }
-      const searchable = !normalizedQuery ||
-        normalizeVietnamese(`${record.question} ${record.answer} ${(record.keywords || []).join(' ')}`)
-          .includes(normalizedQuery);
-      if (record.status === 'approved' && searchable) {
-        records.push(record);
-        if (records.length > limit) { resolve(); return; }
+  if (normalizedQuery) {
+    const queryTokens = uniqueStrings(
+      normalizedQuery.split(' ').filter((token) => token.length > 1),
+      12
+    );
+    if (!queryTokens.length) {
+      return { records, nextCursor: null, hasMore: false, limit };
+    }
+
+    const indexTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const indexDone = transactionResult(indexTransaction);
+    const postingIndex = indexTransaction.objectStore(KNOWLEDGE_STORE).index('sourceTokenIds');
+    const prefixFor = (token) => source + '|' + token + '|';
+    const counts = await Promise.all(queryTokens.map(async (token) => {
+      const prefix = prefixFor(token);
+      return {
+        token,
+        count: await requestResult(postingIndex.count(
+          IDBKeyRange.bound(prefix, prefix + '\uffff', false, false)
+        )),
+      };
+    }));
+    await indexDone;
+
+    const rarest = counts.filter((item) => item.count > 0)
+      .sort((left, right) => left.count - right.count || left.token.localeCompare(right.token))[0];
+    if (!rarest) return { records, nextCursor: null, hasMore: false, limit };
+
+    const prefix = prefixFor(rarest.token);
+    let scanAfterId = afterId;
+    let hasMoreCandidates = true;
+    const candidateBatchSize = 256;
+
+    while (records.length <= limit && hasMoreCandidates) {
+      const lower = scanAfterId === null ? prefix : prefix + encodeURIComponent(scanAfterId);
+      const range = IDBKeyRange.bound(lower, prefix + '\uffff', scanAfterId !== null, false);
+      const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+      const completed = transactionResult(transaction);
+      const candidates = await requestResult(
+        transaction.objectStore(KNOWLEDGE_STORE).index('sourceTokenIds')
+          .getAll(range, candidateBatchSize)
+      );
+      await completed;
+      if (!candidates.length) {
+        hasMoreCandidates = false;
+        break;
       }
-      cursor.continue();
-    };
-  });
-  try {
-    await cursorTask;
-    await completed;
-  } catch (error) {
-    await completed.catch(() => {});
-    throw error;
+
+      scanAfterId = candidates[candidates.length - 1].id;
+      for (const record of candidates) {
+        if (record.source !== source || record.status !== 'approved') continue;
+        const searchable = normalizeVietnamese(
+          `${record.question} ${record.answer} ${(record.keywords || []).join(' ')} ${(record.aliases || []).join(' ')}`
+        );
+        if (searchable.includes(normalizedQuery)) {
+          records.push(record);
+          if (records.length > limit) break;
+        }
+      }
+    }
+  } else {
+    const range = IDBKeyRange.lowerBound(
+      afterId === null ? [source, ''] : [source, afterId],
+      afterId !== null
+    );
+    const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const completed = transactionResult(transaction);
+    const request = transaction.objectStore(KNOWLEDGE_STORE).openCursor(range);
+    const cursorTask = new Promise((resolve, reject) => {
+      request.onerror = () => reject(request.error || new Error('Không thể đọc trang kiến thức.'));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) { resolve(); return; }
+        const record = cursor.value;
+        if (record.source !== source) { resolve(); return; }
+        if (record.status === 'approved') {
+          records.push(record);
+          if (records.length > limit) { resolve(); return; }
+        }
+        cursor.continue();
+      };
+    });
+    try {
+      await cursorTask;
+      await completed;
+    } catch (error) {
+      await completed.catch(() => {});
+      throw error;
+    }
   }
 
   const hasMore = records.length > limit;
@@ -544,7 +903,6 @@ export async function getKnowledgePage({
     limit,
   };
 }
-
 export async function listKnowledgeRecords({
   source = 'learned',
   offset = 0,
@@ -560,6 +918,33 @@ export async function listKnowledgeRecords({
   }
 
   const normalizedQuery = normalizeVietnamese(query);
+  if (normalizedQuery) {
+    let afterId = null;
+    let total = 0;
+    const results = [];
+    while (true) {
+      const page = await getKnowledgePage({
+        source,
+        afterId,
+        limit: 200,
+        query: normalizedQuery,
+      });
+      for (const record of page.records) {
+        if (total >= offset && results.length < limit) results.push(record);
+        total += 1;
+      }
+      if (!page.hasMore || !page.nextCursor) break;
+      afterId = page.nextCursor;
+    }
+    return {
+      records: results,
+      total,
+      offset,
+      limit,
+      hasMore: offset + results.length < total,
+    };
+  }
+
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
   const completed = transactionResult(transaction);
@@ -626,6 +1011,7 @@ export async function deleteKnowledgeDatabase() {
     }
     databasePromise = undefined;
   }
+  pretrainedEmbeddingMetadataPromise = undefined;
   ensureIndexedDb();
   await new Promise((resolve, reject) => {
     const request = indexedDB.deleteDatabase(KNOWLEDGE_DB_NAME);
