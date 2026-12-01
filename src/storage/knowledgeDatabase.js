@@ -369,6 +369,61 @@ export async function searchKnowledgeCandidates(query, {
   return [...byIdentity.values()];
 }
 
+export async function listKnowledgeRecords({
+  source = 'learned',
+  offset = 0,
+  limit = 50,
+  query = '',
+} = {}) {
+  if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+    throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
+  }
+  if (!Number.isInteger(offset) || offset < 0 ||
+    !Number.isInteger(limit) || limit < 1 || limit > 200) {
+    throw new RangeError('Phân trang yêu cầu offset không âm và limit từ 1 đến 200.');
+  }
+
+  const normalizedQuery = normalizeVietnamese(query);
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const index = transaction.objectStore(KNOWLEDGE_STORE).index('source');
+  const request = index.openCursor(IDBKeyRange.only(source));
+  const records = [];
+  let matched = 0;
+
+  await new Promise((resolve, reject) => {
+    request.onerror = () => reject(request.error || new Error('Không thể đọc trang kiến thức.'));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) {
+        resolve();
+        return;
+      }
+
+      const record = cursor.value;
+      const searchable = normalizedQuery
+        ? normalizeVietnamese(`${record.question} ${record.answer} ${(record.keywords || []).join(' ')}`).includes(normalizedQuery)
+        : true;
+
+      if (record.status === 'approved' && searchable) {
+        if (matched >= offset && records.length < limit) records.push(record);
+        matched += 1;
+      }
+      cursor.continue();
+    };
+  });
+  await completed;
+
+  return {
+    records,
+    offset,
+    limit,
+    total: matched,
+    hasMore: offset + records.length < matched,
+  };
+}
+
 export async function countKnowledgeRecords() {
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
