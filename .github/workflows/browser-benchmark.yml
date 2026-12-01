@@ -32,6 +32,8 @@ jobs:
         run: npm install --no-audit --no-fund --legacy-peer-deps
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
+      - name: Verify pretrained multilingual embeddings online and offline in Chromium
+        run: npm run test:embedding:browser
       - name: Run real-browser IndexedDB benchmark
         env:
           DEMI_BENCHMARK_RECORDS: ${{ inputs.records }}
@@ -41,5 +43,7 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: demi-browser-knowledge-benchmark
-          path: browser-knowledge-benchmark.json
+          path: |
+            browser-knowledge-benchmark.json
+            pretrained-embedding-browser-test.json
           if-no-files-found: ignore
