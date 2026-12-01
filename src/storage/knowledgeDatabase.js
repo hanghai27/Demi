@@ -55,12 +55,15 @@ export function openKnowledgeDatabase() {
       }
       // Staging records use a source-scoped unique key, so duplicate detection
       // stays inside IndexedDB instead of retaining every imported ID in RAM.
-      if (database.objectStoreNames.contains(KNOWLEDGE_RESTORE_STAGING_STORE)) {
+      if (database.objectStoreNames.contains(KNOWLEDGE_RESTORE_STAGING_STORE) && event.oldVersion < 8) {
         database.deleteObjectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
       }
-      const restoreStaging = database.createObjectStore(KNOWLEDGE_RESTORE_STAGING_STORE, {
-        keyPath: ['restoreId', 'source', 'id'],
-      });
+      if (!database.objectStoreNames.contains(KNOWLEDGE_RESTORE_STAGING_STORE)) {
+        database.createObjectStore(KNOWLEDGE_RESTORE_STAGING_STORE, {
+          keyPath: ['restoreId', 'source', 'id'],
+        });
+      }
+      const restoreStaging = request.transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
       if (!restoreStaging.indexNames.contains('restoreId')) {
         restoreStaging.createIndex('restoreId', 'restoreId', { unique: false });
       }
