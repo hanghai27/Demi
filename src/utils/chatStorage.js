@@ -1,4 +1,4 @@
-import { areQuestionsCompatible, calculateSimilarity, normalizeVietnamese } from './chatbotEngine.js';
+import { areQuestionsCompatible, calculateSimilarity, getQuestionDimensions, normalizeVietnamese } from './chatbotEngine.js';
 
 export const CHAT_STORAGE_KEY = 'demi_atgt_chat_history_v1';
 export const CUSTOM_KNOWLEDGE_KEY = 'demi_atgt_custom_knowledge_v1';
@@ -488,8 +488,12 @@ function questionText(item) {
 }
 export function semanticDuplicate(left, right) {
   const a = questionText(left), b = questionText(right);
-  return Boolean(normalizeVietnamese(a) && normalizeVietnamese(b) &&
-    areQuestionsCompatible(a, b) && calculateSimilarity(a, b) >= 0.48);
+  if (!normalizeVietnamese(a) || !normalizeVietnamese(b) || !areQuestionsCompatible(a, b)) return false;
+  const leftDimensions = getQuestionDimensions(a);
+  const rightDimensions = getQuestionDimensions(b);
+  const sharesAction = leftDimensions.actions.some((value) => rightDimensions.actions.includes(value));
+  const similarity = calculateSimilarity(a, b);
+  return similarity >= 0.48 || (sharesAction && similarity >= 0.4);
 }
 function findSemanticMatch(candidate, entries) {
   for (let index = 0; index < entries.length; index += 1) {
