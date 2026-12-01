@@ -455,7 +455,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
                   Chọn cách xử lý xung đột
                 </option>
                 <option value="keep_existing">Giữ bản ghi hiện tại</option>
-                <option value="keep_learned">Dùng câu trả lời đã học</option>
+                <option value="keep_learned">Dùng câu trả lời đã học (giữ riêng nếu khác phạm vi)</option>
                 <option value="skip">Bỏ qua mục này</option>
               </select>
             </label>
