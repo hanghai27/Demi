@@ -1,0 +1,290 @@
+import { normalizeVietnamese } from '../utils/chatbotEngine.js';
+
+export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
+export const KNOWLEDGE_DB_VERSION = 1;
+export const KNOWLEDGE_STORE = 'knowledge';
+export const KNOWLEDGE_BATCH_SIZE = 250;
+export const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
+
+let databasePromise;
+
+function requestResult(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('IndexedDB request failed.'));
+  });
+}
+
+function transactionResult(transaction) {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error || new Error('IndexedDB transaction aborted.'));
+    transaction.onerror = () => reject(transaction.error || new Error('IndexedDB transaction failed.'));
+  });
+}
+
+function ensureIndexedDb() {
+  if (typeof indexedDB === 'undefined') {
+    throw new Error('Trình duyệt không hỗ trợ IndexedDB.');
+  }
+}
+
+export function openKnowledgeDatabase() {
+  ensureIndexedDb();
+  if (databasePromise) return databasePromise;
+
+  databasePromise = new Promise((resolve, reject) => {
+    const request = indexedDB.open(KNOWLEDGE_DB_NAME, KNOWLEDGE_DB_VERSION);
+
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      let store;
+
+      if (!database.objectStoreNames.contains(KNOWLEDGE_STORE)) {
+        store = database.createObjectStore(KNOWLEDGE_STORE, {
+          keyPath: ['source', 'id'],
+        });
+      } else {
+        store = request.transaction.objectStore(KNOWLEDGE_STORE);
+      }
+
+      if (!store.indexNames.contains('source')) {
+        store.createIndex('source', 'source', { unique: false });
+      }
+      if (!store.indexNames.contains('normalizedQuestion')) {
+        store.createIndex('normalizedQuestion', 'normalizedQuestion', { unique: false });
+      }
+      if (!store.indexNames.contains('normalizedAliases')) {
+        store.createIndex('normalizedAliases', 'normalizedAliases', {
+          unique: false,
+          multiEntry: true,
+        });
+      }
+      if (!store.indexNames.contains('tokens')) {
+        store.createIndex('tokens', 'tokens', { unique: false, multiEntry: true });
+      }
+      if (!store.indexNames.contains('categoryId')) {
+        store.createIndex('categoryId', 'categoryId', { unique: false });
+      }
+      if (!store.indexNames.contains('status')) {
+        store.createIndex('status', 'status', { unique: false });
+      }
+    };
+
+    request.onsuccess = () => {
+      const database = request.result;
+      database.onversionchange = () => {
+        database.close();
+        databasePromise = undefined;
+      };
+      resolve(database);
+    };
+
+    request.onerror = () => {
+      databasePromise = undefined;
+      reject(request.error || new Error('Không thể mở kho kiến thức IndexedDB.'));
+    };
+
+    request.onblocked = () => {
+      databasePromise = undefined;
+      reject(new Error('Không thể nâng cấp kho kiến thức vì một tab khác đang sử dụng phiên bản cũ.'));
+    };
+  });
+
+  return databasePromise;
+}
+
+function uniqueStrings(values, maxItems = 100) {
+  if (!Array.isArray(values)) return [];
+  return [...new Set(values
+    .filter((value) => typeof value === 'string')
+    .map((value) => value.trim())
+    .filter(Boolean))].slice(0, maxItems);
+}
+
+export function normalizeKnowledgeRecord(record, source = 'pack') {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    throw new TypeError('Bản ghi kiến thức phải là một object.');
+  }
+
+  const id = typeof record.id === 'string' ? record.id.trim() : '';
+  const question = typeof record.question === 'string'
+    ? record.question.trim()
+    : (typeof record.title === 'string' ? record.title.trim() : '');
+  const answer = typeof record.answer === 'string'
+    ? record.answer.trim()
+    : (typeof record.content === 'string' ? record.content.trim() : '');
+
+  if (!id || id.length > 160) {
+    throw new Error('Bản ghi kiến thức cần ID hợp lệ (tối đa 160 ký tự).');
+  }
+  if (!question || question.length > 5000) {
+    throw new Error(`Bản ghi "${id}" cần câu hỏi hoặc tiêu đề (tối đa 5.000 ký tự).`);
+  }
+  if (!answer || answer.length > 100000) {
+    throw new Error(`Bản ghi "${id}" cần nội dung trả lời (tối đa 100.000 ký tự).`);
+  }
+  if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+    throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
+  }
+
+  const aliases = uniqueStrings([
+    ...(Array.isArray(record.aliases) ? record.aliases : []),
+    ...(Array.isArray(record.keywords) ? record.keywords : []),
+  ], 100);
+  const normalizedQuestion = normalizeVietnamese(question);
+  const normalizedAliases = uniqueStrings(
+    aliases.map(normalizeVietnamese).filter((value) => value && value !== normalizedQuestion),
+    100
+  );
+  const tokens = uniqueStrings(
+    normalizeVietnamese([question, ...aliases, record.title || '', ...(Array.isArray(record.tags) ? record.tags : [])].join(' '))
+      .split(' ')
+      .filter((token) => token.length > 1),
+    300
+  );
+
+  return {
+    ...record,
+    id,
+    source,
+    question,
+    answer,
+    keywords: uniqueStrings(record.keywords || aliases, 100),
+    aliases,
+    normalizedQuestion,
+    normalizedAliases,
+    tokens,
+    locale: typeof record.locale === 'string' ? record.locale : 'vi',
+    categoryId: typeof record.categoryId === 'string'
+      ? record.categoryId
+      : (typeof record.category === 'string' ? record.category : 'general'),
+    status: record.status === 'pending' || record.status === 'pending_review'
+      ? 'pending'
+      : 'approved',
+    updatedAt: typeof record.updatedAt === 'string'
+      ? record.updatedAt
+      : new Date().toISOString(),
+  };
+}
+
+export async function putKnowledgeRecords(records, {
+  source = 'pack',
+  batchSize = KNOWLEDGE_BATCH_SIZE,
+} = {}) {
+  if (!Array.isArray(records)) {
+    throw new TypeError('Danh sách kiến thức phải là một mảng.');
+  }
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2000) {
+    throw new RangeError('batchSize phải nằm trong khoảng 1–2.000.');
+  }
+
+  const normalized = records.map((record) => normalizeKnowledgeRecord(record, source));
+  const database = await openKnowledgeDatabase();
+
+  for (let offset = 0; offset < normalized.length; offset += batchSize) {
+    const batch = normalized.slice(offset, offset + batchSize);
+    const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+    const completed = transactionResult(transaction);
+    const store = transaction.objectStore(KNOWLEDGE_STORE);
+    for (const record of batch) store.put(record);
+    await completed;
+  }
+
+  return { written: normalized.length, batches: Math.ceil(normalized.length / batchSize) };
+}
+
+export async function replaceKnowledgeSource(source, records) {
+  if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+    throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
+  }
+  if (!Array.isArray(records)) {
+    throw new TypeError('Danh sách kiến thức phải là một mảng.');
+  }
+
+  const normalized = records.map((record) => normalizeKnowledgeRecord(record, source));
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+  const completed = transactionResult(transaction);
+  const store = transaction.objectStore(KNOWLEDGE_STORE);
+  const keysRequest = store.index('source').getAllKeys(IDBKeyRange.only(source));
+
+  keysRequest.onsuccess = () => {
+    for (const key of keysRequest.result) store.delete(key);
+    for (const record of normalized) store.put(record);
+  };
+  keysRequest.onerror = () => transaction.abort();
+
+  await completed;
+  return { written: normalized.length };
+}
+
+export async function searchKnowledgeCandidates(query, {
+  limitPerTerm = MAX_SEARCH_CANDIDATES_PER_TERM,
+  maxCandidates = 1200,
+} = {}) {
+  const normalizedQuery = normalizeVietnamese(query);
+  if (!normalizedQuery) return [];
+
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const store = transaction.objectStore(KNOWLEDGE_STORE);
+  const index = store.index('normalizedQuestion');
+  const requests = [
+    requestResult(index.getAll(IDBKeyRange.only(normalizedQuery), limitPerTerm)),
+  ];
+
+  const aliasIndex = store.index('normalizedAliases');
+  requests.push(requestResult(aliasIndex.getAll(IDBKeyRange.only(normalizedQuery), limitPerTerm)));
+
+  const queryTokens = uniqueStrings(normalizedQuery.split(' ').filter((token) => token.length > 1), 12);
+  const tokenIndex = store.index('tokens');
+  for (const token of queryTokens) {
+    requests.push(requestResult(tokenIndex.getAll(IDBKeyRange.only(token), limitPerTerm)));
+  }
+
+  const groups = await Promise.all(requests);
+  await completed;
+
+  const byId = new Map();
+  const priority = { learned: 3, custom: 2, bundled: 1, pack: 0 };
+
+  for (const record of groups.flat()) {
+    if (!record || record.status !== 'approved') continue;
+    const existing = byId.get(record.id);
+    if (!existing || priority[record.source] > priority[existing.source]) {
+      byId.set(record.id, record);
+    }
+    if (byId.size >= maxCandidates) break;
+  }
+
+  return [...byId.values()];
+}
+
+export async function countKnowledgeRecords() {
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const count = await requestResult(transaction.objectStore(KNOWLEDGE_STORE).count());
+  await completed;
+  return count;
+}
+
+export async function deleteKnowledgeDatabase() {
+  if (databasePromise) {
+    try {
+      (await databasePromise).close();
+    } catch {
+      // The database may not have been opened successfully.
+    }
+    databasePromise = undefined;
+  }
+  ensureIndexedDb();
+  await new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(KNOWLEDGE_DB_NAME);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error || new Error('Không thể xóa cơ sở dữ liệu kiểm thử.'));
+    request.onblocked = () => reject(new Error('Xóa cơ sở dữ liệu bị chặn bởi tab đang mở.'));
+  });
+}
