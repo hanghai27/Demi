@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { normalizeVietnamese } from '../utils/chatbotEngine';
 import {
   BookOpen,
   Check,
@@ -73,7 +74,7 @@ export default function LearningManager({
   const [answer, setAnswer] = useState('');
 
   const filtered = useMemo(() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase('vi');
+    const normalizedQuery = normalizeVietnamese(query);
     if (!normalizedQuery) return learned;
 
     return learned.filter((item) => {
@@ -81,9 +82,9 @@ export default function LearningManager({
         item.question,
         item.answer,
         ...(Array.isArray(item.keywords) ? item.keywords : []),
-      ].join(' ').toLocaleLowerCase('vi');
+      ].join(' '));
 
-      return searchableText.includes(normalizedQuery);
+      return normalizeVietnamese(searchableText).includes(normalizedQuery);
     });
   }, [learned, query]);
 
