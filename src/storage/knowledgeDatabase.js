@@ -1,7 +1,7 @@
 import { normalizeVietnamese } from '../utils/chatbotEngine.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 5;
+export const KNOWLEDGE_DB_VERSION = 6;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
