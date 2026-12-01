@@ -1,4 +1,4 @@
-import { areQuestionsCompatible, calculateSimilarity, getQuestionDimensions, normalizeVietnamese } from './chatbotEngine.js';
+import { areQuestionsCompatible, areQuestionScopesEquivalent, calculateSimilarity, getQuestionDimensions, normalizeVietnamese } from './chatbotEngine.js';
 
 export const CHAT_STORAGE_KEY = 'demi_atgt_chat_history_v1';
 export const CUSTOM_KNOWLEDGE_KEY = 'demi_atgt_custom_knowledge_v1';
@@ -619,17 +619,42 @@ export function resolveKnowledgeExportConflicts(baseData, learnedEntries, resolu
         return;
       }
 
-      // Explicitly selected replacement: preserve every existing field and schema key.
       const existing = qaData[match.index];
-      qaData[match.index] = {
-        ...existing,
-        keywords: [...new Set([
-          ...(Array.isArray(existing.keywords) ? existing.keywords : []),
-          entry.question.trim(),
-          ...(entry.keywords || []),
-        ])],
+      const existingScope = [
+        existing.question || '',
+        ...(Array.isArray(existing.keywords) ? existing.keywords : []),
+      ].join(' ');
+
+      if (areQuestionScopesEquivalent(candidate.question, existingScope)) {
+        // Only replace in-place when the legal scope is exactly equivalent.
+        // Preserve all original fields and the source QA record schema.
+        qaData[match.index] = {
+          ...existing,
+          keywords: [...new Set([
+            ...(Array.isArray(existing.keywords) ? existing.keywords : []),
+            entry.question.trim(),
+            ...(entry.keywords || []),
+          ])],
+          answer: candidate.answer,
+        };
+        return;
+      }
+
+      // A narrower/broader scope is related, not interchangeable. Keep the
+      // original answer intact and add the explicitly selected learned item.
+      let generatedId = typeof entry.id === 'string' ? entry.id.trim() : '';
+      if (!generatedId || ids.has(generatedId)) {
+        let suffix = 1;
+        generatedId = `learned-${learnedIndex}-${suffix}`;
+        while (ids.has(generatedId)) generatedId = `learned-${learnedIndex}-${++suffix}`;
+      }
+      ids.add(generatedId);
+      qaData.push({
+        id: generatedId,
+        keywords: [...new Set([entry.question.trim(), ...(entry.keywords || [])])],
         answer: candidate.answer,
-      };
+      });
+      added += 1;
       return;
     }
 
