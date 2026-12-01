@@ -248,8 +248,9 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
 }
 
 async function addCachedPretrainedEmbeddings(records) {
-  if (typeof window !== 'undefined' && window.localStorage?.getItem('demi.pretrainedEmbeddingReady') !== 'true') return;
   try {
+    const metadata = await getKnowledgeMetadata('pretrained-embedding-v1');
+    if (!metadata?.ready) return;
     const embedding = await import('./pretrainedEmbedding.js');
     const vectors = await embedding.embedTextsPretrained(records.map((record) => [
       record.question,
@@ -574,6 +575,8 @@ async function searchPretrainedKnowledgeVectors(query, {
   minScore,
 }) {
   try {
+    const metadata = await getKnowledgeMetadata('pretrained-embedding-v1');
+    if (!metadata?.ready) return null;
     const embedding = await import('./pretrainedEmbedding.js');
     const [queryVector] = await embedding.embedTextsPretrained([query]);
     if (!queryVector) return null;
