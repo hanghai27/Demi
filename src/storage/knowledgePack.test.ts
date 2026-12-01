@@ -34,6 +34,36 @@ test('parses JSONL pack records and applies manifest metadata', () => {
   assert.equal(records[0].title, 'Chào hỏi');
 });
 
+test('rejects empty packs, duplicate IDs, and duplicate normalized knowledge', () => {
+  const manifest = {
+    schemaVersion: 1,
+    packId: 'communication.vi',
+    recordCount: 1,
+    format: 'jsonl',
+    sha256: 'a'.repeat(64),
+    locale: 'vi',
+    categoryId: 'communication',
+  };
+  assert.throws(() => parseKnowledgePackJsonl('', { ...manifest, recordCount: 0 }), /từ 1 đến/);
+
+  const base = {
+    status: 'published',
+    trustLevel: 'curated',
+    provenance: { type: 'authored', reference: 'Editorial source', license: 'CC-BY-4.0' },
+  };
+  const duplicateId = [
+    { ...base, id: 'same', title: 'Tiêu đề thứ nhất', content: 'Nội dung thứ nhất' },
+    { ...base, id: 'same', title: 'Tiêu đề thứ hai', content: 'Nội dung thứ hai' },
+  ].map(JSON.stringify).join('\\n');
+  assert.throws(() => parseKnowledgePackJsonl(duplicateId, { ...manifest, recordCount: 2 }), /ID trùng/);
+
+  const duplicateContent = [
+    { ...base, id: 'first', title: 'Chào hỏi lịch sự', content: 'Tôn trọng người đối diện.' },
+    { ...base, id: 'second', title: 'CHÀO HỎI LỊCH SỰ!', content: 'TÔN TRỌNG NGƯỜI ĐỐI DIỆN.' },
+  ].map(JSON.stringify).join('\\n');
+  assert.throws(() => parseKnowledgePackJsonl(duplicateContent, { ...manifest, recordCount: 2 }), /trùng nội dung/);
+});
+
 test('rejects invalid JSONL, unsupported format, and mismatched record counts', () => {
   const manifest = {
     schemaVersion: 1,
