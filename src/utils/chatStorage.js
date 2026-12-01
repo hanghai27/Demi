@@ -543,6 +543,8 @@ export function resolveKnowledgeExportConflicts(baseData, learnedEntries, resolu
   const choiceByLearnedIndex = new Map(
     report.conflicts.map((conflict, index) => [conflict.learnedIndex, resolutions[index]]),
   );
+  if (report.conflicts.some((conflict, index) =>
+    resolutions[index] === 'keep_learned' && !validateExportCandidate(conflict.entry))) return report;
   const qaData = [...baseData.qaData];
   const ids = new Set(qaData.map((item) => item?.id).filter(Boolean));
   let added = 0;
