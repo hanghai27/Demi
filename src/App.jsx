@@ -6,7 +6,6 @@ import trafficSafetyData from './data/trafficSafetyData.json' with {
   type: 'json',
 };
 import {
-  findBotResponse,
   formatMessageTime,
   getNextStreamIndex,
   findBestAnswer,
@@ -18,7 +17,6 @@ import {
 } from './utils/chatbotEngine';
 import {
   clearChatHistory,
-  createKnowledgeExport,
   getKnowledgeOverrides,
   loadCustomKnowledge,
   loadChatHistory,
