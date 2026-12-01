@@ -111,8 +111,9 @@ async function putStagedBatch(database, restoreId, startIndex, records) {
   const done = transactionDone(transaction);
   const store = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
   records.forEach((record, index) => store.put({
-    key: [restoreId, startIndex + index],
     restoreId,
+    source: record.source,
+    id: record.id,
     index: startIndex + index,
     record,
   }));
@@ -163,7 +164,6 @@ export async function stageKnowledgeRestore(file, { batchSize = 250 } = {}) {
   let totalRecords = 0;
   let chain = '0'.repeat(64);
   let staged = [];
-  const identities = new Set();
 
   const receivingTransaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
   const receivingDone = transactionDone(receivingTransaction);
@@ -207,9 +207,6 @@ export async function stageKnowledgeRestore(file, { batchSize = 250 } = {}) {
           const source = rawRecord?.source;
           if (!SOURCES.includes(source)) throw new Error('Backup chứa nguồn kiến thức không hợp lệ.');
           const record = normalizeKnowledgeRecord(rawRecord, source);
-          const identity = `${source}\u0000${record.id}`;
-          if (identities.has(identity)) throw new Error(`Bản ghi trùng trong backup: ${source}/${record.id}.`);
-          identities.add(identity);
           staged.push(record);
           if (staged.length >= batchSize) {
             await putStagedBatch(database, restoreId, totalRecords, staged);
