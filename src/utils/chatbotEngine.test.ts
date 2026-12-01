@@ -214,3 +214,13 @@ test('prefers a narrow vehicle-specific record when a broader record has the sam
   assert.equal(result.entry.id, 'motorcycle-only');
   assert.equal(result.answer, motorcycle.answer);
 });
+
+test('does not use unapproved learned records as answers', () => {
+  const result = findBestAnswer('Câu hỏi chưa duyệt?', [{
+    id: 'pending',
+    question: 'Câu hỏi chưa duyệt?',
+    answer: 'Câu trả lời chưa duyệt.',
+    status: 'pending',
+  }]);
+  assert.equal(result.status, 'unknown');
+});
