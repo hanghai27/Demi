@@ -88,8 +88,9 @@ test('cleans abandoned receiving sessions but preserves validated staged restore
     updatedAt: new Date().toISOString(),
   });
   transaction.objectStore('restoreStaging').put({
-    key: ['restore-abandoned', 0],
     restoreId: 'restore-abandoned',
+    source: 'learned',
+    id: 'orphan',
     index: 0,
     record: { id: 'orphan' },
   });
@@ -107,7 +108,7 @@ test('cleans abandoned receiving sessions but preserves validated staged restore
     request.onerror = () => reject(request.error);
   });
   const staged = await new Promise((resolve, reject) => {
-    const request = check.objectStore('restoreStaging').get(['restore-abandoned', 0]);
+    const request = check.objectStore('restoreStaging').get(['restore-abandoned', 'learned', 'orphan']);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
