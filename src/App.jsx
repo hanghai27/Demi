@@ -82,6 +82,17 @@ export default function App() {
   const searchClientRef = useRef(null);
   const indexReadyRef = useRef(false);
 
+  const syncKnowledgeSource = useCallback(async (source, records) => {
+    try {
+      await replaceKnowledgeSource(source, records);
+      return true;
+    } catch (error) {
+      indexReadyRef.current = false;
+      console.warn(`Demi: không đồng bộ được nguồn kiến thức "${source}". Đã chuyển sang tìm kiếm dự phòng.`, error);
+      return false;
+    }
+  }, []);
+
   const clearAllTimers = useCallback(() => {
     if (thinkingTimerRef.current) {
       clearTimeout(thinkingTimerRef.current);
@@ -276,7 +287,7 @@ export default function App() {
     }
 
     setLearnedKnowledge(next);
-    replaceKnowledgeSource('learned', next).catch((error) => console.warn('Không đồng bộ được chỉ mục kiến thức đã học.', error));
+    void syncKnowledgeSource('learned', next);
     const currentLearningCount = Number(loadLearningSettings().learningCount);
     const nextLearningCount = Number.isSafeInteger(currentLearningCount) && currentLearningCount >= 0
       ? currentLearningCount + 1
@@ -343,9 +354,9 @@ export default function App() {
       const restoredCustom = loadCustomKnowledge(undefined, signature, backup.bundledKnowledge.qaData);
       const restoredLearned = loadLearnedKnowledge();
       setCustomKnowledge(restoredCustom);
-      replaceKnowledgeSource('bundled', backup.bundledKnowledge.qaData).catch(console.warn);
-      replaceKnowledgeSource('custom', restoredCustom).catch(console.warn);
-      replaceKnowledgeSource('learned', restoredLearned).catch(console.warn);
+      void syncKnowledgeSource('bundled', backup.bundledKnowledge.qaData);
+      void syncKnowledgeSource('custom', restoredCustom);
+      void syncKnowledgeSource('learned', restoredLearned);
       setMessages(loadChatHistory());
       setLearnedKnowledge(restoredLearned);
       setUnknownQuestions(loadUnknownQuestions());
@@ -386,10 +397,10 @@ export default function App() {
       }
 
       setCustomKnowledge(updatedKnowledge);
-      replaceKnowledgeSource('custom', updatedKnowledge.map((item) => ({
+      void syncKnowledgeSource('custom', updatedKnowledge.map((item) => ({
         ...item,
         question: (item.keywords || []).join(' '),
-      }))).catch((error) => console.warn('Không đồng bộ được chỉ mục kiến thức tùy chỉnh.', error));
+      })));
       appendBotReply(
         `Đã nhập ${importedEntries.length} mục và đồng bộ kho dữ liệu cục bộ; dùng /export để tải tệp cập nhật về dự án.`
       );
@@ -527,7 +538,7 @@ export default function App() {
 
     const restoredLearned = loadLearnedKnowledge();
     setLearnedKnowledge(restoredLearned);
-    replaceKnowledgeSource('learned', restoredLearned).catch((error) => console.warn('Không đồng bộ được chỉ mục sau khôi phục.', error));
+    void syncKnowledgeSource('learned', restoredLearned);
     setUnknownQuestions(loadUnknownQuestions());
     setLearningHistory(loadLearningHistory());
     recordLearningHistory({
@@ -603,7 +614,7 @@ export default function App() {
 
     const remainingLearned = loadLearnedKnowledge();
     setLearnedKnowledge(remainingLearned);
-    replaceKnowledgeSource('learned', remainingLearned).catch((error) => console.warn('Không đồng bộ được chỉ mục kiến thức đã học.', error));
+    void syncKnowledgeSource('learned', remainingLearned);
     const historySaved = recordLearningHistory({
       action: 'delete',
       id,
@@ -622,7 +633,7 @@ export default function App() {
     }
 
     setLearnedKnowledge([]);
-    replaceKnowledgeSource('learned', []).catch((error) => console.warn('Không đồng bộ được chỉ mục kiến thức đã học.', error));
+    void syncKnowledgeSource('learned', []);
     setUnknownQuestions([]);
     const historySaved = recordLearningHistory({
       action: 'clear',
