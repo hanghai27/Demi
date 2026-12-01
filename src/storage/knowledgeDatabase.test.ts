@@ -6,6 +6,7 @@ import {
   deleteKnowledgeDatabase,
   deleteKnowledgeRecord,
   getKnowledgePage,
+  getKnowledgeMetadata,
   KNOWLEDGE_DB_NAME,
   KNOWLEDGE_STORE,
   openKnowledgeDatabase,
@@ -16,6 +17,7 @@ import {
   putKnowledgeRecord,
   putKnowledgeRecords,
   replaceKnowledgeSource,
+  setKnowledgeMetadata,
   searchKnowledgeCandidates,
 } from './knowledgeDatabase.js';
 
@@ -58,7 +60,7 @@ test('upgrades an existing version-one index without losing knowledge', async ()
   });
 
   const database = await openKnowledgeDatabase();
-  assert.equal(database.version, 2);
+  assert.equal(database.version, 3);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
     .indexNames.contains('normalizedQuestionSource'), true);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
@@ -66,6 +68,19 @@ test('upgrades an existing version-one index without losing knowledge', async ()
 
   const results = await searchKnowledgeCandidates('Kiến thức đã có từ phiên bản cũ');
   assert.equal(results.some((record) => record.id === 'legacy-indexed'), true);
+});
+
+test('persists migration metadata independently from knowledge records', async () => {
+  assert.equal(await getKnowledgeMetadata('legacy-learned-migration-v1'), undefined);
+  await setKnowledgeMetadata('legacy-learned-migration-v1', {
+    completed: true,
+    imported: 12,
+  });
+  assert.deepEqual(
+    await getKnowledgeMetadata('legacy-learned-migration-v1'),
+    { completed: true, imported: 12 }
+  );
+  assert.equal(await countKnowledgeRecords(), 0);
 });
 
 test('normalizes a knowledge record without requiring extracted keywords', () => {
