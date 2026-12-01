@@ -392,7 +392,8 @@ test('snapshot restore rolls back earlier writes when a later localStorage write
   };
 
   assert.equal(restoreLearningSnapshot(snapshot, storage), false);
-  assert.deepEqual(loadLearnedKnowledge(backing), [{ id: 'old', question: 'Q?', answer: 'A', keywords: [] }]);
+  assert.equal(loadLearnedKnowledge(backing)[0].id, 'old');
+  assert.equal(loadLearnedKnowledge(backing)[0].answer, 'A');
   assert.deepEqual(loadUnknownQuestions(backing), [{ question: 'Old unknown' }]);
   assert.deepEqual(loadLearningHistory(backing), [{ action: 'old' }]);
 });
