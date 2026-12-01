@@ -468,6 +468,21 @@ export function recordLearningHistory(event, customStorage) {
   });
   return safeWrite(storage, LEARNING_HISTORY_KEY, boundedHistory);
 }
+
+export function deleteLearningHistoryEntry(index, customStorage) {
+  const storage = resolveStorage(customStorage);
+  const history = loadLearningHistory(storage);
+  if (!storage || !Number.isInteger(index) || index < 0 || index >= history.length ||
+    !canReplaceStoredValue(storage, LEARNING_HISTORY_KEY, validateLearningHistory)) return false;
+  history.splice(index, 1);
+  return safeWrite(storage, LEARNING_HISTORY_KEY, history);
+}
+
+export function clearLearningHistory(customStorage) {
+  const storage = resolveStorage(customStorage);
+  if (!storage || !canReplaceStoredValue(storage, LEARNING_HISTORY_KEY, validateLearningHistory)) return false;
+  return safeWrite(storage, LEARNING_HISTORY_KEY, []);
+}
 export function deleteLearnedKnowledge(id, customStorage) {
   const items = loadLearnedKnowledge(customStorage);
   return items.some((item) => item.id === id) &&
