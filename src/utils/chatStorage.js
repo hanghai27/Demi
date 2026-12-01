@@ -68,12 +68,7 @@ function validateKnowledgeEntries(
     }
 
     ids.add(id);
-    return {
-      ...entry,
-      id,
-      keywords: [...new Set(entry.keywords.map((keyword) => keyword.trim()))],
-      answer: entry.answer.trim(),
-    };
+    return { ...entry };
   });
 }
 
