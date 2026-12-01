@@ -97,9 +97,7 @@ function validateNamedEntries(entries, requiredFields, collectionName) {
 
 export function loadCustomKnowledge(customStorage, baseSignature, baseEntries = []) {
   const storage = resolveStorage(customStorage);
-  if (!storage) {
-    return [];
-  }
+  if (!storage) return [];
 
   try {
     const raw = storage.getItem(CUSTOM_KNOWLEDGE_KEY);
@@ -114,15 +112,9 @@ export function loadCustomKnowledge(customStorage, baseSignature, baseEntries = 
       baseSignature !== undefined &&
       storage.getItem(CUSTOM_KNOWLEDGE_BASE_KEY) !== baseSignature
     ) {
-      const baseIds = new Set(
-        validateKnowledgeEntries(baseEntries).map((entry) => entry.id)
-      );
-      const retainedEntries = entries.filter(
-        (entry) => !baseIds.has(entry.id)
-      );
-      storage.setItem(CUSTOM_KNOWLEDGE_KEY, JSON.stringify(retainedEntries));
+      // A changed bundled dataset is not permission to discard user overrides.
+      // Keep the imported records and only advance the base signature.
       storage.setItem(CUSTOM_KNOWLEDGE_BASE_KEY, baseSignature);
-      return retainedEntries;
     }
 
     return entries;
@@ -134,24 +126,34 @@ export function loadCustomKnowledge(customStorage, baseSignature, baseEntries = 
 
 export function saveCustomKnowledge(entries, customStorage, baseSignature) {
   const storage = resolveStorage(customStorage);
-  if (!storage) {
-    return false;
-  }
+  if (!storage || !canReplaceStoredValue(
+    storage,
+    CUSTOM_KNOWLEDGE_KEY,
+    (value) => validateKnowledgeEntries(value, KNOWLEDGE_LIMITS.maxCustomEntries),
+  )) return false;
+
+  const validated = validateKnowledgeEntries(
+    entries,
+    KNOWLEDGE_LIMITS.maxCustomEntries
+  );
+  const previousKnowledge = storage.getItem(CUSTOM_KNOWLEDGE_KEY);
+  const previousSignature = storage.getItem(CUSTOM_KNOWLEDGE_BASE_KEY);
 
   try {
-    const validated = validateKnowledgeEntries(
-      entries,
-      KNOWLEDGE_LIMITS.maxCustomEntries
-    );
-    if (baseSignature !== undefined) {
-      if (storage.getItem(CUSTOM_KNOWLEDGE_BASE_KEY) !== baseSignature) {
-        storage.removeItem(CUSTOM_KNOWLEDGE_KEY);
-        storage.setItem(CUSTOM_KNOWLEDGE_BASE_KEY, baseSignature);
-      }
-    }
     storage.setItem(CUSTOM_KNOWLEDGE_KEY, JSON.stringify(validated));
+    if (baseSignature !== undefined && previousSignature !== baseSignature) {
+      storage.setItem(CUSTOM_KNOWLEDGE_BASE_KEY, baseSignature);
+    }
     return true;
   } catch (error) {
+    try {
+      if (previousKnowledge === null) storage.removeItem(CUSTOM_KNOWLEDGE_KEY);
+      else storage.setItem(CUSTOM_KNOWLEDGE_KEY, previousKnowledge);
+      if (previousSignature === null) storage.removeItem(CUSTOM_KNOWLEDGE_BASE_KEY);
+      else storage.setItem(CUSTOM_KNOWLEDGE_BASE_KEY, previousSignature);
+    } catch {
+      // Best-effort rollback if browser storage is unavailable or full.
+    }
     console.error('Không thể lưu dữ liệu học cục bộ:', error);
     return false;
   }
