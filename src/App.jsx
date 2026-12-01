@@ -308,6 +308,10 @@ export default function App() {
       return;
     }
 
+    const nextLearned = result.updated
+      ? allLearned.map((item) => item.id === result.entry.id ? result.entry : item)
+      : [result.entry, ...allLearned];
+    const legacyMirrorSaved = saveLearnedKnowledge(nextLearned);
     const [learnedPage, learnedCount] = await Promise.all([
       getLearnedKnowledgePage({ limit: 50 }),
       getLearnedKnowledgeCount(),
@@ -334,6 +338,7 @@ export default function App() {
       ? 'Đã cập nhật kiến thức đã học thành công.'
       : 'Đã học câu hỏi mới thành công! Kiến thức được sử dụng ngay.';
     const persistenceWarnings = [];
+    if (!legacyMirrorSaved) persistenceWarnings.push('bản sao tương thích localStorage chưa cập nhật');
     if (!historySaved) persistenceWarnings.push('không lưu được lịch sử thao tác');
     if (!countSaved) persistenceWarnings.push('không lưu được bộ đếm lượt học');
     appendBotReply(
@@ -671,6 +676,8 @@ export default function App() {
         (error instanceof Error ? error.message : 'Lỗi không xác định.'));
       return false;
     }
+    const nextLearned = allLearned.map((item) => item.id === id ? nextEntry : item);
+    const legacyMirrorSaved = saveLearnedKnowledge(nextLearned);
     const [learnedPage, learnedCount] = await Promise.all([
       getLearnedKnowledgePage({ limit: 50 }),
       getLearnedKnowledgeCount(),
@@ -679,6 +686,7 @@ export default function App() {
     setLearnedTotal(learnedCount);
     const historySaved = recordLearningHistory({ action: 'edit', id, question, before });
     setLearningHistory(loadLearningHistory());
+    if (!legacyMirrorSaved) appendBotReply('Đã lưu kiến thức trong IndexedDB nhưng bản sao tương thích localStorage chưa cập nhật.');
     if (!historySaved) appendBotReply('Đã lưu kiến thức nhưng không ghi được lịch sử thao tác.');
     return true;
   };
@@ -695,6 +703,8 @@ export default function App() {
       return;
     }
 
+    const remainingLearned = (await getAllLearnedKnowledge()).filter((entry) => entry.id !== id);
+    const legacyMirrorSaved = saveLearnedKnowledge(remainingLearned);
     const [learnedPage, learnedCount] = await Promise.all([
       getLearnedKnowledgePage({ limit: 50 }),
       getLearnedKnowledgeCount(),
@@ -708,6 +718,7 @@ export default function App() {
       before,
     });
     setLearningHistory(loadLearningHistory());
+    if (!legacyMirrorSaved) appendBotReply('Đã xóa kiến thức trong IndexedDB nhưng bản sao tương thích localStorage chưa cập nhật.');
     if (!historySaved) appendBotReply('Đã xóa kiến thức nhưng không ghi được lịch sử thao tác.');
   };
 
