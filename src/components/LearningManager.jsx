@@ -72,6 +72,8 @@ export default function LearningManager({
   onClearHistory,
   onExportBackup,
   onImportBackup,
+  onExportStreamingBackup,
+  onImportStreamingBackup,
   onLoadPage,
   learnedTotal,
 }) {
@@ -375,6 +377,8 @@ export default function LearningManager({
                 </button>
                 <button type="button" onClick={onExportBackup} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-800">Export Backup</button>
                 <button type="button" onClick={onImportBackup} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 px-4 py-2.5 text-sm font-semibold text-blue-800">Import Backup</button>
+                <button type="button" onClick={onExportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800">Export Streaming</button>
+                <button type="button" onClick={onImportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 px-4 py-2.5 text-sm font-semibold text-emerald-800">Import Streaming</button>
                 <button
                   type="button"
                   onClick={clearAll}
