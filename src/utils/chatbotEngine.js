@@ -127,10 +127,12 @@ export function areQuestionsCompatible(left, right) {
   const a = getQuestionDimensions(left);
   const b = getQuestionDimensions(right);
 
+  // The query is the left-hand side: every explicit query dimension must
+  // be represented by the candidate. A broader answer may cover a narrower
+  // query, but a narrow candidate must not answer a broader/multi-scope query.
   for (const key of ['vehicles', 'actions', 'conditions', 'years']) {
-    if (a[key].length && b[key].length && !a[key].some((value) => b[key].includes(value))) {
-      return false;
-    }
+    if (a[key].length && b[key].length &&
+      !a[key].every((value) => b[key].includes(value))) return false;
   }
 
   if (a.negated !== b.negated && (a.negated || b.negated)) return false;
