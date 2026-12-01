@@ -17,6 +17,7 @@ import {
 } from './utils/chatbotEngine';
 import { replaceKnowledgeSource } from './storage/knowledgeDatabase.js';
 import { createKnowledgeSearchClient } from './utils/knowledgeSearchClient.js';
+import { installKnowledgePack, MAX_KNOWLEDGE_PACK_BYTES } from './storage/knowledgePack.js';
 import {
   clearChatHistory,
   getKnowledgeOverrides,
@@ -75,6 +76,7 @@ export default function App() {
 
   const knowledgeImportInputRef = useRef(null);
   const backupImportInputRef = useRef(null);
+  const knowledgePackInputRef = useRef(null);
   const thinkingTimerRef = useRef(null);
   const streamingTimerRef = useRef(null);
   const activeBotIdRef = useRef(null);
@@ -397,6 +399,44 @@ export default function App() {
         error instanceof Error ? error.message : 'Lỗi không xác định.';
       appendBotReply(`Không nhập được dữ liệu: ${message}`);
     } finally {
+      input.value = '';
+    }
+  };
+
+  const handleKnowledgePackImportButtonClick = () => {
+    knowledgePackInputRef.current?.click();
+  };
+
+  const handleKnowledgePackImport = async (event) => {
+    const input = event.currentTarget;
+    const files = Array.from(input.files || []);
+    if (!files.length) return;
+
+    try {
+      const manifestFile = files.find((file) =>
+        /(^|\\.)manifest\\.json$/i.test(file.name)
+      ) || files.find((file) => file.name.toLowerCase().endsWith('.json'));
+      const dataFile = files.find((file) => file.name.toLowerCase().endsWith('.jsonl'));
+
+      if (!manifestFile || !dataFile) {
+        throw new Error('Chọn đồng thời tệp manifest.json và tệp dữ liệu .jsonl.');
+      }
+      if (manifestFile.size + dataFile.size > MAX_KNOWLEDGE_PACK_BYTES) {
+        throw new Error(`Tổng dung lượng gói vượt ${MAX_KNOWLEDGE_PACK_BYTES / 1024 / 1024} MB.`);
+      }
+
+      setIsDataLoading(true);
+      const manifest = JSON.parse(await manifestFile.text());
+      const result = await installKnowledgePack({ manifest, file: dataFile });
+      appendBotReply(
+        `Đã cài gói kiến thức "${result.packId}" với ${result.written.toLocaleString('vi-VN')} bản ghi. Gói được lưu cục bộ và có thể tìm kiếm offline.`
+      );
+    } catch (error) {
+      appendBotReply(
+        `Không cài được gói kiến thức: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`
+      );
+    } finally {
+      setIsDataLoading(false);
       input.value = '';
     }
   };
@@ -724,6 +764,7 @@ export default function App() {
         onClearHistory={handleClearHistory}
         onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
         onImportKnowledge={handleImportButtonClick}
+        onImportKnowledgePack={handleKnowledgePackImportButtonClick}
         onExportKnowledge={handleExportButtonClick}
         knowledgeActionsDisabled={
           isTyping || isStreaming || isDataLoading
@@ -732,6 +773,7 @@ export default function App() {
       />
       {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
       <input ref={backupImportInputRef} type="file" accept=".json,application/json" aria-label="Nhập backup Demi" className="hidden" onChange={handleBackupImport} />
+      <input ref={knowledgePackInputRef} type="file" multiple accept=".json,.jsonl,application/json,application/x-ndjson" aria-label="Nhập gói kiến thức Demi" className="hidden" onChange={handleKnowledgePackImport} />
       <input
         ref={knowledgeImportInputRef}
         type="file"
