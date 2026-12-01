@@ -60,4 +60,12 @@ test('rejects duplicate IDs and invalid pack metadata', () => {
     locale: 'vi',
     categoryId: 'communication',
   }), /packId/);
+
+  assert.throws(() => buildKnowledgePack([
+    { ...validRecord, id: 'x'.repeat(160) },
+  ], {
+    packId: 'communication.vi',
+    locale: 'vi',
+    categoryId: 'communication',
+  }), /ID bản ghi/);
 });
