@@ -18,7 +18,7 @@ export function embedTextOffline(input, dimensions = OFFLINE_EMBEDDING_DIMENSION
   if (!Number.isInteger(dimensions) || dimensions < 32 || dimensions > 4096) {
     throw new RangeError('Số chiều embedding phải từ 32 đến 4.096.');
   }
-  const text = normalizeVietnamese(input).replace(/[^a-z0-9 ]/g, ' ').replace(/\\s+/g, ' ').trim();
+  const text = normalizeVietnamese(input).replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
   const features = [];
   const words = text.split(' ').filter(Boolean);
   for (const word of words) {
