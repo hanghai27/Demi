@@ -323,3 +323,29 @@ export function clearChatHistory(customStorage) {
     return false;
   }
 }
+
+export const LEARNED_KEY='custom_learned', UNKNOWN_QUESTIONS_KEY='custom_unknown_questions', LEARNING_HISTORY_KEY='custom_learning_history', LEARNING_SETTINGS_KEY='custom_learning_settings';
+function safeRead(storage,key,fallback){try{const raw=storage?.getItem(key);return raw?JSON.parse(raw):fallback;}catch{return fallback;}}
+function safeWrite(storage,key,value){try{storage.setItem(key,JSON.stringify(value));return true;}catch{return false;}}
+export function loadLearnedKnowledge(customStorage){const s=resolveStorage(customStorage),v=safeRead(s,LEARNED_KEY,[]);return Array.isArray(v)?v.filter(x=>x&&typeof x.id==='string'&&typeof x.question==='string'&&typeof x.answer==='string'):[];}
+export function saveLearnedKnowledge(entries,customStorage){const s=resolveStorage(customStorage);return !!s&&Array.isArray(entries)&&safeWrite(s,LEARNED_KEY,entries);}
+export function recordUnknownQuestion(question,customStorage){const s=resolveStorage(customStorage);if(!s||typeof question!=='string'||!question.trim())return false;const v=safeRead(s,UNKNOWN_QUESTIONS_KEY,[]);if(!Array.isArray(v))return false;const q=question.trim().toLocaleLowerCase('vi');if(v.some(x=>String(x.question||'').trim().toLocaleLowerCase('vi')===q))return true;return safeWrite(s,UNKNOWN_QUESTIONS_KEY,[{question:question.trim(),createdAt:new Date().toISOString()},...v].slice(0,1000));}
+export function loadUnknownQuestions(customStorage){const v=safeRead(resolveStorage(customStorage),UNKNOWN_QUESTIONS_KEY,[]);return Array.isArray(v)?v:[];}
+export function loadLearningHistory(customStorage){const v=safeRead(resolveStorage(customStorage),LEARNING_HISTORY_KEY,[]);return Array.isArray(v)?v:[];}
+export function recordLearningHistory(event,customStorage){const s=resolveStorage(customStorage);if(!s)return false;return safeWrite(s,LEARNING_HISTORY_KEY,[{...event,at:new Date().toISOString()},...loadLearningHistory(s)].slice(0,2000));}
+export function deleteLearnedKnowledge(id,customStorage){return saveLearnedKnowledge(loadLearnedKnowledge(customStorage).filter(x=>x.id!==id),customStorage);}
+export function clearLearnedKnowledge(customStorage){const s=resolveStorage(customStorage);if(!s)return false;try{for(const k of [LEARNED_KEY,UNKNOWN_QUESTIONS_KEY,LEARNING_HISTORY_KEY])s.removeItem(k);return true;}catch{return false;}}
+export function updateLearnedKnowledge(id,patch,customStorage){const a=loadLearnedKnowledge(customStorage),i=a.findIndex(x=>x.id===id);if(i<0)return false;a[i]={...a[i],...patch,updatedAt:new Date().toISOString()};return saveLearnedKnowledge(a,customStorage);}
+export function createKnowledgeExportReport(baseData,learnedEntries){
+ if(!baseData||!Array.isArray(baseData.qaData))throw new Error('Dữ liệu gốc không hợp lệ.');
+ const base=baseData.qaData,added=[],conflicts=[],duplicates=[];
+ const norm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim();
+ for(const e of Array.isArray(learnedEntries)?learnedEntries:[]){
+  if(!e||!e.question?.trim()||!e.answer?.trim()){conflicts.push({entry:e,reason:'Câu hỏi hoặc câu trả lời rỗng'});continue;}
+  const q=norm(e.question),same=base.find(x=>(x.keywords||[]).some(k=>norm(k)===q))||added.find(x=>(x.keywords||[]).some(k=>norm(k)===q));
+  if(same){if(same.answer!==e.answer)conflicts.push({entry:e,existing:same,reason:'Trùng câu hỏi nhưng câu trả lời khác'});else duplicates.push(e);continue;}
+  added.push({id:e.id,keywords:[...new Set([e.question,...(e.keywords||[])])],answer:e.answer});
+ }
+ const data={...baseData,qaData:[...base,...added]};
+ return {data,conflicts,stats:{original:base.length,learned:(learnedEntries||[]).length,added:added.length,duplicates:duplicates.length,conflicts:conflicts.length,total:data.qaData.length}};
+}
