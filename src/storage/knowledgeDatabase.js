@@ -207,7 +207,7 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     normalizeVietnamese([question, answer, ...aliases, record.title || '', ...(Array.isArray(record.tags) ? record.tags : [])].join(' '))
       .split(' ')
       .filter((token) => token.length > 1),
-    300
+    80
   );
 
   return {
