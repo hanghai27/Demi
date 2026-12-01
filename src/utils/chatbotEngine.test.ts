@@ -98,6 +98,8 @@ test('extractKeywords keeps legal negatives and useful Vietnamese phrases', () =
   assert.ok(keys.includes('khong'));
   assert.ok(keys.includes('duoc'));
   assert.ok(keys.includes('chua'));
+  assert.ok(extractKeywords('Giấy phép lái xe hạng A1 và B1').includes('a1'));
+  assert.ok(extractKeywords('Giấy phép lái xe hạng A1 và B1').includes('b1'));
 });
 test('learning command creates and updates approved question records', () => {
   const first = learnFromCommand('Xe máy vượt đèn đỏ bị phạt bao nhiêu? | Trả lời thử', []);
