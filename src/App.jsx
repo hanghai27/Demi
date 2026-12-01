@@ -654,15 +654,18 @@ export default function App() {
     if (!historySaved) appendBotReply('Đã xóa kiến thức nhưng không ghi được lịch sử thao tác.');
   };
 
-  const handleClearLearned = () => {
+  const handleClearLearned = async () => {
     const before = createLearningSnapshot();
-    if (!clearLearnedKnowledge()) {
-      appendBotReply('Không thể xóa dữ liệu học.');
+    try {
+      await replaceAllLearnedKnowledge([]);
+    } catch (error) {
+      appendBotReply('Không thể xóa kho kiến thức trong IndexedDB: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
       return;
     }
 
+    clearLearnedKnowledge();
     setLearnedKnowledge([]);
-    void syncKnowledgeSource('learned', []);
     setUnknownQuestions([]);
     const historySaved = recordLearningHistory({
       action: 'clear',
