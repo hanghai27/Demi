@@ -398,9 +398,10 @@ export async function getKnowledgePage({
   }
 
   const normalizedQuery = normalizeVietnamese(query);
-  const range = afterId === null
-    ? IDBKeyRange.bound([source, ''], [source, '\uffff'])
-    : IDBKeyRange.bound([source, afterId], [source, '\uffff'], true, false);
+  const range = IDBKeyRange.lowerBound(
+    afterId === null ? [source, ''] : [source, afterId],
+    afterId !== null
+  );
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
   const completed = transactionResult(transaction);
@@ -417,6 +418,11 @@ export async function getKnowledgePage({
       }
 
       const record = cursor.value;
+      if (record.source !== source) {
+        resolve();
+        return;
+      }
+
       const searchable = !normalizedQuery ||
         normalizeVietnamese(`${record.question} ${record.answer} ${(record.keywords || []).join(' ')}`)
           .includes(normalizedQuery);
