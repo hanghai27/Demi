@@ -105,6 +105,7 @@ export function quantizePretrainedEmbedding(vector) {
 export function pretrainedEmbeddingKeys(vector, count = 8) {
   if (!(vector instanceof Float32Array) || vector.length !== PRETRAINED_EMBEDDING_DIMENSIONS) return [];
   return [...vector.keys()]
+    .filter((index) => vector[index] !== 0)
     .sort((left, right) => Math.abs(vector[right]) - Math.abs(vector[left]) || left - right)
     .slice(0, count)
     .map((index) => index + ':' + (vector[index] < 0 ? '-' : '+'));
