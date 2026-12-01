@@ -110,7 +110,7 @@ describe('learning manager interactions', () => {
     );
 
     fireEvent.change(screen.getByPlaceholderText('Tìm câu hỏi, câu trả lời, từ khóa...'), {
-      target: { value: 'vượt đèn đỏ' },
+      target: { value: 'vuot den do' },
     });
     expect(screen.getByText('Xe máy vượt đèn đỏ?')).toBeTruthy();
 
