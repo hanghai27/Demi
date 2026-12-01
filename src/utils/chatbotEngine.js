@@ -228,8 +228,8 @@ export function findBestAnswer(question, entries = [], options = {}) {
   }
 
   // Exact normalized matches must be resolved before semantic filtering.
-  // This is essential for short Vietnamese questions whose words are all stopwords
-  // (for example, "bạn là ai") and therefore produce no extracted keywords.
+  // This also covers short questions whose words are all filtered as stopwords,
+  // so correctness does not depend on keyword extraction.
   const normalizedQuestion = normalizeVietnamese(question);
   for (const item of entries) {
     if (!item || (item.status && item.status !== 'approved') ||
