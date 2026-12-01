@@ -31,6 +31,12 @@ try {
   page.on('console', (message) => process.stdout.write('[browser] ' + message.text() + '\\n'));
   page.on('pageerror', (error) => process.stderr.write('[browser error] ' + error.message + '\\n'));
   await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send('Storage.setQuotaForOrigin', { origin: url, quotaSize: 8 * 1024 * 1024 * 1024 });
+  } catch (error) {
+    process.stderr.write('Could not raise Chromium origin quota: ' + error.message + '\\n');
+  }
   const moduleResponse = await page.request.get(url + '/src/storage/knowledgeDatabase.js');
   if (!moduleResponse.ok()) {
     throw new Error('Vite module response ' + moduleResponse.status() + ': ' + (await moduleResponse.text()).slice(0, 4000));
@@ -41,9 +47,11 @@ try {
     await db.deleteKnowledgeDatabase();
     const memory = () => performance.memory?.usedJSHeapSize ?? null;
     const memoryBefore = memory();
+    const persisted = await navigator.storage?.persist?.().catch(() => false) ?? false;
     const quotaBefore = await navigator.storage?.estimate?.();
     const start = performance.now();
     let written = 0;
+    let writeError = null;
     const batchSize = 1000;
 
     for (let offset = 0; offset < total; offset += batchSize) {
@@ -53,15 +61,23 @@ try {
         const topic = id % 100;
         return {
           id: `browser-bench-${String(id).padStart(8, '0')}`,
-          question: `Dữ liệu kiểm thử trình duyệt chủ đề ${topic}: tình huống giao thông mã ${id}`,
-          answer: `Dữ liệu tổng hợp chỉ phục vụ benchmark, không phải nội dung pháp luật. Mã ${id}.`,
+          question: `Dữ liệu kiểm thử chủ đề ${topic}: tình huống giao thông ${id}`,
+          answer: `Dữ liệu tổng hợp benchmark, không phải tư vấn pháp luật. Mã ${id}.`,
           keywords: ['browser-benchmark', `chude-${topic}`, 'giao thông'],
           categoryId: `benchmark-${topic}`,
           status: 'approved',
         };
       });
-      await db.putKnowledgeRecords(records, { source: 'learned', batchSize });
-      written += size;
+      try {
+        await db.putKnowledgeRecords(records, { source: 'learned', batchSize });
+        written += size;
+      } catch (error) {
+        writeError = { name: error?.name || 'Error', message: error?.message || String(error) };
+        break;
+      }
+      if (written % 50000 === 0 || written === total) {
+        console.log('Browser benchmark inserted ' + written + '/' + total);
+      }
     }
     const writeMs = performance.now() - start;
 
@@ -73,17 +89,17 @@ try {
     const firstPage = await db.getKnowledgePage({ source: 'learned', limit: 50 });
     const pageMs = performance.now() - pageStart;
 
-    const ids = Array.from({ length: 100 }, (_, index) =>
-      `browser-bench-${String((index * 7919) % total).padStart(8, '0')}`
+    const ids = Array.from({ length: Math.min(100, count) }, (_, index) =>
+      `browser-bench-${String((index * 7919) % Math.max(1, count)).padStart(8, '0')}`
     );
     const readStart = performance.now();
     const randomRead = await db.getKnowledgeRecordsByIds(ids, { source: 'learned' });
     const randomReadMs = performance.now() - readStart;
 
     const searchStart = performance.now();
-    const searchResults = await db.searchKnowledgeCandidates('tình huống giao thông mã 424242', {
-      maxCandidates: 100,
-    });
+    const searchResults = count
+      ? await db.searchKnowledgeHybridCandidates('tình huống giao thông 424242', { maxCandidates: 100 })
+      : [];
     const searchMs = performance.now() - searchStart;
 
     const quotaAfter = await navigator.storage?.estimate?.();
@@ -94,6 +110,9 @@ try {
       recordsRequested: total,
       recordsWritten: written,
       recordsCounted: count,
+      completed: count === total,
+      writeError,
+      persistedStorageGranted: persisted,
       firstPageRecords: firstPage.records.length,
       randomReadRecords: randomRead.length,
       searchCandidates: searchResults.length,
@@ -102,7 +121,7 @@ try {
         count: Number(countMs.toFixed(2)),
         firstPage: Number(pageMs.toFixed(2)),
         randomRead100: Number(randomReadMs.toFixed(2)),
-        indexedSearch: Number(searchMs.toFixed(2)),
+        indexedAndVectorSearch: Number(searchMs.toFixed(2)),
       },
       recordsPerSecond: Math.round(written / (writeMs / 1000)),
       memory: {
@@ -113,6 +132,7 @@ try {
       storage: {
         before: quotaBefore ?? null,
         after: quotaAfter ?? null,
+        quotaOverrideBytes: 8 * 1024 * 1024 * 1024,
       },
       completedAt: new Date().toISOString(),
     };
