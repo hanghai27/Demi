@@ -1,5 +1,5 @@
 import { findBestAnswer } from '../utils/chatbotEngine.js';
-import { searchKnowledgeCandidates } from '../storage/knowledgeDatabase.js';
+import { searchKnowledgeHybridCandidates } from '../storage/knowledgeDatabase.js';
 import { installKnowledgePack } from '../storage/knowledgePack.js';
 
 self.addEventListener('message', async (event) => {
@@ -15,7 +15,7 @@ self.addEventListener('message', async (event) => {
     }
 
     if (typeof query !== 'string') return;
-    const candidates = await searchKnowledgeCandidates(query);
+    const candidates = await searchKnowledgeHybridCandidates(query);
     const result = findBestAnswer(query, candidates);
     self.postMessage({ requestId, result, candidateCount: candidates.length });
   } catch (error) {
