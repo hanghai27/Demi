@@ -58,6 +58,7 @@ export default function LearningManager({
   learned = [],
   unknown = [],
   history = [],
+  learningCount = 0,
   originalCount = 0,
   exportReview = null,
   onEdit,
@@ -190,7 +191,7 @@ export default function LearningManager({
                 <StatCard label="Kiến thức gốc" value={originalCount} />
                 <StatCard label="Đã học" value={learned.length} />
                 <StatCard label="Câu hỏi chưa biết" value={unknown.length} />
-                <StatCard label="Lần học / thay đổi" value={history.length} />
+                <StatCard label="Tổng lượt học" value={learningCount} />
               </div>
 
               <label className="mb-3 flex items-center gap-2 rounded-xl border bg-white px-3">
