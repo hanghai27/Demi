@@ -110,7 +110,8 @@ export function getQuestionDimensions(text) {
   const vehicles = collectTerms(value, VEHICLE_TERMS);
   // Keep the most specific vehicle class when a phrase also contains a broader class.
   if (vehicles.includes('truck') || vehicles.includes('bus')) {
-    vehicles.splice(vehicles.indexOf('car'), vehicles.includes('car') ? 1 : 0);
+    const carIndex = vehicles.indexOf('car');
+    if (carIndex >= 0) vehicles.splice(carIndex, 1);
   }
   if (vehicles.includes('electric_bicycle')) {
     const index = vehicles.indexOf('bicycle');
