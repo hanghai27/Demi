@@ -227,6 +227,26 @@ export async function putKnowledgeRecords(records, {
   return { written, batches: Math.ceil(written / batchSize) };
 }
 
+export async function getKnowledgeRecordsByIds(ids, { source = 'learned' } = {}) {
+  if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+    throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
+  }
+  if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !id.trim())) {
+    throw new TypeError('Danh sách ID kiến thức không hợp lệ.');
+  }
+
+  const uniqueIds = [...new Set(ids)];
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const store = transaction.objectStore(KNOWLEDGE_STORE);
+  const records = await Promise.all(uniqueIds.map((id) =>
+    requestResult(store.get([source, id]))
+  ));
+  await completed;
+  return records.filter(Boolean);
+}
+
 export async function getKnowledgeMetadata(key) {
   if (typeof key !== 'string' || !key.trim()) {
     throw new TypeError('Khóa metadata không hợp lệ.');
