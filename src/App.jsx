@@ -628,18 +628,21 @@ export default function App() {
     return true;
   };
 
-  const handleDeleteLearned = (id) => {
+  const handleDeleteLearned = async (id) => {
     const item = learnedKnowledge.find((entry) => entry.id === id);
     const before = createLearningSnapshot();
 
-    if (!deleteLearnedKnowledge(id)) {
-      appendBotReply('Không thể xóa kiến thức.');
+    try {
+      await removeLearnedKnowledgeRecord(id);
+    } catch (error) {
+      appendBotReply('Không thể xóa kiến thức khỏi IndexedDB: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
       return;
     }
 
-    const remainingLearned = loadLearnedKnowledge();
+    const remainingLearned = learnedKnowledge.filter((entry) => entry.id !== id);
+    const legacyMirrorSaved = saveLearnedKnowledge(remainingLearned);
     setLearnedKnowledge(remainingLearned);
-    void syncKnowledgeSource('learned', remainingLearned);
     const historySaved = recordLearningHistory({
       action: 'delete',
       id,
@@ -647,6 +650,7 @@ export default function App() {
       before,
     });
     setLearningHistory(loadLearningHistory());
+    if (!legacyMirrorSaved) appendBotReply('Đã xóa kiến thức trong IndexedDB nhưng bản sao localStorage chưa được cập nhật.');
     if (!historySaved) appendBotReply('Đã xóa kiến thức nhưng không ghi được lịch sử thao tác.');
   };
 
