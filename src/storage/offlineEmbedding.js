@@ -1,7 +1,7 @@
 import { normalizeVietnamese } from '../utils/chatbotEngine.js';
 
 export const OFFLINE_EMBEDDING_VERSION = 1;
-export const OFFLINE_EMBEDDING_DIMENSIONS = 256;
+export const OFFLINE_EMBEDDING_DIMENSIONS = 128;
 
 function hashFeature(value) {
   let hash = 2166136261;
@@ -54,7 +54,7 @@ export function cosineSimilarity(left, right) {
   return Math.max(-1, Math.min(1, score));
 }
 
-export function getOfflineVectorKeys(input, count = 12) {
+export function getOfflineVectorKeys(input, count = 6) {
   const vector = embedTextOffline(input);
   return [...vector.keys()]
     .sort((left, right) => Math.abs(vector[right]) - Math.abs(vector[left]) || left - right)
