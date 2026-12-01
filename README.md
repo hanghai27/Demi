@@ -61,8 +61,8 @@ Dữ liệu học, câu hỏi chưa biết, lịch sử và bộ đếm lượt 
 
 Có thể dùng các nút **Import** và **Export** trên giao diện.
 
-- **Import:** chọn JSON có cấu trúc tương thích với `trafficSafetyData.json`. Ứng dụng kiểm tra `suggestedQuestions`, `legalSources`, `qaData`, URL nguồn và ngày hiệu lực. Các trường root và trường mở rộng trong bản ghi Q&A được giữ nguyên.
-- **Export:** hợp nhất dữ liệu Q&A gốc với kiến thức học và các mục tùy chỉnh. File tải xuống có tên `trafficSafetyData.json` và giữ cấu trúc root hiện tại.
+- **Import:** chọn JSON có cấu trúc tương thích với `trafficSafetyData.json`. Ứng dụng kiểm tra `suggestedQuestions`, `legalSources`, `qaData`, URL nguồn và ngày hiệu lực, sau đó nhập các bản ghi Q&A thành dữ liệu tùy chỉnh cục bộ. Metadata root (ví dụ `legalSources` và `suggestedQuestions`) vẫn lấy từ JSON đang đóng gói trong ứng dụng; muốn thay đổi chúng, hãy cập nhật file nguồn trong repository.
+- **Export:** hợp nhất dữ liệu Q&A gốc với kiến thức học và các mục tùy chỉnh. File tải xuống có tên `trafficSafetyData.json`; cấu trúc root, metadata gốc và các trường mở rộng của bản ghi Q&A hiện có được giữ nguyên.
 - Trước khi tải, ứng dụng hiển thị số bản ghi gốc, đã học, mới thêm, trùng, xung đột và tổng sau hợp nhất.
 - Xung đột câu trả lời không bị ghi đè tự động. Người dùng phải chọn giữ bản ghi hiện tại, dùng bản ghi đã học hoặc bỏ qua. Nếu phạm vi pháp lý khác nhau (ví dụ xe máy và ô tô), lựa chọn bản ghi đã học sẽ giữ thành mục riêng thay vì ghi đè câu trả lời rộng hơn.
 
