@@ -30,6 +30,8 @@ import {
   restoreLearningSnapshot,
   loadLearningHistory,
   recordLearningHistory,
+  deleteLearningHistoryEntry,
+  clearLearningHistory,
   loadLearningSettings,
   saveLearningSettings,
 } from './chatStorage.js';
@@ -511,6 +513,36 @@ test('snapshot restore rolls back earlier writes when a later localStorage write
   assert.equal(loadLearnedKnowledge(backing)[0].answer, 'A');
   assert.deepEqual(loadUnknownQuestions(backing), [{ question: 'Old unknown' }]);
   assert.deepEqual(loadLearningHistory(backing), [{ action: 'old' }]);
+});
+
+
+test('delete one learning history entry without changing learned or unknown data', () => {
+  const storage = createMemoryStorage();
+  const learned = [{ id: 'keep', question: 'Câu hỏi?', answer: 'Trả lời', keywords: [] }];
+  saveLearnedKnowledge(learned, storage);
+  recordUnknownQuestion('Câu chưa biết?', storage);
+  recordLearningHistory({ action: 'learn', question: 'Mục một' }, storage);
+  recordLearningHistory({ action: 'edit', question: 'Mục hai' }, storage);
+
+  assert.equal(deleteLearningHistoryEntry(0, storage), true);
+  assert.equal(loadLearningHistory(storage).length, 1);
+  assert.equal(loadLearningHistory(storage)[0].question, 'Mục một');
+  assert.deepEqual(loadLearnedKnowledge(storage), learned);
+  assert.equal(loadUnknownQuestions(storage).length, 1);
+  assert.equal(deleteLearningHistoryEntry(9, storage), false);
+});
+
+test('clear all learning history while preserving learned and unknown data', () => {
+  const storage = createMemoryStorage();
+  const learned = [{ id: 'keep', question: 'Câu hỏi?', answer: 'Trả lời', keywords: [] }];
+  saveLearnedKnowledge(learned, storage);
+  recordUnknownQuestion('Câu chưa biết?', storage);
+  recordLearningHistory({ action: 'learn', question: 'Mục một' }, storage);
+
+  assert.equal(clearLearningHistory(storage), true);
+  assert.deepEqual(loadLearningHistory(storage), []);
+  assert.deepEqual(loadLearnedKnowledge(storage), learned);
+  assert.equal(loadUnknownQuestions(storage).length, 1);
 });
 
 test('clearing learned data preserves prior history so the clear action can be undone', () => {
