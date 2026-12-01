@@ -13,6 +13,9 @@ const MIGRATION_KEY = 'legacy-custom-migration-v1';
 const PAGE_SIZE = 200;
 let initializationPromise;
 
+/**
+ * @param {{ legacyEntries?: Array<{ id: string, [key: string]: unknown }>, baseSignature?: string, baseEntries?: Array<Record<string, unknown>> }} [options]
+ */
 export async function initializeCustomKnowledgeRepository({
   legacyEntries,
   baseSignature,
