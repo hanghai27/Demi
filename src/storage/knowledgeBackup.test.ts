@@ -114,3 +114,29 @@ test('cleans abandoned receiving sessions but preserves validated staged restore
   assert.equal(metadata, undefined);
   assert.equal(staged, undefined);
 });
+
+
+test('keeps the active database unchanged when staging hits a quota error', async () => {
+  await putKnowledgeRecords([
+    { id: 'live', question: 'Dữ liệu đang hoạt động', answer: 'Phải được giữ nguyên.' },
+  ], { source: 'learned' });
+  const backup = await backupText();
+  const prototype = IDBObjectStore.prototype;
+  const originalPut = prototype.put;
+  prototype.put = function (...args) {
+    if (this.name === 'restoreStaging') {
+      throw new DOMException('Simulated storage quota exceeded', 'QuotaExceededError');
+    }
+    return originalPut.apply(this, args);
+  };
+  try {
+    await assert.rejects(
+      stageKnowledgeRestore(new Blob([backup])),
+      /quota|Quota/i
+    );
+  } finally {
+    prototype.put = originalPut;
+  }
+  assert.equal(await countKnowledgeRecords(), 1);
+  assert.equal((await searchKnowledgeCandidates('Dữ liệu đang hoạt động')).length, 1);
+});
