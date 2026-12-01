@@ -12,6 +12,9 @@ import ChatInput from './ChatInput';
 
 export default function ChatWindow({
   messages,
+  onTeachQuestion,
+  inputDraft,
+  onInputDraftChange,
   suggestedQuestions,
   isTyping,
   isStreaming,
@@ -164,7 +167,7 @@ export default function ChatWindow({
         ) : (
           <div className="mx-auto max-w-3xl space-y-5">
             {messages.map((message) => (
-              <MessageBubble key={message.id} message={message} />
+              <MessageBubble key={message.id} message={message} onTeachQuestion={onTeachQuestion} />
             ))}
 
             {isTyping && (
@@ -196,6 +199,8 @@ export default function ChatWindow({
 
       <ChatInput
         onSendMessage={onSendMessage}
+        draft={inputDraft}
+        onDraftChange={onInputDraftChange}
         onStopGenerating={onStopGenerating}
         isStreaming={isStreaming}
         disabled={isTyping || isDataLoading}
