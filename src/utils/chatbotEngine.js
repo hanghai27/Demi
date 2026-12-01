@@ -229,43 +229,48 @@ export function findBestAnswer(question, entries = [], options = {}) {
     if (!item || typeof item.answer !== 'string' || !item.answer.trim()) continue;
 
     const keywords = Array.isArray(item.keywords) ? item.keywords.filter(Boolean) : [];
-    const topicText = [item.question || '', ...keywords].join(' ');
-    if (!areQuestionsCompatible(question, topicText)) continue;
+    const candidates = [item.question, ...keywords].filter(
+      (candidate) => typeof candidate === 'string' && candidate.trim(),
+    );
+    if (!candidates.length) continue;
+
+    // Compare the query with each phrase independently. Combining all keywords
+    // can accidentally mix "đội mũ" with "không đội mũ" and create a false
+    // negation conflict for the entire record.
+    let bestCandidate = '';
+    let score = 0;
+    for (const candidate of candidates) {
+      if (!areQuestionsCompatible(question, candidate)) continue;
+      const candidateScore = calculateSimilarity(question, candidate);
+      if (candidateScore > score) {
+        score = candidateScore;
+        bestCandidate = candidate;
+      }
+    }
+    if (!bestCandidate) continue;
 
     const entryVehicles = getEntryVehicleScope(item);
     if (
       queryDimensions.vehicles.length &&
       entryVehicles.length &&
-      !queryDimensions.vehicles.some((vehicle) => entryVehicles.includes(vehicle))
-    ) {
-      continue;
-    }
+      !queryDimensions.vehicles.every((vehicle) => entryVehicles.includes(vehicle))
+    ) continue;
+
     if (queryDimensions.vehicles.length && !entryVehicles.length && penaltyIntent) {
       continue;
     }
 
-    const entryDimensions = getQuestionDimensions(topicText);
+    const entryDimensions = getQuestionDimensions(bestCandidate);
     const needsClarification =
       (penaltyIntent && !queryDimensions.vehicles.length && entryVehicles.length === 1) ||
       (queryDimensions.years.length !== entryDimensions.years.length) ||
       (queryDimensions.conditions.length > 0 && entryDimensions.conditions.length === 0) ||
       (queryDimensions.actions.length > 0 && entryDimensions.actions.length === 0);
 
-    const candidates = [item.question, ...keywords].filter(
-      (candidate) => typeof candidate === 'string' && candidate.trim(),
-    );
-    let score = 0;
-
-    for (const candidate of candidates) {
-      const candidateScore = calculateSimilarity(question, candidate);
-      if (candidateScore > score) score = candidateScore;
-    }
-
     const queryKeywords = extractKeywords(question);
     const entryKeywords = [...new Set(keywords.flatMap(extractKeywords))];
     const matchingKeywords = queryKeywords.filter((keyword) => entryKeywords.includes(keyword));
-    const keywordCoverage =
-      matchingKeywords.length / Math.max(1, queryKeywords.length);
+    const keywordCoverage = matchingKeywords.length / Math.max(1, queryKeywords.length);
     score = Math.max(score, score * 0.7 + keywordCoverage * 0.3);
 
     if (score > bestScore) {
