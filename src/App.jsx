@@ -374,15 +374,31 @@ export default function App() {
         `Khôi phục backup Demi phiên bản ${backup.schemaVersion}?\\n- Kiến thức gốc: ${backup.bundledKnowledge.qaData.length}\\n- Kiến thức đã học: ${Array.isArray(backup.storage.custom_learned) ? backup.storage.custom_learned.length : 0}\\n- Câu hỏi chưa biết: ${Array.isArray(backup.storage.custom_unknown_questions) ? backup.storage.custom_unknown_questions.length : 0}\\n- Hội thoại: ${Array.isArray(backup.storage[ 'demi_atgt_chat_history_v1' ]) ? backup.storage[ 'demi_atgt_chat_history_v1' ].length : 0}\\n\\nDữ liệu hiện tại sẽ được thay bằng dữ liệu trong backup. Bạn muốn tiếp tục?`
       );
       if (!confirmed) return;
-      if (!restoreFullBackup(backup)) throw new Error('Không thể khôi phục an toàn. Dữ liệu hiện tại đã được giữ lại nếu rollback thành công.');
       const signature = JSON.stringify(backup.bundledKnowledge);
-      setKnowledgeSnapshot({ data: backup.bundledKnowledge, signature });
-      const restoredCustom = loadCustomKnowledge(undefined, signature, backup.bundledKnowledge.qaData);
-      const restoredLearned = loadLearnedKnowledge();
-      await Promise.all([
-        replaceAllCustomKnowledge(restoredCustom),
-        replaceAllLearnedKnowledge(restoredLearned),
+      const restoredCustom = backup.storage[CUSTOM_KNOWLEDGE_KEY] ?? [];
+      const restoredLearned = backup.storage[LEARNED_KEY] ?? [];
+      const [previousCustom, previousLearned] = await Promise.all([
+        getAllCustomKnowledge(),
+        getAllLearnedKnowledge(),
       ]);
+
+      try {
+        await Promise.all([
+          replaceAllCustomKnowledge(restoredCustom),
+          replaceAllLearnedKnowledge(restoredLearned),
+        ]);
+        if (!restoreFullBackup(backup)) {
+          throw new Error('Không thể ghi dữ liệu backup vào bộ nhớ trình duyệt.');
+        }
+      } catch (restoreError) {
+        await Promise.allSettled([
+          replaceAllCustomKnowledge(previousCustom),
+          replaceAllLearnedKnowledge(previousLearned),
+        ]);
+        throw restoreError;
+      }
+
+      setKnowledgeSnapshot({ data: backup.bundledKnowledge, signature });
       const customRecords = await getAllCustomKnowledge();
       setCustomKnowledge(customRecords);
       void syncKnowledgeSource('bundled', backup.bundledKnowledge.qaData);
