@@ -8,6 +8,8 @@ import {
   findBotResponse,
   formatMessageTime,
   getNextStreamIndex,
+  findBestAnswer,
+  learnFromCommand,
 } from './utils/chatbotEngine';
 import {
   clearChatHistory,
@@ -20,6 +22,11 @@ import {
   parseKnowledgeImport,
   saveCustomKnowledge,
   saveChatHistory,
+  loadLearnedKnowledge,
+  saveLearnedKnowledge,
+  recordUnknownQuestion,
+  recordLearningHistory,
+  createKnowledgeExportReport,
 } from './utils/chatStorage';
 
 const MAX_IMPORT_SIZE_BYTES = 32 * 1024 * 1024;
@@ -33,7 +40,7 @@ export default function App() {
   }));
   const { data: knowledgeData, signature: baseDataSignature } =
     knowledgeSnapshot;
-  const [customKnowledge, setCustomKnowledge] = useState([]);
+  const [customKnowledge, setCustomKnowledge] = useState([]);\n  const [learnedKnowledge, setLearnedKnowledge] = useState(() => loadLearnedKnowledge());
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [dataLoadError, setDataLoadError] = useState('');
   const [isTyping, setIsTyping] = useState(false);
@@ -226,11 +233,11 @@ export default function App() {
     ]);
   };
 
-  const handleLearnCommand = (payload) => {
+  const handleLearnCommand = (payload) => {\n    const result = learnFromCommand(payload, learnedKnowledge);\n    if (!result.ok) { appendBotReply(result.error); return; }\n    const next = result.updated ? learnedKnowledge.map(x => x.id === result.entry.id ? result.entry : x) : [result.entry, ...learnedKnowledge];\n    if (!saveLearnedKnowledge(next)) { appendBotReply('Không lưu được kiến thức. Hãy kiểm tra dung lượng localStorage.'); return; }\n    setLearnedKnowledge(next);\n    recordLearningHistory({action: result.updated ? 'update' : 'learn', id: result.entry.id, question: result.entry.question});\n    appendBotReply(result.updated ? 'Đã cập nhật kiến thức đã học thành công.' : 'Đã học câu hỏi mới thành công! Kiến thức sẽ được sử dụng ngay trong cuộc trò chuyện này.');\n    return;\n    /* legacy keyword command parser retained below for compatibility */
     const separatorIndex = payload.indexOf('|');
     if (separatorIndex < 1) {
       appendBotReply(
-        'Cú pháp: /learn từ khóa 1, từ khóa 2 | nội dung trả lời'
+        'Cú pháp: /learn [câu hỏi] | [câu trả lời]'
       );
       return;
     }
@@ -324,7 +331,7 @@ export default function App() {
   };
 
   const exportKnowledge = () => {
-    const knowledgeFile = createKnowledgeExport(knowledgeData, customKnowledge);
+    const report = createKnowledgeExportReport(knowledgeData, [...learnedKnowledge, ...customKnowledge.map(x => ({...x, question: (x.keywords || []).join(' ')}))]);\n    if (report.conflicts.length) throw new Error('Có ' + report.conflicts.length + ' xung đột kiến thức. Hãy kiểm tra trước khi Export.');\n    const knowledgeFile = report.data;
     const file = new Blob([JSON.stringify(knowledgeFile, null, 2)], {
       type: 'application/json',
     });
