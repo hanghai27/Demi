@@ -28,11 +28,18 @@ export function createKnowledgeSearchClient() {
       else request.resolve(result);
     });
 
-    worker.addEventListener('error', (event) => {
-      const error = new Error(event.message || 'Web Worker tìm kiếm gặp lỗi.');
+    const handleWorkerFailure = (event) => {
+      const error = new Error(
+        event.message || 'Web Worker tìm kiếm gặp lỗi.'
+      );
       rejectPending(error);
       worker?.terminate();
       worker = null;
+    };
+
+    worker.addEventListener('error', handleWorkerFailure);
+    worker.addEventListener('messageerror', () => {
+      handleWorkerFailure({ message: 'Không thể giải mã phản hồi từ Web Worker.' });
     });
 
     return worker;
@@ -49,7 +56,12 @@ export function createKnowledgeSearchClient() {
         const requestId = ++nextRequestId;
         return new Promise((resolve, reject) => {
           pending.set(requestId, { resolve, reject });
-          activeWorker.postMessage({ type: 'search', requestId, query });
+          try {
+            activeWorker.postMessage({ type: 'search', requestId, query });
+          } catch (error) {
+            pending.delete(requestId);
+            reject(error);
+          }
         });
       } catch (error) {
         return Promise.reject(error);
