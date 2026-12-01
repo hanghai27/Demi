@@ -110,7 +110,11 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     throw new TypeError('Bản ghi kiến thức phải là một object.');
   }
 
-  const id = typeof record.id === 'string' ? record.id.trim() : '';
+  const rawId = typeof record.id === 'string' ? record.id.trim() : '';
+  const packId = source === 'pack' && typeof record.packId === 'string' ? record.packId : null;
+  const id = source === 'pack' && packId
+    ? `${packId}:${rawId}`
+    : rawId;
   const question = typeof record.question === 'string' && record.question.trim()
     ? record.question.trim()
     : (typeof record.title === 'string' && record.title.trim()
@@ -153,7 +157,7 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     ...record,
     id,
     source,
-    packId: source === 'pack' && typeof record.packId === 'string' ? record.packId : null,
+    packId,
     question,
     answer,
     keywords: uniqueStrings(record.keywords || aliases, 100),
