@@ -74,16 +74,19 @@ try {
         id: 'helmet-rule-1',
         question: 'Quy định đội mũ bảo hiểm xe máy',
         answer: texts[0],
+        status: 'approved',
       },
       {
         id: 'helmet-rule-2',
         question: 'Bắt buộc đội mũ bảo hiểm khi đi xe máy',
         answer: texts[1],
+        status: 'approved',
       },
       {
         id: 'tree-care',
         question: 'Cách chăm sóc cây xanh',
         answer: texts[2],
+        status: 'approved',
       },
     ], { source: 'learned' });
     const vectorResults = await database.searchPretrainedKnowledgeVectors(texts[0], {
