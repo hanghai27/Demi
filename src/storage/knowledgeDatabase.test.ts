@@ -82,9 +82,9 @@ test('builds source-scoped token postings for keyset text filtering', async () =
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   assert.equal(store.indexNames.contains('sourceTokenIds'), true);
-  const record = await new Promise((resolve, reject) => {
+  const record = await new Promise<{ sourceTokenIds: string[] }>((resolve, reject) => {
     const request = store.get(['learned', 'source-token-record']);
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => resolve(request.result as { sourceTokenIds: string[] });
     request.onerror = () => reject(request.error);
   });
   assert.ok(record.sourceTokenIds.includes('learned|dung|source-token-record'));
