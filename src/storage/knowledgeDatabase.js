@@ -193,19 +193,31 @@ export async function putKnowledgeRecords(records, {
     throw new RangeError('batchSize phải nằm trong khoảng 1–2.000.');
   }
 
-  const normalized = records.map((record) => normalizeKnowledgeRecord(record, source));
   const database = await openKnowledgeDatabase();
+  const ids = new Set();
+  let written = 0;
 
-  for (let offset = 0; offset < normalized.length; offset += batchSize) {
-    const batch = normalized.slice(offset, offset + batchSize);
+  for (let offset = 0; offset < records.length; offset += batchSize) {
+    const batch = records
+      .slice(offset, offset + batchSize)
+      .map((record) => normalizeKnowledgeRecord(record, source));
+
+    for (const record of batch) {
+      if (ids.has(record.id)) {
+        throw new Error(`ID bị trùng trong lô dữ liệu: ${record.id}.`);
+      }
+      ids.add(record.id);
+    }
+
     const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
     const completed = transactionResult(transaction);
     const store = transaction.objectStore(KNOWLEDGE_STORE);
     for (const record of batch) store.put(record);
     await completed;
+    written += batch.length;
   }
 
-  return { written: normalized.length, batches: Math.ceil(normalized.length / batchSize) };
+  return { written, batches: Math.ceil(written / batchSize) };
 }
 
 export async function replaceKnowledgeSource(source, records) {
