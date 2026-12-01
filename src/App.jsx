@@ -90,7 +90,8 @@ export default function App() {
     setLearnedKnowledge(loadLearnedKnowledge());
     setUnknownQuestions(loadUnknownQuestions());
     setLearningHistory(loadLearningHistory());
-    setLearningCount(Number(loadLearningSettings().learningCount) || 0);
+    const storedLearningCount = Number(loadLearningSettings().learningCount);
+    setLearningCount(Number.isSafeInteger(storedLearningCount) && storedLearningCount >= 0 ? storedLearningCount : 0);
     setCustomKnowledge(
       loadCustomKnowledge(undefined, BASE_DATA_SIGNATURE, trafficSafetyData.qaData)
     );
@@ -230,7 +231,10 @@ export default function App() {
     }
 
     setLearnedKnowledge(next);
-    const nextLearningCount = Math.max(0, Number(loadLearningSettings().learningCount) || 0) + 1;
+    const currentLearningCount = Number(loadLearningSettings().learningCount);
+    const nextLearningCount = Number.isSafeInteger(currentLearningCount) && currentLearningCount >= 0
+      ? currentLearningCount + 1
+      : 1;
     const countSaved = saveLearningSettings({
       ...loadLearningSettings(),
       learningCount: nextLearningCount,
