@@ -106,7 +106,7 @@ test('rejects invalid records before writing any data', async () => {
       { id: 'valid', question: 'Câu hỏi', answer: 'Trả lời' },
       { id: '', question: 'Sai', answer: 'Không hợp lệ' },
     ]),
-    /ID hợp lệ/
+    /ID không được để trống/
   );
   assert.equal(await countKnowledgeRecords(), 0);
   await assert.rejects(
