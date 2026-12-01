@@ -27,8 +27,6 @@ import {
 } from './storage/learnedKnowledgeRepository.js';
 import {
   getAllCustomKnowledge,
-  getCustomKnowledgeCount,
-  getCustomKnowledgePage,
   initializeCustomKnowledgeRepository,
   replaceAllCustomKnowledge,
 } from './storage/customKnowledgeRepository.js';
@@ -75,7 +73,6 @@ export default function App() {
   });
   const { data: knowledgeData, signature: baseDataSignature } =
     knowledgeSnapshot;
-  const [customKnowledge, setCustomKnowledge] = useState([]);
   const [learnedKnowledge, setLearnedKnowledge] = useState([]);
   const [learnedTotal, setLearnedTotal] = useState(0);
   const [inputDraft, setInputDraft] = useState('');
@@ -147,20 +144,17 @@ export default function App() {
       }),
       initializeLearnedKnowledgeRepository(),
     ]).then(async () => {
-      const [customPage, learnedPage, learnedCount] = await Promise.all([
-        getCustomKnowledgePage({ limit: 50 }),
+      const [learnedPage, learnedCount] = await Promise.all([
         getLearnedKnowledgePage({ limit: 50 }),
         getLearnedKnowledgeCount(),
       ]);
       if (cancelled) return;
-      setCustomKnowledge(customPage.records);
       setLearnedKnowledge(learnedPage.records);
       setLearnedTotal(learnedCount);
       indexReadyRef.current = true;
     }).catch((error) => {
       console.warn('Demi: IndexedDB chưa sẵn sàng. Chỉ sử dụng dữ liệu gốc đã đóng gói; không nạp kho cá nhân vào RAM.', error);
       if (!cancelled) {
-        setCustomKnowledge([]);
         setLearnedKnowledge([]);
         setLearnedTotal(0);
       }
@@ -412,7 +406,6 @@ export default function App() {
 
       setKnowledgeSnapshot({ data: backup.bundledKnowledge, signature });
       const customRecords = await getAllCustomKnowledge();
-      setCustomKnowledge((await getCustomKnowledgePage({ limit: 50 })).records);
       void syncKnowledgeSource('bundled', backup.bundledKnowledge.qaData);
       void syncKnowledgeSource('custom', customRecords);
       setMessages(loadChatHistory());
@@ -455,7 +448,6 @@ export default function App() {
 
       await replaceAllCustomKnowledge(updatedKnowledge);
       const customRecords = await getAllCustomKnowledge();
-      setCustomKnowledge((await getCustomKnowledgePage({ limit: 50 })).records);
       const indexed = await syncKnowledgeSource('custom', customRecords);
       if (!indexed) throw new Error('Dữ liệu đã lưu nhưng chưa thể cập nhật chỉ mục tìm kiếm.');
       const legacyMirrorSaved = saveCustomKnowledge(
