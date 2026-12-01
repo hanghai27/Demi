@@ -19,6 +19,8 @@ Các lệnh kiểm tra:
 npm test
 npm run typecheck
 npm run build
+npm run test:embedding:browser
+npm run benchmark:knowledge:browser
 npm run preview
 ```
 
@@ -139,11 +141,11 @@ Lớp IndexedDB cung cấp `getKnowledgePage({ source, afterId, limit, query })`
 
 - Chỉ mục IndexedDB và tìm kiếm Worker đã được tích hợp; đây chưa phải triển khai hoàn tất cho một triệu bản ghi.
 - Learned/custom đã chuyển sang IndexedDB, nhưng giao diện quản lý vẫn nhận danh sách đã tải vào bộ nhớ thay vì truy vấn phân trang trực tiếp. Backup schema và các thao tác tương thích localStorage vẫn còn giới hạn kích thước cần nâng cấp riêng.
-- Tìm kiếm kết hợp chỉ mục token và Vector Search cục bộ. Embedding hiện là feature-hashing subword 128 chiều, hoàn toàn offline và không cần tải model; đây là baseline từ vựng, **không phải mô hình neural pretrained**, nên chưa thể thay thế embedding ngữ nghĩa chất lượng cao.
+- Tìm kiếm kết hợp chỉ mục token, pretrained Vector Search và feature-hashing dự phòng. Trong mục **Học tập**, chọn **Tải và cài mô hình** để tải Granite Embedding 97M Multilingual R2 ONNX INT8 (384 chiều, khoảng 98 MB weights) và tạo chỉ mục vector. Model chạy trong trình duyệt qua Transformers.js/ONNX Runtime, được lưu trong Cache Storage; sau khi cache hoàn tất có thể suy luận không cần mạng. Nếu model chưa được cài hoặc cache bị xóa, tìm kiếm chuyển về baseline từ vựng.
 - Streaming backup/restore kiến thức dùng NDJSON theo chunk, SHA-256 từng chunk và checksum chain. Restore xác minh toàn bộ trước, ghi staging theo batch và thay kho đang hoạt động trong một IndexedDB transaction nguyên tử. Nếu transaction abort, dữ liệu cũ được giữ nguyên.
 - Hai nút **Export Streaming / Import Streaming** chỉ xử lý kho kiến thức IndexedDB; chúng không bao gồm hội thoại hoặc cài đặt localStorage. Export streaming cần trình duyệt hỗ trợ File System Access API (Chrome/Edge mới). Backup JSON cũ vẫn dành cho dữ liệu ứng dụng tổng hợp.
-- Workflow `.github/workflows/browser-benchmark.yml` chạy benchmark IndexedDB trên Chromium thật với mặc định một triệu bản ghi, đo ghi theo batch, đếm, phân trang, đọc ngẫu nhiên, tìm kiếm, heap và quota. Chạy thủ công từ GitHub Actions; chưa có kết quả benchmark một triệu bản ghi được xác nhận cho đến khi workflow thực sự chạy xong.
-- Feature-hashing embedding không có hiểu biết ngữ nghĩa như mô hình neural. Muốn có semantic embedding pretrained chạy offline, repository vẫn cần đóng gói weights/tokenizer tương thích và kiểm tra giấy phép/kích thước model.
+- Workflow `.github/workflows/browser-benchmark.yml` chạy Playwright trên Chromium thật (không dùng fake-indexeddb) để kiểm tra model pretrained, chặn mạng sau khi tải để xác nhận chạy offline, sau đó benchmark IndexedDB mục tiêu một triệu bản ghi: ghi theo batch, đếm, phân trang, đọc ngẫu nhiên, tìm kiếm, heap và quota. Artifact JSON ghi rõ số bản ghi thực ghi được và lỗi quota; chỉ kết luận đạt một triệu khi `completed: true`.
+- Mô hình pretrained được tải lần đầu từ Hugging Face và cache cục bộ của trình duyệt; không có backend hoặc cloud database. Mô hình dùng giấy phép Apache 2.0. Tệp model cache chiếm thêm dung lượng trình duyệt; người dùng cần đủ quota.
 
 ## Triển khai GitHub Pages
 
