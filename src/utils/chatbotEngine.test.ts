@@ -194,6 +194,20 @@ test('legal dataset contains corrected age, document and child passenger rules',
   assert.doesNotMatch(childFront.answer, /trẻ em dưới 06 tuổi ngồi phía trước bị phạt/);
   assert.match(carChild.answer, /15\/08\/2026/);
   assert.ok(trafficSafetyData.legalSources.some((source) => source.id === 'decree-238-2026'));
+  const alcohol = qaData.find((entry) => entry.id === 'alcohol');
+  const speeding = qaData.find((entry) => entry.id === 'speeding');
+  const wrongWay = qaData.find((entry) => entry.id === 'wrong-way');
+  const reckless = qaData.find((entry) => entry.id === 'reckless-driving');
+  const hitAndRun = qaData.find((entry) => entry.id === 'hit-and-run');
+  const highway = qaData.find((entry) => entry.id === 'highway-stopping');
+  assert.ok(alcohol && speeding && wrongWay && reckless && hitAndRun && highway);
+  assert.match(alcohol.answer, /xe mô tô, xe gắn máy: trên 50 đến 80.*trừ 06 điểm/s);
+  assert.match(speeding.answer, /xe mô tô, xe gắn máy: vượt trên 20 km\/h.*trừ 04 điểm/);
+  assert.match(speeding.answer, /Không áp dụng hình thức tước GPLX 2–4 tháng/);
+  assert.match(wrongWay.answer, /xe mô tô, xe gắn máy.*trừ 02 điểm/);
+  assert.match(reckless.answer, /tước GPLX 10–12 tháng và trừ 10 điểm/);
+  assert.match(hitAndRun.answer, /phạt 8\.000\.000–10\.000\.000 đồng và trừ 06 điểm/);
+  assert.match(highway.answer, /đi vào đường cao tốc: phạt 4\.000\.000–6\.000\.000 đồng và trừ 06 điểm/);
 });
 
 test('prefers a narrow vehicle-specific record when a broader record has the same match score', () => {
