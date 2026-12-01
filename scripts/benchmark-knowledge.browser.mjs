@@ -10,7 +10,7 @@ if (!Number.isSafeInteger(total) || total < 1) throw new RangeError('DEMI_BENCHM
 
 const server = spawn('npx', ['vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
   stdio: 'ignore',
-  env: { ...process.env, DISABLE_HMR: 'true' },
+  env: { ...process.env, DISABLE_HMR: 'true', GITHUB_ACTIONS: 'false', GITHUB_REPOSITORY: '' },
 });
 let browser;
 try {
