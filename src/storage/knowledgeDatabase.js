@@ -1,7 +1,8 @@
 import { normalizeVietnamese } from '../utils/chatbotEngine.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 2;
+export const KNOWLEDGE_DB_VERSION = 3;
+export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_STORE = 'knowledge';
 export const KNOWLEDGE_BATCH_SIZE = 250;
 export const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
@@ -46,6 +47,9 @@ export function openKnowledgeDatabase() {
         });
       } else {
         store = request.transaction.objectStore(KNOWLEDGE_STORE);
+      }
+      if (!database.objectStoreNames.contains(KNOWLEDGE_METADATA_STORE)) {
+        database.createObjectStore(KNOWLEDGE_METADATA_STORE, { keyPath: 'key' });
       }
 
       if (!store.indexNames.contains('source')) {
@@ -221,6 +225,35 @@ export async function putKnowledgeRecords(records, {
   }
 
   return { written, batches: Math.ceil(written / batchSize) };
+}
+
+export async function getKnowledgeMetadata(key) {
+  if (typeof key !== 'string' || !key.trim()) {
+    throw new TypeError('Khóa metadata không hợp lệ.');
+  }
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const request = transaction.objectStore(KNOWLEDGE_METADATA_STORE).get(key);
+  const value = await requestResult(request);
+  await completed;
+  return value?.value;
+}
+
+export async function setKnowledgeMetadata(key, value) {
+  if (typeof key !== 'string' || !key.trim()) {
+    throw new TypeError('Khóa metadata không hợp lệ.');
+  }
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
+  const completed = transactionResult(transaction);
+  transaction.objectStore(KNOWLEDGE_METADATA_STORE).put({
+    key,
+    value,
+    updatedAt: new Date().toISOString(),
+  });
+  await completed;
+  return true;
 }
 
 export async function putKnowledgeRecord(record, { source = 'learned' } = {}) {
