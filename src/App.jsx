@@ -45,7 +45,6 @@ import {
   loadUnknownQuestions,
   loadLearningHistory,
   loadLearningSettings,
-  deleteLearnedKnowledge,
   clearLearnedKnowledge,
   createLearningSnapshot,
   restoreLearningSnapshot,
