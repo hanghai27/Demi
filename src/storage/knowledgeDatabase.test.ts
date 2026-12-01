@@ -61,7 +61,7 @@ test('upgrades an existing version-one index without losing knowledge', async ()
   });
 
   const database = await openKnowledgeDatabase();
-  assert.equal(database.version, 10);
+  assert.equal(database.version, 11);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
     .indexNames.contains('normalizedQuestionSource'), true);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
@@ -69,6 +69,25 @@ test('upgrades an existing version-one index without losing knowledge', async ()
 
   const results = await searchKnowledgeCandidates('Kiến thức đã có từ phiên bản cũ');
   assert.equal(results.some((record) => record.id === 'legacy-indexed'), true);
+});
+
+test('builds source-scoped token postings for keyset text filtering', async () => {
+  await putKnowledgeRecord({
+    id: 'source-token-record',
+    question: 'Tìm kiếm chỉ mục văn bản',
+    answer: 'Dùng danh sách posting theo nguồn và token.',
+  }, { source: 'learned' });
+
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const store = transaction.objectStore(KNOWLEDGE_STORE);
+  assert.equal(store.indexNames.contains('sourceTokenIds'), true);
+  const record = await new Promise((resolve, reject) => {
+    const request = store.get(['learned', 'source-token-record']);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  assert.ok(record.sourceTokenIds.includes('learned|van|source-token-record'));
 });
 
 test('persists migration metadata independently from knowledge records', async () => {
