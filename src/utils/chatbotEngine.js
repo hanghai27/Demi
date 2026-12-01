@@ -227,6 +227,32 @@ export function findBestAnswer(question, entries = [], options = {}) {
     return { status: 'unknown', answer: FALLBACK_MESSAGE, question };
   }
 
+  // Exact normalized matches must be resolved before semantic filtering.
+  // This is essential for short Vietnamese questions whose words are all stopwords
+  // (for example, "bạn là ai") and therefore produce no extracted keywords.
+  const normalizedQuestion = normalizeVietnamese(question);
+  for (const item of entries) {
+    if (!item || (item.status && item.status !== 'approved') ||
+      typeof item.answer !== 'string' || !item.answer.trim()) continue;
+
+    const exactCandidates = [
+      item.question,
+      ...(Array.isArray(item.keywords) ? item.keywords : []),
+    ];
+    if (exactCandidates.some((candidate) =>
+      typeof candidate === 'string' &&
+      normalizeVietnamese(candidate) === normalizedQuestion
+    )) {
+      return {
+        status: 'matched',
+        answer: item.answer,
+        entry: item,
+        score: 1,
+        question,
+      };
+    }
+  }
+
   const queryDimensions = getQuestionDimensions(question);
   const penaltyIntent = isPenaltyQuestion(question);
   let bestMatch = null;
