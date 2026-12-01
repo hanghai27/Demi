@@ -15,7 +15,7 @@ import {
   areQuestionScopesEquivalent,
   calculateSimilarity,
 } from './utils/chatbotEngine';
-import { replaceKnowledgeSource, searchKnowledgeHybridCandidates } from './storage/knowledgeDatabase.js';
+import { getKnowledgeMetadata, replaceKnowledgeSource, searchKnowledgeHybridCandidates } from './storage/knowledgeDatabase.js';
 import {
   getAllLearnedKnowledge,
   getLearnedKnowledgeCount,
@@ -160,9 +160,17 @@ export default function App() {
         getLearnedKnowledgePage({ limit: 50 }),
         getLearnedKnowledgeCount(),
       ]);
+      const embeddingMetadata = await getKnowledgeMetadata('pretrained-embedding-v1').catch(() => null);
       if (cancelled) return;
       setLearnedKnowledge(learnedPage.records);
       setLearnedTotal(learnedCount);
+      if (embeddingMetadata?.ready) {
+        setEmbeddingState({
+          status: 'ready',
+          progress: { stage: 'complete', processed: embeddingMetadata.indexed || 0, total: embeddingMetadata.indexed || 0 },
+          error: '',
+        });
+      }
       indexReadyRef.current = true;
     }).catch((error) => {
       console.warn('Demi: IndexedDB chưa sẵn sàng. Chỉ sử dụng dữ liệu gốc đã đóng gói; không nạp kho cá nhân vào RAM.', error);
