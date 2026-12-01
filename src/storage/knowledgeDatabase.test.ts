@@ -20,7 +20,7 @@ beforeEach(async () => {
 });
 
 test('upgrades an existing version-one index without losing knowledge', async () => {
-  await new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const request = indexedDB.open(KNOWLEDGE_DB_NAME, 1);
     request.onupgradeneeded = () => {
       const store = request.result.createObjectStore(KNOWLEDGE_STORE, {
