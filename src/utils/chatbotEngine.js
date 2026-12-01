@@ -4,6 +4,8 @@ export const FALLBACK_MESSAGE =
 export const MEDIUM_MATCH_MESSAGE =
   'Mình tìm thấy một chủ đề gần giống, nhưng chưa đủ chắc chắn để trả lời chính xác. Bạn vui lòng bổ sung loại phương tiện, hành vi, điều kiện hoặc năm áp dụng nhé.';
 
+const PRESERVED_SHORT_TERMS = new Set(['a1', 'a', 'b1', 'b', 'c1']);
+
 const STOPWORDS = new Set([
   'la', 'gi', 'bao', 'nhieu', 'the', 'nao', 'o', 'dau', 'khi', 'toi',
   'ban', 'cho', 'hoi', 'va', 'hay', 'cua', 'co', 'mot', 'nhung', 'cac',
