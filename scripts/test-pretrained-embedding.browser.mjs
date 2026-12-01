@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+
+const port = Number.parseInt(process.env.DEMI_MODEL_TEST_PORT || '4175', 10);
+const url = `http://127.0.0.1:${port}`;
+const server = spawn('npx', ['vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+  stdio: 'ignore',
+  env: { ...process.env, DISABLE_HMR: 'true', GITHUB_ACTIONS: 'false', GITHUB_REPOSITORY: '' },
+});
+let browser;
+try {
+  let ready = false;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    if (server.exitCode !== null) throw new Error('Vite server exited before model test.');
+    try {
+      const response = await fetch(url);
+      if (response.ok) { ready = true; break; }
+    } catch {}
+    await delay(500);
+  }
+  if (!ready) throw new Error('Timed out waiting for Vite model-test server.');
+
+  browser = await chromium.launch({ headless: true, args: ['--enable-precise-memory-info'] });
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.setDefaultTimeout(30 * 60 * 1000);
+  page.on('console', (message) => {
+    if (/progress_total|progress/.test(message.text())) process.stdout.write('[browser] ' + message.text() + '\\n');
+  });
+  page.on('pageerror', (error) => process.stderr.write('[browser error] ' + error.message + '\\n'));
+  await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
+
+  const online = await page.evaluate(async () => {
+    const model = await import('/src/storage/pretrainedEmbedding.js');
+    const installed = await model.installPretrainedEmbeddingModel((event) => {
+      if (event.status === 'progress_total' || event.status === 'ready') {
+        console.log(JSON.stringify({ modelProgress: event.status, progress: event.progress }));
+      }
+    });
+    const texts = [
+      'Người điều khiển xe mô tô phải đội mũ bảo hiểm đúng quy chuẩn khi tham gia giao thông.',
+      'Người lái xe máy cần đội mũ bảo hiểm đạt chuẩn khi lưu thông trên đường.',
+      'Cây xanh cần được tưới nước đều đặn vào buổi sáng để phát triển.',
+    ];
+    const vectors = await model.embedTextsPretrained(texts);
+    const cosine = (left, right) => left.reduce((sum, value, index) => sum + value * right[index], 0);
+    return {
+      installed,
+      dimensions: vectors.map((vector) => vector.length),
+      relatedCosine: cosine(vectors[0], vectors[1]),
+      unrelatedCosine: cosine(vectors[0], vectors[2]),
+      storage: await navigator.storage?.estimate?.() ?? null,
+      userAgent: navigator.userAgent,
+    };
+  });
+  assert.equal(online.installed.ready, true);
+  assert.deepEqual(online.dimensions, [384, 384, 384]);
+  assert.ok(Number.isFinite(online.relatedCosine) && Number.isFinite(online.unrelatedCosine));
+  assert.ok(online.relatedCosine > online.unrelatedCosine,
+    'Vietnamese semantically related sentences should rank above unrelated text');
+
+  await context.route('**/*', async (route) => {
+    const requestUrl = route.request().url();
+    if (requestUrl.startsWith(url) || requestUrl.startsWith('data:') || requestUrl.startsWith('blob:')) {
+      await route.continue();
+    } else {
+      await route.abort('internetdisconnected');
+    }
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const offline = await page.evaluate(async () => {
+    const model = await import('/src/storage/pretrainedEmbedding.js');
+    const vectors = await model.embedTextsPretrained([
+      'Người đi xe máy phải đội mũ bảo hiểm.',
+      'Một câu kiểm tra mô hình đã cache.',
+    ]);
+    return {
+      available: Array.isArray(vectors),
+      dimensions: vectors?.map((vector) => vector.length) ?? [],
+    };
+  });
+  assert.equal(offline.available, true, 'Cached model must load with all external network requests blocked');
+  assert.deepEqual(offline.dimensions, [384, 384]);
+
+  const report = {
+    benchmark: 'real-chromium-pretrained-embedding',
+    model: online.installed,
+    onlineValidation: {
+      dimensions: online.dimensions,
+      relatedCosine: online.relatedCosine,
+      unrelatedCosine: online.unrelatedCosine,
+      semanticOrderingPassed: online.relatedCosine > online.unrelatedCosine,
+    },
+    offlineValidation: {
+      externalNetworkBlocked: true,
+      cachedModelLoaded: offline.available,
+      dimensions: offline.dimensions,
+    },
+    storage: online.storage,
+    userAgent: online.userAgent,
+    completedAt: new Date().toISOString(),
+  };
+  const { writeFile } = await import('node:fs/promises');
+  await writeFile('pretrained-embedding-browser-test.json', JSON.stringify(report, null, 2));
+  process.stdout.write(JSON.stringify(report, null, 2) + '\\n');
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+  server.kill('SIGTERM');
+}
