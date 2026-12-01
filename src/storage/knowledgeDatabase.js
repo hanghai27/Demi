@@ -109,7 +109,7 @@ export function openKnowledgeDatabase() {
 
       // Rebuild all derived search fields in one cursor pass. A single cursor
       // prevents parallel migrations from overwriting each other's updates.
-      if (event.oldVersion < 10) {
+      if (event.oldVersion < 11) {
         const migration = store.openCursor();
         migration.onsuccess = () => {
           const cursor = migration.result;
@@ -577,7 +577,7 @@ async function searchPretrainedKnowledgeVectors(query, {
     const [queryVector] = await embedding.embedTextsPretrained([query]);
     if (!queryVector) return null;
     const keys = embedding.pretrainedEmbeddingKeys(queryVector);
-    if (!keys.length) return [];
+    if (!keys.length) return null;
 
     const database = await openKnowledgeDatabase();
     const countTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
@@ -592,7 +592,7 @@ async function searchPretrainedKnowledgeVectors(query, {
     const rarest = counts.filter((item) => item.count > 0)
       .sort((left, right) => left.count - right.count || left.key.localeCompare(right.key))
       .slice(0, 6);
-    if (!rarest.length) return [];
+    if (!rarest.length) return null;
 
     const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
     const completed = transactionResult(transaction);
