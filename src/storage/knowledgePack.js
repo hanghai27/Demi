@@ -63,6 +63,19 @@ export function parseKnowledgePackJsonl(text, manifest) {
     if (!record || typeof record !== 'object' || Array.isArray(record)) {
       throw new Error(`Dòng JSONL số ${index + 1} phải là một object.`);
     }
+    const provenance = record.provenance;
+    const validProvenance = provenance && typeof provenance === 'object' &&
+      ['official', 'publication', 'documentation', 'authored', 'expert_review'].includes(provenance.type) &&
+      typeof provenance.reference === 'string' && provenance.reference.trim() &&
+      typeof provenance.license === 'string' && provenance.license.trim();
+    if (!validProvenance) {
+      throw new Error(`Bản ghi dòng ${index + 1} thiếu nguồn gốc hoặc giấy phép hợp lệ.`);
+    }
+    if (record.status !== 'published' ||
+      !['curated', 'source_verified'].includes(record.trustLevel)) {
+      throw new Error(`Bản ghi dòng ${index + 1} chưa được kiểm duyệt hoặc xác minh.`);
+    }
+
     records.push({
       ...record,
       locale: record.locale || manifest.locale,
@@ -81,8 +94,7 @@ export function parseKnowledgePackJsonl(text, manifest) {
 
 export async function installKnowledgePack({ manifest, file }) {
   validateManifest(manifest);
-  if (!file || typeof file.arrayBuffer !== 'function' ||
-    typeof file.text !== 'function' || !Number.isFinite(file.size)) {
+  if (!file || typeof file.arrayBuffer !== 'function' || !Number.isFinite(file.size)) {
     throw new TypeError('Cần chọn tệp gói kiến thức hợp lệ.');
   }
   if (file.size > MAX_KNOWLEDGE_PACK_BYTES) {
