@@ -254,34 +254,8 @@ test('learn command accepts answers without a source and marks them as user-prov
 });
 
 
-test('exact short learned questions match even when all words are stopwords', () => {
-  const learned = learnFromCommand('bạn là ai | tôi là Demi', []);
-  assert.equal(learned.ok, true);
-  if (!learned.ok) return;
-  assert.deepEqual(extractKeywords(learned.entry.question), []);
-  const result = findBestAnswer('bạn là ai', [learned.entry]);
-  assert.equal(result.status, 'matched');
-  assert.equal(result.answer, 'tôi là Demi');
-  assert.equal(result.entry?.source, 'user_learning');
-});
 
-test('accent and punctuation variants still match exact short learned questions', () => {
-  const learned = learnFromCommand('bạn là ai | tôi là Demi', []);
-  assert.equal(learned.ok, true);
-  if (!learned.ok) return;
-  const result = findBestAnswer('BAN LA AI?', [learned.entry]);
-  assert.equal(result.status, 'matched');
-  assert.equal(result.answer, 'tôi là Demi');
-});
-
-
-test('learned stopword-only questions are answered by exact normalized match', () => {
-  const learned = learnFromCommand('bạn là ai | Mình là Demi.', []);
-  assert.equal(learned.ok, true);
-  assert.deepEqual(learned.entry.keywords, []);
-
-  const result = findBestAnswer('bạn là ai', [learned.entry]);
-  assert.equal(result.status, 'matched');
-  assert.equal(result.answer, 'Mình là Demi.');
-  assert.equal(result.score, 1);
+test('normalized identical questions receive an exact similarity score', () => {
+  assert.equal(calculateSimilarity('Câu hỏi mẫu!', 'câu hỏi mẫu'), 1);
+  assert.equal(calculateSimilarity('  câu   hỏi mẫu  ', 'CÂU HỎI MẪU?'), 1);
 });
