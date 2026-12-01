@@ -378,10 +378,11 @@ export default function App() {
   const getExportEntries = () => [...learnedKnowledge, ...customKnowledge.map(item => ({id:item.id, question:(item.keywords || []).join(' '), keywords:item.keywords || [], answer:item.answer}))];
   const exportKnowledge = () => {
     const report = createKnowledgeExportReport(knowledgeData, getExportEntries());
-    if (report.conflicts.length) { setExportReview(report); setShowLearningManager(true); return; }
+    if (report.conflicts.length) { setExportReview(report); setShowLearningManager(true); return false; }
     const { original, learned, added, duplicates, conflicts, total } = report.stats;
-    if (!window.confirm(`Thống kê Export\\n- Bản ghi gốc: ${original}\\n- Bản ghi đã học: ${learned}\\n- Bản ghi mới: ${added}\\n- Bản ghi trùng đã xử lý: ${duplicates}\\n- Xung đột: ${conflicts}\\n- Tổng sau hợp nhất: ${total}\\n\\nBạn muốn tiếp tục tải JSON?`)) return;
+    if (!window.confirm(`Thống kê Export\\n- Bản ghi gốc: ${original}\\n- Bản ghi đã học: ${learned}\\n- Bản ghi mới: ${added}\\n- Bản ghi trùng đã xử lý: ${duplicates}\\n- Xung đột: ${conflicts}\\n- Tổng sau hợp nhất: ${total}\\n\\nBạn muốn tiếp tục tải JSON?`)) return false;
     downloadKnowledgeFile(report.data);
+    return true;
   };
   const resolveExport = (choices) => {
     const report = resolveKnowledgeExportConflicts(knowledgeData, getExportEntries(), choices);
@@ -421,10 +422,11 @@ export default function App() {
 
   const handleExportButtonClick = () => {
     try {
-      exportKnowledge();
-      appendBotReply(
-        'Đã xuất tệp trafficSafetyData.json. Hãy kiểm tra nội dung trước khi cập nhật dự án.'
-      );
+      if (exportKnowledge()) {
+        appendBotReply(
+          'Đã xuất tệp trafficSafetyData.json. Hãy kiểm tra nội dung trước khi cập nhật dự án.'
+        );
+      }
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Lỗi không xác định.';
