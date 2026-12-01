@@ -13,21 +13,22 @@ const MIGRATION_KEY = 'legacy-learned-migration-v1';
 const PAGE_SIZE = 200;
 let initializationPromise;
 
-export async function initializeLearnedKnowledgeRepository({ legacyEntries = loadLearnedKnowledge() } = {}) {
+export async function initializeLearnedKnowledgeRepository({ legacyEntries } = {}) {
   if (initializationPromise) return initializationPromise;
 
   initializationPromise = (async () => {
     const migration = await getKnowledgeMetadata(MIGRATION_KEY);
     if (!migration?.completed) {
       const existingCount = await countKnowledgeRecords('learned');
+      const entriesToMigrate = legacyEntries ?? loadLearnedKnowledge();
 
-      if (existingCount === 0 && legacyEntries.length > 0) {
-        await replaceKnowledgeSource('learned', legacyEntries);
+      if (existingCount === 0 && entriesToMigrate.length > 0) {
+        await replaceKnowledgeSource('learned', entriesToMigrate);
       }
 
       await setKnowledgeMetadata(MIGRATION_KEY, {
         completed: true,
-        imported: existingCount === 0 ? legacyEntries.length : 0,
+        imported: existingCount === 0 ? entriesToMigrate.length : 0,
         completedAt: new Date().toISOString(),
       });
     }
