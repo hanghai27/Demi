@@ -300,6 +300,7 @@ export function loadChatHistory(customStorage) {
         text: item.text,
         time: typeof item.time === 'string' ? item.time : '00:00',
         ...(typeof item.unknownQuestion === 'string' ? { unknownQuestion: item.unknownQuestion } : {}),
+        ...(item.knowledgeOrigin === 'user_learning' ? { knowledgeOrigin: 'user_learning' } : {}),
         isStreaming: false,
       }));
   } catch {
@@ -328,6 +329,7 @@ export function saveChatHistory(messages, customStorage) {
       text: msg.text,
       time: msg.time,
       ...(typeof msg.unknownQuestion === 'string' ? { unknownQuestion: msg.unknownQuestion } : {}),
+      ...(msg.knowledgeOrigin === 'user_learning' ? { knowledgeOrigin: 'user_learning' } : {}),
     }));
     storage.setItem(CHAT_STORAGE_KEY, JSON.stringify(serializable));
     return true;

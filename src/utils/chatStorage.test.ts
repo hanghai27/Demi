@@ -453,10 +453,12 @@ test('chat history preserves original unknown-question metadata after reload', (
     text: 'Chưa có thông tin.',
     time: '08:30',
     unknownQuestion: 'Câu hỏi nguyên bản chưa biết?',
+    knowledgeOrigin: 'user_learning',
     isStreaming: false,
   };
   assert.equal(saveChatHistory([message], storage), true);
   assert.equal(loadChatHistory(storage)[0].unknownQuestion, message.unknownQuestion);
+  assert.equal(loadChatHistory(storage)[0].knowledgeOrigin, 'user_learning');
 });
 
 test('export refuses unresolved choices and preserves extension fields on selected replacement', () => {
