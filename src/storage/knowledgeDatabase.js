@@ -111,6 +111,7 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
   }
 
   const rawId = typeof record.id === 'string' ? record.id.trim() : '';
+  if (!rawId) throw new Error('Bản ghi kiến thức cần ID không được để trống.');
   const packId = source === 'pack' && typeof record.packId === 'string' ? record.packId : null;
   const id = source === 'pack' && packId
     ? `${packId}:${rawId}`
@@ -169,9 +170,12 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     categoryId: typeof record.categoryId === 'string'
       ? record.categoryId
       : (typeof record.category === 'string' ? record.category : 'general'),
-    status: record.status === 'pending' || record.status === 'pending_review'
-      ? 'pending'
-      : 'approved',
+    status: record.status === undefined || record.status === 'approved' || record.status === 'published'
+      ? 'approved'
+      : 'pending',
+    trustLevel: ['user_provided', 'curated', 'source_verified'].includes(record.trustLevel)
+      ? record.trustLevel
+      : 'user_provided',
     updatedAt: typeof record.updatedAt === 'string'
       ? record.updatedAt
       : new Date().toISOString(),
