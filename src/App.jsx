@@ -57,7 +57,6 @@ export default function App() {
   const [learningHistory, setLearningHistory] = useState(() => loadLearningHistory());
   const [exportReview, setExportReview] = useState(null);
   const [isDataLoading, setIsDataLoading] = useState(true);
-  const [dataLoadError, setDataLoadError] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -440,7 +439,6 @@ export default function App() {
           isTyping || isStreaming || isDataLoading
         }
         isDataLoading={isDataLoading}
-        dataLoadError={dataLoadError}
       />
       {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
       <input
