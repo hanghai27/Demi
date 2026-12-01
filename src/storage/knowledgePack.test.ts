@@ -54,13 +54,13 @@ test('rejects empty packs, duplicate IDs, and duplicate normalized knowledge', (
   const duplicateId = [
     { ...base, id: 'same', title: 'Tiêu đề thứ nhất', content: 'Nội dung thứ nhất' },
     { ...base, id: 'same', title: 'Tiêu đề thứ hai', content: 'Nội dung thứ hai' },
-  ].map(JSON.stringify).join('\\n');
+  ].map((record) => JSON.stringify(record)).join('\n');
   assert.throws(() => parseKnowledgePackJsonl(duplicateId, { ...manifest, recordCount: 2 }), /ID trùng/);
 
   const duplicateContent = [
     { ...base, id: 'first', title: 'Chào hỏi lịch sự', content: 'Tôn trọng người đối diện.' },
     { ...base, id: 'second', title: 'CHÀO HỎI LỊCH SỰ!', content: 'TÔN TRỌNG NGƯỜI ĐỐI DIỆN.' },
-  ].map(JSON.stringify).join('\\n');
+  ].map((record) => JSON.stringify(record)).join('\n');
   assert.throws(() => parseKnowledgePackJsonl(duplicateContent, { ...manifest, recordCount: 2 }), /trùng nội dung/);
 });
 
