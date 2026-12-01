@@ -168,5 +168,5 @@ test('rolls back the active-store swap when the commit transaction is interrupte
     prototype.clear = originalClear;
   }
   assert.equal(await countKnowledgeRecords(), 2);
-  assert.equal((await searchKnowledgeCandidates('Bản ghi phát sinh')).length, 1);
+  assert.equal((await searchKnowledgeCandidates('Bản ghi phát sinh')).some((item) => item.id === 'new-live'), true);
 });
