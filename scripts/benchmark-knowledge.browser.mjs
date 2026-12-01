@@ -109,7 +109,7 @@ try {
 
     const searchStart = performance.now();
     const searchResults = count
-      ? await db.searchKnowledgeHybridCandidates('Q424242', { maxCandidates: 100 })
+      ? await db.searchKnowledgeHybridCandidates('Q00424242', { maxCandidates: 100 })
       : [];
     const searchMs = performance.now() - searchStart;
 
