@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   Download,
   Menu,
+  PackageOpen,
   ShieldCheck,
   Trash2,
   Upload,
@@ -23,6 +24,7 @@ export default function ChatWindow({
   onClearHistory,
   onOpenMobileSidebar,
   onImportKnowledge,
+  onImportKnowledgePack,
   onExportKnowledge,
   onOpenLearningManager,
   knowledgeActionsDisabled,
@@ -75,6 +77,18 @@ export default function ChatWindow({
             <Upload className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Import</span>
           </button>
+          {onImportKnowledgePack && (
+            <button
+              type="button"
+              onClick={onImportKnowledgePack}
+              disabled={knowledgeActionsDisabled}
+              aria-label="Cài gói kiến thức offline"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 sm:px-3"
+            >
+              <PackageOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Gói kiến thức</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenLearningManager}
