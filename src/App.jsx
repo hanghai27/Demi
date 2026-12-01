@@ -29,6 +29,8 @@ import {
   saveLearningSettings,
   recordUnknownQuestion,
   recordLearningHistory,
+  deleteLearningHistoryEntry,
+  clearLearningHistory,
   createKnowledgeExportReport,
   resolveKnowledgeExportConflicts,
   loadUnknownQuestions,
@@ -392,6 +394,25 @@ export default function App() {
     setLearningHistory(loadLearningHistory());
   };
 
+  const handleDeleteHistoryEntry = (index) => {
+    if (!deleteLearningHistoryEntry(index)) {
+      appendBotReply('Không thể xóa mục lịch sử. Dữ liệu lưu trữ có thể không hợp lệ.');
+      return false;
+    }
+    setLearningHistory(loadLearningHistory());
+    return true;
+  };
+
+  const handleClearLearningHistory = () => {
+    if (!clearLearningHistory()) {
+      appendBotReply('Không thể xóa lịch sử học. Dữ liệu lưu trữ có thể không hợp lệ.');
+      return false;
+    }
+    setLearningHistory([]);
+    appendBotReply('Đã xóa toàn bộ lịch sử thao tác. Kiến thức đã học và câu hỏi chưa biết vẫn được giữ nguyên.');
+    return true;
+  };
+
   const handleEditLearned = (id, patch) => {
     const question = typeof patch?.question === 'string' ? patch.question.trim() : '';
     const answer = typeof patch?.answer === 'string' ? patch.answer.trim() : '';
@@ -577,7 +598,7 @@ export default function App() {
         }
         isDataLoading={isDataLoading}
       />
-      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
+      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
       <input
         ref={knowledgeImportInputRef}
         type="file"

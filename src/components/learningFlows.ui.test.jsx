@@ -260,4 +260,58 @@ describe('learning manager interactions', () => {
     expect(screen.getByText('42')).toBeTruthy();
   });
 
+
+  it('deletes one history item only after confirmation', () => {
+    const onDeleteHistoryEntry = vi.fn();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[
+          { action: 'learn', question: 'Lịch sử cần xóa', at: '2026-12-01T00:00:00.000Z' },
+          { action: 'edit', question: 'Lịch sử cần giữ', at: '2026-12-01T00:01:00.000Z' },
+        ]}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+        onDeleteHistoryEntry={onDeleteHistoryEntry}
+        onClearHistory={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Lịch sử/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa lịch sử: Lịch sử cần xóa' }));
+    expect(onDeleteHistoryEntry).toHaveBeenCalledWith(0);
+  });
+
+  it('clears all history only after confirmation', () => {
+    const onClearHistory = vi.fn();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[{ action: 'learn', question: 'Một mục lịch sử' }]}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+        onDeleteHistoryEntry={vi.fn()}
+        onClearHistory={onClearHistory}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Lịch sử/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa toàn bộ lịch sử' }));
+    expect(onClearHistory).toHaveBeenCalledOnce();
+  });
+
 });
