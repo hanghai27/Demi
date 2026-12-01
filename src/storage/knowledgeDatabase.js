@@ -1,8 +1,9 @@
 import { normalizeVietnamese } from '../utils/chatbotEngine.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 3;
+export const KNOWLEDGE_DB_VERSION = 4;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
+export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
 export const KNOWLEDGE_BATCH_SIZE = 250;
 export const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
@@ -50,6 +51,9 @@ export function openKnowledgeDatabase() {
       }
       if (!database.objectStoreNames.contains(KNOWLEDGE_METADATA_STORE)) {
         database.createObjectStore(KNOWLEDGE_METADATA_STORE, { keyPath: 'key' });
+      }
+      if (!database.objectStoreNames.contains(KNOWLEDGE_RESTORE_STAGING_STORE)) {
+        database.createObjectStore(KNOWLEDGE_RESTORE_STAGING_STORE, { keyPath: 'key' });
       }
 
       if (!store.indexNames.contains('source')) {
