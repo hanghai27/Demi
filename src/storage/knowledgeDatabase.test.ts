@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   countKnowledgeRecords,
   deleteKnowledgeDatabase,
+  getKnowledgePage,
   KNOWLEDGE_DB_NAME,
   KNOWLEDGE_STORE,
   openKnowledgeDatabase,
@@ -186,6 +187,47 @@ test('keeps same IDs when question scopes differ across knowledge sources', asyn
   assert.equal(greeting.some((record) => record.answer === 'Chào hỏi phù hợp hoàn cảnh.'), true);
   assert.equal(lostWallet.some((record) => record.answer === 'Khóa thẻ và liên hệ đơn vị phát hành.'), true);
   assert.equal(await countKnowledgeRecords(), 2);
+});
+
+test('uses keyset cursors to page through large sources without offset scans', async () => {
+  await putKnowledgeRecords(Array.from({ length: 37 }, (_, index) => ({
+    id: `learned-${String(index).padStart(2, '0')}`,
+    question: `Câu hỏi số ${index}`,
+    answer: 'Nội dung kiến thức.',
+  })), { source: 'learned', batchSize: 10 });
+
+  const first = await getKnowledgePage({ source: 'learned', limit: 10 });
+  const second = await getKnowledgePage({
+    source: 'learned',
+    afterId: first.nextCursor,
+    limit: 10,
+  });
+  const third = await getKnowledgePage({
+    source: 'learned',
+    afterId: second.nextCursor,
+    limit: 10,
+  });
+
+  assert.equal(first.records.length, 10);
+  assert.equal(first.hasMore, true);
+  assert.equal(second.records.length, 10);
+  assert.equal(second.records[0].id, 'learned-10');
+  assert.equal(third.records[0].id, 'learned-20');
+  assert.equal(new Set([
+    ...first.records,
+    ...second.records,
+    ...third.records,
+  ].map((record) => record.id)).size, 30);
+  assert.equal(third.hasMore, true);
+
+  const finalPage = await getKnowledgePage({
+    source: 'learned',
+    afterId: third.nextCursor,
+    limit: 10,
+  });
+  assert.equal(finalPage.records.length, 7);
+  assert.equal(finalPage.hasMore, false);
+  assert.equal(finalPage.nextCursor, null);
 });
 
 test('lists knowledge in bounded pages and filters without returning the whole store', async () => {
