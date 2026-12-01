@@ -1,7 +1,6 @@
 import 'fake-indexeddb/auto';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { webcrypto } from 'node:crypto';
 import {
   deleteKnowledgeDatabase,
   putKnowledgeRecords,
@@ -14,8 +13,6 @@ import {
   commitStagedKnowledgeRestore,
   getKnowledgeRestoreStatus,
 } from './knowledgeBackup.js';
-
-if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
 beforeEach(async () => {
   await deleteKnowledgeDatabase();
@@ -42,7 +39,7 @@ test('streams backup in bounded checksummed chunks and atomically restores it', 
   const staged = await stageKnowledgeRestore(new Blob([backup]), { batchSize: 1 });
   assert.equal(staged.records, 3);
   assert.equal((await getKnowledgeRestoreStatus(staged.restoreId)).state, 'staged');
-  assert.equal(await countKnowledgeRecords('learned'), 4);
+  assert.equal(await countKnowledgeRecords(), 4);
 
   const committed = await commitStagedKnowledgeRestore(staged.restoreId);
   assert.equal(committed.committed, true);
