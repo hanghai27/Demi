@@ -346,6 +346,9 @@ export default function App() {
   const exportKnowledge = () => {
     const report = createKnowledgeExportReport(knowledgeData, [...learnedKnowledge, ...customKnowledge.map(item => ({id:item.id, question:(item.keywords || []).join(' '), keywords:item.keywords || [], answer:item.answer}))]);
     if (report.conflicts.length) throw new Error('Có ' + report.conflicts.length + ' xung đột dữ liệu; chưa thể Export.');
+    const { original, learned, added, duplicates, conflicts, total } = report.stats;
+    const summary = `Thống kê Export\\n- Bản ghi gốc: ${original}\\n- Bản ghi đã học: ${learned}\\n- Bản ghi mới: ${added}\\n- Bản ghi trùng đã xử lý: ${duplicates}\\n- Xung đột: ${conflicts}\\n- Tổng sau hợp nhất: ${total}\\n\\nBạn muốn tiếp tục tải JSON?`;
+    if (!window.confirm(summary)) return;
     const knowledgeFile = report.data;
     const file = new Blob([JSON.stringify(knowledgeFile, null, 2)], {
       type: 'application/json',
