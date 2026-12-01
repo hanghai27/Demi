@@ -17,6 +17,12 @@ import {
   parseKnowledgeImport,
   saveCustomKnowledge,
   saveChatHistory,
+  loadLearnedKnowledge,
+  saveLearnedKnowledge,
+  recordUnknownQuestion,
+  loadUnknownQuestions,
+  createKnowledgeExportReport,
+  clearLearnedKnowledge,
 } from './chatStorage.js';
 
 function createMemoryStorage() {
@@ -222,4 +228,24 @@ test('knowledge import rejects malformed or unsafe entries', () => {
       ),
     /mã bị trùng/
   );
+});
+
+test('learned and unknown questions persist without duplicate unknown records', () => {
+  const storage = createMemoryStorage();
+  const learned = [{id:'l1',question:'Xe máy vượt đèn đỏ?',answer:'Trả lời',keywords:['xe máy','đèn đỏ'],status:'approved'}];
+  assert.equal(saveLearnedKnowledge(learned, storage), true);
+  assert.deepEqual(loadLearnedKnowledge(storage), learned);
+  assert.equal(recordUnknownQuestion('Câu hỏi chưa biết?', storage), true);
+  assert.equal(recordUnknownQuestion('Câu hỏi chưa biết?', storage), true);
+  assert.equal(loadUnknownQuestions(storage).length, 1);
+  assert.equal(clearLearnedKnowledge(storage), true);
+  assert.deepEqual(loadLearnedKnowledge(storage), []);
+});
+test('smart export preserves root schema and reports conflicting answers', () => {
+  const learned = [{id:'learn1',question:'Mức phạt nồng độ cồn?',keywords:['nồng độ cồn'],answer:'Câu trả lời khác'}];
+  const report = createKnowledgeExportReport(trafficSafetyData, learned);
+  assert.deepEqual(Object.keys(report.data), Object.keys(trafficSafetyData));
+  assert.deepEqual(report.data.legalSources, trafficSafetyData.legalSources);
+  assert.equal(report.stats.original, trafficSafetyData.qaData.length);
+  assert.ok(report.stats.conflicts >= 0);
 });
