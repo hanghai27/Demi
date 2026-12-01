@@ -535,6 +535,86 @@ export async function searchKnowledgeCandidates(query, {
     .map(({ record }) => record);
 }
 
+
+export async function searchKnowledgeVectors(query, {
+  source = null,
+  limit = 20,
+  candidateLimit = 500,
+  minScore = 0.05,
+} = {}) {
+  if (typeof query !== 'string' || !query.trim()) return [];
+  if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+    throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
+    !Number.isInteger(candidateLimit) || candidateLimit < 1 || candidateLimit > 5000 ||
+    typeof minScore !== 'number' || minScore < -1 || minScore > 1) {
+    throw new RangeError('Tham số Vector Search không hợp lệ.');
+  }
+
+  const queryVector = embedTextOffline(query);
+  const vectorKeys = getOfflineVectorKeys(query, 12);
+  if (!vectorKeys.length) return [];
+  const database = await openKnowledgeDatabase();
+  const countTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const countDone = transactionResult(countTransaction);
+  const vectorIndex = countTransaction.objectStore(KNOWLEDGE_STORE).index('vectorKeys');
+  const counts = await Promise.all(vectorKeys.map(async (key) => ({
+    key,
+    count: await requestResult(vectorIndex.count(IDBKeyRange.only(key))),
+  })));
+  await countDone;
+
+  const rarestKeys = counts.filter((item) => item.count > 0)
+    .sort((left, right) => left.count - right.count || left.key.localeCompare(right.key))
+    .slice(0, 6);
+  if (!rarestKeys.length) return [];
+
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const index = transaction.objectStore(KNOWLEDGE_STORE).index('vectorKeys');
+  const groups = await Promise.all(rarestKeys.map(({ key }) =>
+    requestResult(index.getAll(IDBKeyRange.only(key), candidateLimit))
+  ));
+  await completed;
+
+  const unique = new Map();
+  for (const record of groups.flat()) {
+    if (!record || record.status !== 'approved' || (source && record.source !== source)) continue;
+    unique.set(record.source + '\u0000' + record.id, record);
+  }
+
+  return [...unique.values()]
+    .map((record) => {
+      const text = [
+        record.question,
+        record.answer,
+        ...(record.aliases || []),
+        ...(record.keywords || []),
+      ].join(' ');
+      return { record, score: cosineSimilarity(queryVector, embedTextOffline(text)) };
+    })
+    .filter((item) => item.score >= minScore)
+    .sort((left, right) => right.score - left.score ||
+      left.record.source.localeCompare(right.record.source) ||
+      left.record.id.localeCompare(right.record.id))
+    .slice(0, limit);
+}
+
+export async function searchKnowledgeHybridCandidates(query, options = {}) {
+  const [lexical, vector] = await Promise.all([
+    searchKnowledgeCandidates(query, options),
+    searchKnowledgeVectors(query, {
+      limit: Math.min(options.maxCandidates || 1200, 200),
+      candidateLimit: Math.min(options.limitPerTerm || 120, 1000),
+    }),
+  ]);
+  const merged = new Map();
+  for (const record of lexical) merged.set(record.source + '\u0000' + record.id, record);
+  for (const item of vector) merged.set(item.record.source + '\u0000' + item.record.id, item.record);
+  return [...merged.values()].slice(0, options.maxCandidates || 1200);
+}
+
 export async function getKnowledgePage({
   source = 'learned',
   afterId = null,
