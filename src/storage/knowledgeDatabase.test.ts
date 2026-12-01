@@ -385,3 +385,61 @@ test('prefers learned overrides when multiple sources share an ID', async () => 
   assert.equal(candidates.length, 1);
   assert.equal(candidates[0].answer, 'Trả lời đã học');
 });
+
+
+test('paginates by stable source-scoped ID cursor without duplicates or skipped records', async () => {
+  await putKnowledgeRecords([
+    { id: 'a', question: 'Kiến thức A', answer: 'Nội dung A' },
+    { id: 'b', question: 'Kiến thức B', answer: 'Nội dung B' },
+    { id: 'c', question: 'Kiến thức C', answer: 'Nội dung C' },
+    { id: 'd', question: 'Kiến thức D', answer: 'Nội dung D' },
+  ], { source: 'learned' });
+  await putKnowledgeRecord({
+    id: 'a', question: 'Kho tùy chỉnh A', answer: 'Nguồn khác.',
+  }, { source: 'custom' });
+
+  const first = await getKnowledgePage({ source: 'learned', limit: 2 });
+  const second = await getKnowledgePage({
+    source: 'learned', afterId: first.nextCursor, limit: 2,
+  });
+
+  assert.deepEqual(first.records.map(({ id }) => id), ['a', 'b']);
+  assert.equal(first.hasMore, true);
+  assert.equal(first.nextCursor, 'b');
+  assert.deepEqual(second.records.map(({ id }) => id), ['c', 'd']);
+  assert.equal(second.hasMore, false);
+  assert.equal(second.nextCursor, null);
+});
+
+test('continues pagination across non-matching records and filters by normalized query', async () => {
+  await putKnowledgeRecords([
+    { id: 'a', question: 'Nội dung không liên quan', answer: 'Khác.' },
+    { id: 'b', question: 'An toàn giao thông', answer: 'Đội mũ bảo hiểm.' },
+    { id: 'c', question: 'Cũng không liên quan', answer: 'Khác.' },
+    { id: 'd', question: 'An toàn giao thông khi mưa', answer: 'Giảm tốc độ.' },
+  ], { source: 'learned' });
+
+  const first = await getKnowledgePage({
+    source: 'learned', query: 'AN TOÀN GIAO THÔNG', limit: 1,
+  });
+  const second = await getKnowledgePage({
+    source: 'learned', query: 'an toan giao thong',
+    afterId: first.nextCursor, limit: 1,
+  });
+
+  assert.deepEqual(first.records.map(({ id }) => id), ['b']);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(second.records.map(({ id }) => id), ['d']);
+  assert.equal(second.hasMore, false);
+});
+
+test('rejects invalid page cursors and page sizes', async () => {
+  await assert.rejects(
+    getKnowledgePage({ source: 'learned', afterId: '' }),
+    /Con trỏ phân trang/
+  );
+  await assert.rejects(
+    getKnowledgePage({ source: 'learned', limit: 201 }),
+    /Kích thước trang/
+  );
+});
