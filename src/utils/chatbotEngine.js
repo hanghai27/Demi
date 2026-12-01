@@ -188,8 +188,8 @@ export function calculateSimilarity(left, right) {
   const a = normalizeVietnamese(left);
   const b = normalizeVietnamese(right);
   if (!a || !b) return 0;
-  // Exact short questions (e.g. “bạn là ai”) may have no extracted keywords
-  // because their words are stopwords. They must still match their own record.
+  // An identical normalized question is an exact match, independent of
+  // tokenization, stopword filtering, or keyword extraction.
   if (a === b) return 1;
 
   const editSimilarity =
@@ -225,6 +225,32 @@ function getEntryVehicleScope(item) {
 export function findBestAnswer(question, entries = [], options = {}) {
   if (typeof question !== 'string' || !question.trim() || !Array.isArray(entries)) {
     return { status: 'unknown', answer: FALLBACK_MESSAGE, question };
+  }
+
+  // Exact normalized matches must be resolved before semantic filtering.
+  // This is essential for short Vietnamese questions whose words are all stopwords
+  // (for example, "bạn là ai") and therefore produce no extracted keywords.
+  const normalizedQuestion = normalizeVietnamese(question);
+  for (const item of entries) {
+    if (!item || (item.status && item.status !== 'approved') ||
+      typeof item.answer !== 'string' || !item.answer.trim()) continue;
+
+    const exactCandidates = [
+      item.question,
+      ...(Array.isArray(item.keywords) ? item.keywords : []),
+    ];
+    if (exactCandidates.some((candidate) =>
+      typeof candidate === 'string' &&
+      normalizeVietnamese(candidate) === normalizedQuestion
+    )) {
+      return {
+        status: 'matched',
+        answer: item.answer,
+        entry: item,
+        score: 1,
+        question,
+      };
+    }
   }
 
   const queryDimensions = getQuestionDimensions(question);
