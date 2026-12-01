@@ -13,14 +13,13 @@ function configureBrowserCache() {
   env.useBrowserCache = true;
   env.useWasmCache = true;
   env.allowRemoteModels = true;
-  env.allowLocalModels = true;
+  env.allowLocalModels = false;
 }
 
 async function createExtractor({ allowDownload = false, onProgress } = {}) {
   configureBrowserCache();
   return pipeline('feature-extraction', PRETRAINED_EMBEDDING_MODEL, {
     dtype: PRETRAINED_EMBEDDING_DTYPE,
-    ...(allowDownload ? {} : { local_files_only: true }),
     progress_callback: typeof onProgress === 'function' ? onProgress : undefined,
   });
 }
