@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   countKnowledgeRecords,
   deleteKnowledgeDatabase,
+  deleteKnowledgeRecord,
   getKnowledgePage,
   KNOWLEDGE_DB_NAME,
   KNOWLEDGE_STORE,
@@ -12,6 +13,7 @@ import {
   normalizeKnowledgeRecord,
   removeKnowledgePack,
   replaceKnowledgePack,
+  putKnowledgeRecord,
   putKnowledgeRecords,
   replaceKnowledgeSource,
   searchKnowledgeCandidates,
@@ -213,6 +215,47 @@ test('keeps same IDs when question scopes differ across knowledge sources', asyn
   assert.equal(greeting.some((record) => record.answer === 'Chào hỏi phù hợp hoàn cảnh.'), true);
   assert.equal(lostWallet.some((record) => record.answer === 'Khóa thẻ và liên hệ đơn vị phát hành.'), true);
   assert.equal(await countKnowledgeRecords(), 2);
+});
+
+test('writes, updates, and deletes one learned record without replacing its source', async () => {
+  await putKnowledgeRecords([
+    { id: 'keep-a', question: 'Câu hỏi A', answer: 'Trả lời A' },
+    { id: 'keep-b', question: 'Câu hỏi B', answer: 'Trả lời B' },
+  ], { source: 'learned' });
+
+  await putKnowledgeRecord({
+    id: 'keep-a',
+    question: 'Câu hỏi A đã sửa',
+    answer: 'Trả lời A mới',
+  }, { source: 'learned' });
+
+  const updated = await searchKnowledgeCandidates('Câu hỏi A đã sửa');
+  assert.equal(updated.some((record) => record.answer === 'Trả lời A mới'), true);
+
+  await deleteKnowledgeRecord('keep-a', { source: 'learned' });
+  const remaining = await getKnowledgePage({ source: 'learned', limit: 10 });
+  assert.deepEqual(remaining.records.map((record) => record.id), ['keep-b']);
+});
+
+test('isolates incremental writes and deletes by source when IDs are identical', async () => {
+  await putKnowledgeRecord({
+    id: 'shared',
+    question: 'Câu hỏi nguồn learned',
+    answer: 'Đáp án learned',
+  }, { source: 'learned' });
+  await putKnowledgeRecord({
+    id: 'shared',
+    question: 'Câu hỏi nguồn custom',
+    answer: 'Đáp án custom',
+  }, { source: 'custom' });
+
+  await deleteKnowledgeRecord('shared', { source: 'custom' });
+
+  const learned = await getKnowledgePage({ source: 'learned', limit: 10 });
+  const custom = await getKnowledgePage({ source: 'custom', limit: 10 });
+  assert.equal(learned.records.length, 1);
+  assert.equal(learned.records[0].answer, 'Đáp án learned');
+  assert.equal(custom.records.length, 0);
 });
 
 test('uses keyset cursors to page through large sources without offset scans', async () => {
