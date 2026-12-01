@@ -349,19 +349,30 @@ function safeWrite(storage, key, value) {
 function validateLearnedEntries(entries) {
   if (!Array.isArray(entries) || entries.length > MAX_LEARNED_ENTRIES) return null;
   const ids = new Set();
+
   for (const item of entries) {
-    if (!item || typeof item !== 'object' || typeof item.id !== 'string' ||
-      !item.id.trim() || ids.has(item.id) || typeof item.question !== 'string' ||
-      !item.question.trim() || item.question.length > 500 ||
-      typeof item.answer !== 'string' || !item.answer.trim() ||
-      item.answer.length > 10000 ||
-      (item.keywords !== undefined && (!Array.isArray(item.keywords) ||
+    const invalidKeywords = item?.keywords !== undefined &&
+      (!Array.isArray(item.keywords) ||
         item.keywords.length > KNOWLEDGE_LIMITS.maxKeywordsPerEntry ||
-        item.keywords.some((word) => typeof word !== 'string' || !word.trim()))) return null;
+        item.keywords.some((word) => typeof word !== 'string' || !word.trim()));
+
+    if (!item || typeof item !== 'object' ||
+      typeof item.id !== 'string' || !item.id.trim() || ids.has(item.id) ||
+      typeof item.question !== 'string' || !item.question.trim() || item.question.length > 500 ||
+      typeof item.answer !== 'string' || !item.answer.trim() || item.answer.length > 10000 ||
+      invalidKeywords) return null;
+
     ids.add(item.id);
   }
-  return entries.map((item) => ({ ...item, keywords: Array.isArray(item.keywords) ? [...new Set(item.keywords.map((word) => word.trim()))] : [] }));
+
+  return entries.map((item) => ({
+    ...item,
+    keywords: Array.isArray(item.keywords)
+      ? [...new Set(item.keywords.map((word) => word.trim()))]
+      : [],
+  }));
 }
+
 function validateUnknownQuestions(items) {
   if (!Array.isArray(items)) return null;
   return items.filter((item) => item && typeof item.question === 'string' &&
