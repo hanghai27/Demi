@@ -357,6 +357,19 @@ export const LEARNED_KEY = 'custom_learned';
 export const UNKNOWN_QUESTIONS_KEY = 'custom_unknown_questions';
 export const LEARNING_HISTORY_KEY = 'custom_learning_history';
 export const LEARNING_SETTINGS_KEY = 'custom_learning_settings';
+export const BASE_DATA_BACKUP_KEY = 'demi_bundled_knowledge_backup_v1';
+export const BACKUP_FORMAT = 'demi-backup';
+export const BACKUP_SCHEMA_VERSION = 1;
+
+const BACKUP_STORAGE_KEYS = [
+  CHAT_STORAGE_KEY,
+  CUSTOM_KNOWLEDGE_KEY,
+  CUSTOM_KNOWLEDGE_BASE_KEY,
+  LEARNED_KEY,
+  UNKNOWN_QUESTIONS_KEY,
+  LEARNING_HISTORY_KEY,
+  LEARNING_SETTINGS_KEY,
+];
 
 const MAX_UNKNOWN_QUESTIONS = 1000;
 const MAX_LEARNING_HISTORY = 100;
@@ -548,6 +561,153 @@ export function restoreLearningSnapshot(snapshot, customStorage) {
     return false;
   }
 }
+
+function validateBackupPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+    payload.format !== BACKUP_FORMAT ||
+    payload.schemaVersion !== BACKUP_SCHEMA_VERSION) {
+    throw new Error('Định dạng hoặc phiên bản backup Demi không được hỗ trợ.');
+  }
+  if (!payload.bundledKnowledge || typeof payload.bundledKnowledge !== 'object') {
+    throw new Error('Backup thiếu dữ liệu kiến thức gốc.');
+  }
+  const bundledKnowledge = parseKnowledgeFile(JSON.stringify(payload.bundledKnowledge));
+  if (!payload.storage || typeof payload.storage !== 'object' || Array.isArray(payload.storage)) {
+    throw new Error('Backup thiếu vùng dữ liệu cá nhân.');
+  }
+
+  const storage = {};
+  for (const key of BACKUP_STORAGE_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(payload.storage, key)) {
+      throw new Error(`Backup thiếu trường lưu trữ: ${key}.`);
+    }
+    const value = payload.storage[key];
+    if (value === null) {
+      storage[key] = null;
+      continue;
+    }
+    let valid = false;
+    switch (key) {
+      case CHAT_STORAGE_KEY:
+        valid = Array.isArray(value) && value.every((item) =>
+          item && typeof item.id === 'string' &&
+          (item.sender === 'user' || item.sender === 'bot') &&
+          typeof item.text === 'string'
+        );
+        break;
+      case CUSTOM_KNOWLEDGE_KEY:
+        valid = Boolean(validateKnowledgeEntries(value, KNOWLEDGE_LIMITS.maxCustomEntries));
+        break;
+      case CUSTOM_KNOWLEDGE_BASE_KEY:
+        valid = typeof value === 'string';
+        break;
+      case LEARNED_KEY:
+        valid = Boolean(validateLearnedEntries(value));
+        break;
+      case UNKNOWN_QUESTIONS_KEY:
+        valid = Boolean(validateUnknownQuestions(value));
+        break;
+      case LEARNING_HISTORY_KEY:
+        valid = Boolean(validateLearningHistory(value));
+        break;
+      case LEARNING_SETTINGS_KEY:
+        valid = Boolean(value && typeof value === 'object' && !Array.isArray(value) &&
+          (value.learningCount === undefined ||
+            (Number.isSafeInteger(value.learningCount) && value.learningCount >= 0)));
+        break;
+      default:
+        valid = false;
+    }
+    if (!valid) throw new Error(`Dữ liệu backup không hợp lệ tại trường ${key}.`);
+    storage[key] = value;
+  }
+
+  return {
+    format: BACKUP_FORMAT,
+    schemaVersion: BACKUP_SCHEMA_VERSION,
+    app: 'Demi',
+    exportedAt: typeof payload.exportedAt === 'string' ? payload.exportedAt : '',
+    bundledKnowledge,
+    storage,
+  };
+}
+
+export function createFullBackup(bundledKnowledge, customStorage) {
+  const target = resolveStorage(customStorage);
+  if (!target) throw new Error('Không thể truy cập bộ nhớ trình duyệt để tạo backup.');
+  const storage = {};
+  for (const key of BACKUP_STORAGE_KEYS) {
+    const raw = target.getItem(key);
+    storage[key] = raw === null ? null : JSON.parse(raw);
+  }
+  return validateBackupPayload({
+    format: BACKUP_FORMAT,
+    schemaVersion: BACKUP_SCHEMA_VERSION,
+    app: 'Demi',
+    exportedAt: new Date().toISOString(),
+    bundledKnowledge,
+    storage,
+  });
+}
+
+export function parseFullBackup(jsonText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new Error('Tệp backup không phải JSON hợp lệ.');
+  }
+  return validateBackupPayload(parsed);
+}
+
+export function restoreFullBackup(payload, customStorage) {
+  let backup;
+  try {
+    backup = validateBackupPayload(payload);
+  } catch {
+    return false;
+  }
+  const target = resolveStorage(customStorage);
+  if (!target) return false;
+
+  const writes = new Map(BACKUP_STORAGE_KEYS.map((key) => [
+    key,
+    backup.storage[key] === null ? null : JSON.stringify(backup.storage[key]),
+  ]));
+  writes.set(BASE_DATA_BACKUP_KEY, JSON.stringify(backup.bundledKnowledge));
+  let previous;
+  try {
+    previous = new Map([...writes.keys()].map((key) => [key, target.getItem(key)]));
+    writes.forEach((value, key) => {
+      if (value === null) target.removeItem(key);
+      else target.setItem(key, value);
+    });
+    return true;
+  } catch {
+    try {
+      previous?.forEach((value, key) => {
+        if (value === null) target.removeItem(key);
+        else target.setItem(key, value);
+      });
+    } catch {
+      // Best-effort rollback if the browser storage remains unavailable.
+    }
+    return false;
+  }
+}
+
+export function loadBundledKnowledgeBackup(fallback, customStorage) {
+  const target = resolveStorage(customStorage);
+  if (!target) return fallback;
+  try {
+    const raw = target.getItem(BASE_DATA_BACKUP_KEY);
+    if (!raw) return fallback;
+    return parseKnowledgeFile(raw);
+  } catch {
+    return fallback;
+  }
+}
+
 function questionText(item) {
   return [item?.question || '', ...(Array.isArray(item?.keywords) ? item.keywords : [])].join(' ');
 }

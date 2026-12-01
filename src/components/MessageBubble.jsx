@@ -45,6 +45,9 @@ export default function MessageBubble({ message, onTeachQuestion }) {
           }`}
         >
           <span>{message.text}</span>
+          {!isUser && message.knowledgeOrigin === 'user_learning' && !message.isStreaming && (
+            <span className="mt-2 block text-[10px] font-semibold uppercase tracking-wide text-amber-700">Kiến thức người dùng cung cấp</span>
+          )}
           {!isUser && message.unknownQuestion && !message.isStreaming && (
             <button type="button" onClick={() => onTeachQuestion?.(message.unknownQuestion)} className="mt-3 block rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100">Dạy bot câu này</button>
           )}
