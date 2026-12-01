@@ -40,17 +40,20 @@ import {
   clearLearnedKnowledge,
   createLearningSnapshot,
   restoreLearningSnapshot,
+  createFullBackup,
+  parseFullBackup,
+  restoreFullBackup,
+  loadBundledKnowledgeBackup,
 } from './utils/chatStorage';
 
 const MAX_IMPORT_SIZE_BYTES = 32 * 1024 * 1024;
-const BASE_DATA_SIGNATURE = JSON.stringify(trafficSafetyData);
 
 export default function App() {
   const [messages, setMessages] = useState(() => loadChatHistory());
-  const [knowledgeSnapshot, setKnowledgeSnapshot] = useState(() => ({
-    data: trafficSafetyData,
-    signature: BASE_DATA_SIGNATURE,
-  }));
+  const [knowledgeSnapshot, setKnowledgeSnapshot] = useState(() => {
+    const data = loadBundledKnowledgeBackup(trafficSafetyData);
+    return { data, signature: JSON.stringify(data) };
+  });
   const { data: knowledgeData, signature: baseDataSignature } =
     knowledgeSnapshot;
   const [customKnowledge, setCustomKnowledge] = useState([]);
@@ -67,6 +70,7 @@ export default function App() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   const knowledgeImportInputRef = useRef(null);
+  const backupImportInputRef = useRef(null);
   const thinkingTimerRef = useRef(null);
   const streamingTimerRef = useRef(null);
   const activeBotIdRef = useRef(null);
@@ -95,7 +99,7 @@ export default function App() {
     const storedLearningCount = Number(loadLearningSettings().learningCount);
     setLearningCount(Number.isSafeInteger(storedLearningCount) && storedLearningCount >= 0 ? storedLearningCount : 0);
     setCustomKnowledge(
-      loadCustomKnowledge(undefined, BASE_DATA_SIGNATURE, trafficSafetyData.qaData)
+      loadCustomKnowledge(undefined, baseDataSignature, knowledgeData.qaData)
     );
     setIsDataLoading(false);
   }, []);
@@ -260,6 +264,56 @@ export default function App() {
         ? `${successMessage} Lưu ý: ${persistenceWarnings.join(' và ')}.`
         : successMessage
     );
+  };
+
+  const handleBackupExport = () => {
+    try {
+      const backup = createFullBackup(knowledgeData);
+      const file = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const fileUrl = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = fileUrl;
+      link.download = 'demi-backup.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
+      appendBotReply('Đã tạo backup Demi đầy đủ: dữ liệu gốc, kiến thức đã học, kho tùy chỉnh, hội thoại, câu hỏi chưa biết, lịch sử và cài đặt.');
+    } catch (error) {
+      appendBotReply(`Không tạo được backup: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`);
+    }
+  };
+
+  const handleBackupImportButtonClick = () => backupImportInputRef.current?.click();
+
+  const handleBackupImport = async (event) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > MAX_IMPORT_SIZE_BYTES) throw new Error('Tệp vượt quá giới hạn 32 MB.');
+      const backup = parseFullBackup(await file.text());
+      const confirmed = window.confirm(
+        `Khôi phục backup Demi phiên bản ${backup.schemaVersion}?\\n- Kiến thức gốc: ${backup.bundledKnowledge.qaData.length}\\n- Kiến thức đã học: ${Array.isArray(backup.storage.custom_learned) ? backup.storage.custom_learned.length : 0}\\n- Câu hỏi chưa biết: ${Array.isArray(backup.storage.custom_unknown_questions) ? backup.storage.custom_unknown_questions.length : 0}\\n- Hội thoại: ${Array.isArray(backup.storage[ 'demi_atgt_chat_history_v1' ]) ? backup.storage[ 'demi_atgt_chat_history_v1' ].length : 0}\\n\\nDữ liệu hiện tại sẽ được thay bằng dữ liệu trong backup. Bạn muốn tiếp tục?`
+      );
+      if (!confirmed) return;
+      if (!restoreFullBackup(backup)) throw new Error('Không thể khôi phục an toàn. Dữ liệu hiện tại đã được giữ lại nếu rollback thành công.');
+      const signature = JSON.stringify(backup.bundledKnowledge);
+      setKnowledgeSnapshot({ data: backup.bundledKnowledge, signature });
+      setCustomKnowledge(loadCustomKnowledge(undefined, signature, backup.bundledKnowledge.qaData));
+      setMessages(loadChatHistory());
+      setLearnedKnowledge(loadLearnedKnowledge());
+      setUnknownQuestions(loadUnknownQuestions());
+      setLearningHistory(loadLearningHistory());
+      const count = Number(loadLearningSettings().learningCount);
+      setLearningCount(Number.isSafeInteger(count) && count >= 0 ? count : 0);
+      setExportReview(null);
+      appendBotReply('Đã khôi phục backup Demi thành công. Toàn bộ dữ liệu được nạp lại và vẫn hoạt động offline.');
+    } catch (error) {
+      appendBotReply(`Không nhập được backup: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`);
+    } finally {
+      input.value = '';
+    }
   };
 
   const handleKnowledgeImport = async (event) => {
@@ -534,7 +588,7 @@ export default function App() {
 
       if (command === 'help' || command === 'lenh') {
         appendBotReply(
-          'Lệnh hỗ trợ:\n/learn từ khóa 1, từ khóa 2 | nội dung trả lời\n/import — chọn trafficSafetyData.json; đồng bộ kho cục bộ theo nội dung tệp\n/export — tải trafficSafetyData.json gồm dữ liệu gốc và dữ liệu đã học\n/help — xem hướng dẫn\n\nDữ liệu /learn chỉ lưu trên trình duyệt hiện tại. Muốn cập nhật GitHub Pages, hãy /export, kiểm tra nội dung rồi đưa tệp vào dự án và deploy lại.'
+          'Lệnh hỗ trợ:\n/learn từ khóa 1, từ khóa 2 | nội dung trả lời\n/import — chọn trafficSafetyData.json; đồng bộ kho cục bộ theo nội dung tệp\n/export — tải trafficSafetyData.json gồm dữ liệu gốc và dữ liệu đã học\n\nDùng Export Backup / Import Backup trong mục Học tập để sao lưu hoặc khôi phục toàn bộ dữ liệu bằng một tệp JSON.\n/help — xem hướng dẫn\n\nDữ liệu /learn chỉ lưu trên trình duyệt hiện tại. Muốn cập nhật GitHub Pages, hãy /export, kiểm tra nội dung rồi đưa tệp vào dự án và deploy lại.'
         );
       } else if (command === 'learn') {
         handleLearnCommand(cleanText.slice(command.length + 1).trim());
@@ -598,7 +652,8 @@ export default function App() {
         }
         isDataLoading={isDataLoading}
       />
-      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
+      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
+      <input ref={backupImportInputRef} type="file" accept=".json,application/json" aria-label="Nhập backup Demi" className="hidden" onChange={handleBackupImport} />
       <input
         ref={knowledgeImportInputRef}
         type="file"

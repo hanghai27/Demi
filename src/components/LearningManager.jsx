@@ -70,6 +70,8 @@ export default function LearningManager({
   onRestore,
   onDeleteHistoryEntry,
   onClearHistory,
+  onExportBackup,
+  onImportBackup,
 }) {
   const [tab, setTab] = useState('knowledge');
   const [query, setQuery] = useState('');
@@ -225,7 +227,7 @@ export default function LearningManager({
                             {item.answer}
                           </p>
                           <p className="mt-2 break-words text-[11px] text-slate-400">
-                            {(item.keywords || []).join(' · ')} · {item.status || 'approved'}
+                            {(item.keywords || []).join(' · ')} · {item.status || 'approved'}{item.source === 'user_learning' ? ' · Người dùng dạy' : ''}
                           </p>
                         </div>
 
@@ -306,6 +308,8 @@ export default function LearningManager({
                   <Download size={16} />
                   Export JSON
                 </button>
+                <button type="button" onClick={onExportBackup} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-800">Export Backup</button>
+                <button type="button" onClick={onImportBackup} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 px-4 py-2.5 text-sm font-semibold text-blue-800">Import Backup</button>
                 <button
                   type="button"
                   onClick={clearAll}

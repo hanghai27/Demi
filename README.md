@@ -39,10 +39,18 @@ Ví dụ:
 ```
 
 - Bot tự trích xuất keywords tiếng Việt từ câu hỏi.
-- Kiến thức được lưu trong localStorage của trình duyệt hiện tại với trạng thái `approved`.
+- Kiến thức được lưu trong localStorage của trình duyệt hiện tại với trạng thái `approved`; không cần URL, nguồn hay điều khoản để học.
+- Kiến thức người dùng dạy được sử dụng ngay và được gắn nhãn riêng khi trả lời, không bị trình bày như nguồn pháp luật đã xác minh.
 - Nếu câu hỏi tương đương đã có, bot cập nhật câu trả lời thay vì tạo bản ghi trùng.
 - Khi bot chưa biết câu trả lời, nhấn **Dạy bot câu này** để điền sẵn câu hỏi gốc và lệnh `/learn`; câu trả lời vẫn để trống để người dùng tự nhập.
 - Nếu câu hỏi chỉ gần giống hoặc thiếu phạm vi pháp lý, bot yêu cầu làm rõ thay vì đoán.
+
+### Backup và khôi phục toàn bộ
+
+- **Export Backup** tạo một tệp `demi-backup.json` duy nhất gồm dữ liệu Q&A gốc đang dùng, kiến thức đã học, kho tùy chỉnh, hội thoại, câu hỏi chưa biết, lịch sử học và cài đặt.
+- Backup có `format` và `schemaVersion`; khi import, Demi kiểm tra cấu trúc và phiên bản trước khi hiển thị xác nhận.
+- Khôi phục thay thế dữ liệu hiện tại bằng backup đã chọn. Các thao tác ghi được rollback nếu trình duyệt báo lỗi trong quá trình lưu.
+- Backup được xử lý hoàn toàn trong trình duyệt, không tải lên máy chủ.
 
 ### Quản lý kiến thức
 
