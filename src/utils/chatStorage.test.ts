@@ -293,3 +293,118 @@ test('malformed localStorage values are handled safely', () => {
  assert.deepEqual(loadUnknownQuestions(storage),[]);
  assert.equal(saveLearnedKnowledge([{id:'ok',question:'Q?',answer:'A'}],storage),true);
 });
+
+
+test('source JSON root, QA extensions and original record fields survive parsing and export', () => {
+  const source = {
+    ...trafficSafetyData,
+    extraRootMetadata: { version: 2, preserved: true },
+    qaData: trafficSafetyData.qaData.map((item, index) =>
+      index === 0 ? { ...item, legalNote: 'Giữ trường mở rộng' } : item
+    ),
+  };
+  const parsed = parseKnowledgeFile(JSON.stringify(source));
+  assert.deepEqual(parsed, source);
+
+  const learned = [{
+    id: 'learn-extra',
+    question: 'Câu hỏi hoàn toàn mới về đường trơn?',
+    answer: 'Giảm tốc độ và giữ khoảng cách.',
+    keywords: ['đường trơn'],
+    status: 'approved',
+  }];
+  const report = createKnowledgeExportReport(parsed, learned);
+  assert.deepEqual(report.data.extraRootMetadata, source.extraRootMetadata);
+  assert.deepEqual(report.data.qaData[0], source.qaData[0]);
+  assert.deepEqual(Object.keys(report.data.qaData[0]), Object.keys(source.qaData[0]));
+  assert.deepEqual(
+    Object.keys(report.data.qaData.at(-1)).sort(),
+    ['id', 'keywords', 'answer'].sort(),
+  );
+});
+
+test('chat history preserves original unknown-question metadata after reload', () => {
+  const storage = createMemoryStorage();
+  const message = {
+    id: 'unknown-1',
+    sender: 'bot',
+    text: 'Chưa có thông tin.',
+    time: '08:30',
+    unknownQuestion: 'Câu hỏi nguyên bản chưa biết?',
+    isStreaming: false,
+  };
+  assert.equal(saveChatHistory([message], storage), true);
+  assert.equal(loadChatHistory(storage)[0].unknownQuestion, message.unknownQuestion);
+});
+
+test('export refuses unresolved choices and preserves extension fields on selected replacement', () => {
+  const base = {
+    ...trafficSafetyData,
+    qaData: [{
+      id: 'extended-redlight',
+      keywords: ['xe máy vượt đèn đỏ'],
+      answer: 'Câu trả lời gốc.',
+      legalNote: 'Không được xóa trường này.',
+    }],
+  };
+  const learned = [{
+    id: 'learned-redlight',
+    question: 'Mức phạt xe máy vượt đèn đỏ?',
+    keywords: ['xe máy', 'vượt đèn đỏ'],
+    answer: 'Câu trả lời đã học.',
+  }];
+  const report = createKnowledgeExportReport(base, learned);
+  assert.equal(report.conflicts.length, 1);
+
+  const unresolved = resolveKnowledgeExportConflicts(base, learned, []);
+  assert.equal(unresolved.conflicts.length, 1);
+
+  const resolved = resolveKnowledgeExportConflicts(base, learned, ['keep_learned']);
+  assert.equal(resolved.conflicts.length, 0);
+  assert.equal(resolved.data.qaData.length, 1);
+  assert.equal(resolved.data.qaData[0].answer, learned[0].answer);
+  assert.equal(resolved.data.qaData[0].legalNote, 'Không được xóa trường này.');
+  assert.deepEqual(Object.keys(resolved.data.qaData[0]).sort(), Object.keys(base.qaData[0]).sort());
+});
+
+test('snapshot restore rolls back earlier writes when a later localStorage write fails', () => {
+  const backing = createMemoryStorage();
+  backing.setItem('custom_learned', JSON.stringify([{ id: 'old', question: 'Q?', answer: 'A' }]));
+  backing.setItem('custom_unknown_questions', JSON.stringify([{ question: 'Old unknown' }]));
+  backing.setItem('custom_learning_history', JSON.stringify([{ action: 'old' }]));
+
+  let failOnce = true;
+  const storage = {
+    getItem: (key) => backing.getItem(key),
+    removeItem: (key) => backing.removeItem(key),
+    setItem: (key, value) => {
+      if (key === 'custom_unknown_questions' && failOnce) {
+        failOnce = false;
+        throw new Error('simulated quota error');
+      }
+      backing.setItem(key, value);
+    },
+  };
+  const snapshot = {
+    learned: [{ id: 'new', question: 'New?', answer: 'New answer' }],
+    unknown: [{ question: 'New unknown' }],
+    history: [{ action: 'new' }],
+  };
+
+  assert.equal(restoreLearningSnapshot(snapshot, storage), false);
+  assert.deepEqual(loadLearnedKnowledge(backing), [{ id: 'old', question: 'Q?', answer: 'A', keywords: [] }]);
+  assert.deepEqual(loadUnknownQuestions(backing), [{ question: 'Old unknown' }]);
+  assert.deepEqual(loadLearningHistory(backing), [{ action: 'old' }]);
+});
+
+test('clearing learned data preserves prior history so the clear action can be undone', () => {
+  const storage = createMemoryStorage();
+  saveLearnedKnowledge([{ id: 'l1', question: 'Question?', answer: 'Answer' }], storage);
+  recordLearningHistory({ action: 'learn', question: 'Question?' }, storage);
+  const before = createLearningSnapshot(storage);
+  assert.equal(clearLearnedKnowledge(storage), true);
+  assert.deepEqual(loadLearnedKnowledge(storage), []);
+  assert.equal(loadLearningHistory(storage).length, 1);
+  assert.equal(restoreLearningSnapshot(before, storage), true);
+  assert.equal(loadLearnedKnowledge(storage).length, 1);
+});
