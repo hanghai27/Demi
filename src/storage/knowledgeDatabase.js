@@ -2,7 +2,7 @@ import { normalizeVietnamese } from '../utils/chatbotEngine.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from './offlineEmbedding.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 10;
+export const KNOWLEDGE_DB_VERSION = 11;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
@@ -93,6 +93,9 @@ export function openKnowledgeDatabase() {
       }
       if (!store.indexNames.contains('vectorKeys')) {
         store.createIndex('vectorKeys', 'vectorKeys', { unique: false, multiEntry: true });
+      }
+      if (!store.indexNames.contains('pretrainedVectorKeys')) {
+        store.createIndex('pretrainedVectorKeys', 'pretrainedVectorKeys', { unique: false, multiEntry: true });
       }
       if (!store.indexNames.contains('categoryId')) {
         store.createIndex('categoryId', 'categoryId', { unique: false });
@@ -244,6 +247,28 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
   };
 }
 
+async function addCachedPretrainedEmbeddings(records) {
+  try {
+    const embedding = await import('./pretrainedEmbedding.js');
+    const vectors = await embedding.embedTextsPretrained(records.map((record) => [
+      record.question,
+      record.answer,
+      ...(record.aliases || []),
+      ...(record.keywords || []),
+    ].join(' ')));
+    if (!vectors) return;
+    for (let index = 0; index < records.length; index += 1) {
+      const vector = vectors[index];
+      records[index].pretrainedEmbedding = embedding.quantizePretrainedEmbedding(vector);
+      records[index].pretrainedVectorKeys = embedding.pretrainedEmbeddingKeys(vector);
+      records[index].pretrainedEmbeddingVersion = embedding.PRETRAINED_EMBEDDING_VERSION;
+    }
+  } catch {
+    // The deterministic lexical/subword index remains available when the
+    // pretrained model has not been downloaded or browser cache is unavailable.
+  }
+}
+
 export async function putKnowledgeRecords(records, {
   source = 'pack',
   batchSize = KNOWLEDGE_BATCH_SIZE,
@@ -269,6 +294,7 @@ export async function putKnowledgeRecords(records, {
 
   for (let offset = 0; offset < normalized.length; offset += batchSize) {
     const batch = normalized.slice(offset, offset + batchSize);
+    await addCachedPretrainedEmbeddings(batch);
     const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
     const completed = transactionResult(transaction);
     const store = transaction.objectStore(KNOWLEDGE_STORE);
@@ -540,6 +566,63 @@ export async function searchKnowledgeCandidates(query, {
 /**
  * @param {{ source?: 'bundled' | 'custom' | 'learned' | 'pack' | null, limit?: number, candidateLimit?: number, minScore?: number }} options
  */
+async function searchPretrainedKnowledgeVectors(query, {
+  source,
+  limit,
+  candidateLimit,
+  minScore,
+}) {
+  try {
+    const embedding = await import('./pretrainedEmbedding.js');
+    const [queryVector] = await embedding.embedTextsPretrained([query]);
+    if (!queryVector) return null;
+    const keys = embedding.pretrainedEmbeddingKeys(queryVector);
+    if (!keys.length) return [];
+
+    const database = await openKnowledgeDatabase();
+    const countTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const countDone = transactionResult(countTransaction);
+    const index = countTransaction.objectStore(KNOWLEDGE_STORE).index('pretrainedVectorKeys');
+    const counts = await Promise.all(keys.map(async (key) => ({
+      key,
+      count: await requestResult(index.count(IDBKeyRange.only(key))),
+    })));
+    await countDone;
+
+    const rarest = counts.filter((item) => item.count > 0)
+      .sort((left, right) => left.count - right.count || left.key.localeCompare(right.key))
+      .slice(0, 6);
+    if (!rarest.length) return [];
+
+    const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const completed = transactionResult(transaction);
+    const vectorIndex = transaction.objectStore(KNOWLEDGE_STORE).index('pretrainedVectorKeys');
+    const groups = await Promise.all(rarest.map(({ key }) =>
+      requestResult(vectorIndex.getAll(IDBKeyRange.only(key), candidateLimit))
+    ));
+    await completed;
+
+    const unique = new Map();
+    for (const record of groups.flat()) {
+      if (!record || record.status !== 'approved' || !record.pretrainedEmbedding ||
+        (source && record.source !== source)) continue;
+      unique.set(record.source + '\\u0000' + record.id, record);
+    }
+    return [...unique.values()]
+      .map((record) => ({
+        record,
+        score: embedding.cosineQuantizedEmbedding(record.pretrainedEmbedding, queryVector),
+      }))
+      .filter((item) => item.score >= minScore)
+      .sort((left, right) => right.score - left.score ||
+        left.record.source.localeCompare(right.record.source) ||
+        left.record.id.localeCompare(right.record.id))
+      .slice(0, limit);
+  } catch {
+    return null;
+  }
+}
+
 export async function searchKnowledgeVectors(query, {
   source = null,
   limit = 20,
@@ -555,6 +638,9 @@ export async function searchKnowledgeVectors(query, {
     typeof minScore !== 'number' || minScore < -1 || minScore > 1) {
     throw new RangeError('Tham số Vector Search không hợp lệ.');
   }
+
+  const pretrained = await searchPretrainedKnowledgeVectors(query, { source, limit, candidateLimit, minScore });
+  if (pretrained !== null) return pretrained;
 
   const queryVector = embedTextOffline(query);
   const vectorKeys = getOfflineVectorKeys(query, 12);
@@ -603,6 +689,55 @@ export async function searchKnowledgeVectors(query, {
       left.record.source.localeCompare(right.record.source) ||
       left.record.id.localeCompare(right.record.id))
     .slice(0, limit);
+}
+
+export async function rebuildPretrainedEmbeddingIndex({
+  batchSize = 32,
+  onProgress,
+} = {}) {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 128) {
+    throw new RangeError('Kích thước lô embedding phải từ 1 đến 128.');
+  }
+  const embedding = await import('./pretrainedEmbedding.js');
+  const database = await openKnowledgeDatabase();
+  const total = await countKnowledgeRecords();
+  let processed = 0;
+  let afterKey = null;
+
+  while (true) {
+    const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const completed = transactionResult(transaction);
+    const range = afterKey === null ? undefined : IDBKeyRange.lowerBound(afterKey, true);
+    const records = await requestResult(
+      transaction.objectStore(KNOWLEDGE_STORE).getAll(range, batchSize)
+    );
+    await completed;
+    if (!records.length) break;
+
+    const vectors = await embedding.embedTextsPretrained(records.map((record) => [
+      record.question,
+      record.answer,
+      ...(record.aliases || []),
+      ...(record.keywords || []),
+    ].join(' ')));
+    if (!vectors) throw new Error('Mô hình embedding chưa được cài đặt trong bộ nhớ cache của trình duyệt.');
+
+    const write = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+    const writeDone = transactionResult(write);
+    const store = write.objectStore(KNOWLEDGE_STORE);
+    for (let index = 0; index < records.length; index += 1) {
+      records[index].pretrainedEmbedding = embedding.quantizePretrainedEmbedding(vectors[index]);
+      records[index].pretrainedVectorKeys = embedding.pretrainedEmbeddingKeys(vectors[index]);
+      records[index].pretrainedEmbeddingVersion = embedding.PRETRAINED_EMBEDDING_VERSION;
+      store.put(records[index]);
+    }
+    await writeDone;
+    processed += records.length;
+    afterKey = [records[records.length - 1].source, records[records.length - 1].id];
+    if (typeof onProgress === 'function') onProgress({ processed, total });
+  }
+
+  return { processed, total };
 }
 
 export async function searchKnowledgeHybridCandidates(query, options = {}) {
