@@ -121,6 +121,7 @@ export function openKnowledgeDatabase() {
             ...(Array.isArray(record.tags) ? record.tags : []),
           ].join(' '));
           record.tokens = uniqueStrings(tokenText.split(' ').filter((token) => token.length > 1), 80);
+          record.sourceTokenIds = record.tokens.map((token) => record.source + '|' + token + '|' + encodeURIComponent(record.id));
           record.vectorKeys = getOfflineVectorKeys([
             record.question || '',
             record.answer || '',
@@ -225,7 +226,7 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     normalizedQuestion,
     normalizedAliases,
     tokens,
-    sourceTokenIds: tokens.map((token) => source + '\\u0000' + token + '\\u0000' + encodeURIComponent(id)),
+    sourceTokenIds: tokens.map((token) => source + '|' + token + '|' + encodeURIComponent(id)),
     vectorKeys: getOfflineVectorKeys([question, answer, ...aliases].join(' ')),
     locale: typeof record.locale === 'string' ? record.locale : 'vi',
     categoryId: typeof record.categoryId === 'string'
@@ -656,13 +657,13 @@ export async function getKnowledgePage({
     const indexTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
     const indexDone = transactionResult(indexTransaction);
     const postingIndex = indexTransaction.objectStore(KNOWLEDGE_STORE).index('sourceTokenIds');
-    const prefixFor = (token) => source + '\\u0000' + token + '\\u0000';
+    const prefixFor = (token) => source + '|' + token + '|';
     const counts = await Promise.all(queryTokens.map(async (token) => {
       const prefix = prefixFor(token);
       return {
         token,
         count: await requestResult(postingIndex.count(
-          IDBKeyRange.bound(prefix, prefix + '\\uffff', false, false)
+          IDBKeyRange.bound(prefix, prefix + '\uffff', false, false)
         )),
       };
     }));
