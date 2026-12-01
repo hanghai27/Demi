@@ -28,6 +28,19 @@ test('normalizes a knowledge record without requiring extracted keywords', () =>
   assert.equal(record.source, 'learned');
 });
 
+test('imports legacy traffic records that only contain keywords and answers', async () => {
+  await putKnowledgeRecords([{
+    id: 'legacy-traffic',
+    keywords: ['xe máy', 'đội mũ bảo hiểm'],
+    answer: 'Luôn đội mũ bảo hiểm đạt chuẩn.',
+  }], { source: 'bundled' });
+
+  const results = await searchKnowledgeCandidates('đội mũ bảo hiểm');
+  assert.equal(results.length, 1);
+  assert.equal(results[0].id, 'legacy-traffic');
+  assert.equal(results[0].question, 'xe máy đội mũ bảo hiểm');
+});
+
 test('stores and retrieves records by exact question, aliases, and indexed tokens', async () => {
   await putKnowledgeRecords([
     {
