@@ -263,7 +263,7 @@ export async function discardStagedKnowledgeRestore(restoreId) {
   );
   const done = transactionDone(transaction);
   const staging = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
-  const request = staging.openCursor();
+  const request = staging.index('restoreId').openCursor(IDBKeyRange.only(restoreId));
   request.onsuccess = () => {
     const cursor = request.result;
     if (!cursor) return;
@@ -296,29 +296,35 @@ export async function commitStagedKnowledgeRestore(restoreId) {
       transaction.abort();
       return;
     }
-    const clearRequest = knowledge.clear();
-    clearRequest.onerror = () => transaction.abort();
-    clearRequest.onsuccess = () => {
-      const cursorRequest = staging.openCursor();
-      cursorRequest.onsuccess = () => {
-        const cursor = cursorRequest.result;
-        if (!cursor) {
-          metadata.put({
-            key: 'restore:last-success',
-            value: { restoreId, records: journal.records, completedAt: new Date().toISOString() },
-            updatedAt: new Date().toISOString(),
-          });
-          metadata.delete(`restore:${restoreId}`);
-          return;
-        }
-        const item = cursor.value;
-        if (item.restoreId === restoreId) {
-          knowledge.put(item.record);
+    const countRequest = staging.index('restoreId').count(IDBKeyRange.only(restoreId));
+    countRequest.onerror = () => transaction.abort();
+    countRequest.onsuccess = () => {
+      if (countRequest.result !== journal.records) {
+        transaction.abort();
+        return;
+      }
+      const clearRequest = knowledge.clear();
+      clearRequest.onerror = () => transaction.abort();
+      clearRequest.onsuccess = () => {
+        const cursorRequest = staging.index('restoreId')
+          .openCursor(IDBKeyRange.only(restoreId));
+        cursorRequest.onsuccess = () => {
+          const cursor = cursorRequest.result;
+          if (!cursor) {
+            metadata.put({
+              key: 'restore:last-success',
+              value: { restoreId, records: journal.records, completedAt: new Date().toISOString() },
+              updatedAt: new Date().toISOString(),
+            });
+            metadata.delete(`restore:${restoreId}`);
+            return;
+          }
+          knowledge.put(cursor.value.record);
           cursor.delete();
-        }
-        cursor.continue();
+          cursor.continue();
+        };
+        cursorRequest.onerror = () => transaction.abort();
       };
-      cursorRequest.onerror = () => transaction.abort();
     };
   };
   journalRequest.onerror = () => transaction.abort();
