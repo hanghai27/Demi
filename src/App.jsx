@@ -437,7 +437,9 @@ export default function App() {
 
       setIsDataLoading(true);
       const manifest = JSON.parse(await manifestFile.text());
-      if (!searchClientRef.current) throw new Error('Bộ tìm kiếm cục bộ chưa sẵn sàng.');
+      if (!indexReadyRef.current || !searchClientRef.current) {
+        throw new Error('Kho tìm kiếm cục bộ chưa sẵn sàng. Hãy tải lại ứng dụng trước khi cài gói.');
+      }
       const result = await searchClientRef.current.installPack(manifest, dataFile);
       appendBotReply(
         `Đã cài gói kiến thức "${result.packId}" với ${result.written.toLocaleString('vi-VN')} bản ghi. Gói được lưu cục bộ và có thể tìm kiếm offline.`
