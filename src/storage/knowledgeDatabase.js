@@ -558,11 +558,18 @@ export async function listKnowledgeRecords({
   };
 }
 
-export async function countKnowledgeRecords() {
+export async function countKnowledgeRecords(source = null) {
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
   const completed = transactionResult(transaction);
-  const count = await requestResult(transaction.objectStore(KNOWLEDGE_STORE).count());
+  const store = transaction.objectStore(KNOWLEDGE_STORE);
+  if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+    throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
+  }
+  const countRequest = source === null
+    ? store.count()
+    : store.index('source').count(IDBKeyRange.only(source));
+  const count = await requestResult(countRequest);
   await completed;
   return count;
 }
