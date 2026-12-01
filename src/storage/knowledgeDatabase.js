@@ -408,36 +408,30 @@ export async function getKnowledgePage({
   const request = transaction.objectStore(KNOWLEDGE_STORE).openCursor(range);
   const records = [];
 
-  await new Promise((resolve, reject) => {
+  const cursorTask = new Promise((resolve, reject) => {
     request.onerror = () => reject(request.error || new Error('Không thể đọc trang kiến thức.'));
     request.onsuccess = () => {
       const cursor = request.result;
-      if (!cursor) {
-        resolve();
-        return;
-      }
-
+      if (!cursor) { resolve(); return; }
       const record = cursor.value;
-      if (record.source !== source) {
-        resolve();
-        return;
-      }
-
+      if (record.source !== source) { resolve(); return; }
       const searchable = !normalizedQuery ||
         normalizeVietnamese(`${record.question} ${record.answer} ${(record.keywords || []).join(' ')}`)
           .includes(normalizedQuery);
-
       if (record.status === 'approved' && searchable) {
         records.push(record);
-        if (records.length > limit) {
-          resolve();
-          return;
-        }
+        if (records.length > limit) { resolve(); return; }
       }
       cursor.continue();
     };
   });
-  await completed;
+  try {
+    await cursorTask;
+    await completed;
+  } catch (error) {
+    await completed.catch(() => {});
+    throw error;
+  }
 
   const hasMore = records.length > limit;
   const pageRecords = hasMore ? records.slice(0, limit) : records;
