@@ -15,6 +15,8 @@ export default function ChatInput({
   onStopGenerating,
   isStreaming,
   disabled,
+  draft,
+  onDraftChange,
 }: ChatInputProps) {
   const [inputValue, setInputValue] = useState('');
   useEffect(() => { if (typeof draft === 'string') setInputValue(draft); }, [draft]);
