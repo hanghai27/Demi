@@ -227,7 +227,7 @@ export default function LearningManager({
                             {item.answer}
                           </p>
                           <p className="mt-2 break-words text-[11px] text-slate-400">
-                            {(item.keywords || []).join(' · ')} · {item.status || 'approved'}
+                            {(item.keywords || []).join(' · ')} · {item.status || 'approved'}{item.source === 'user_learning' ? ' · Người dùng dạy' : ''}
                           </p>
                         </div>
 
