@@ -543,7 +543,7 @@ export default function App() {
     setShowLearningManager(false);
   };
 
-  const handleRestoreLearning = (snapshot) => {
+  const handleRestoreLearning = async (snapshot) => {
     const before = createLearningSnapshot();
     if (!restoreLearningSnapshot(snapshot)) {
       appendBotReply('Không thể khôi phục dữ liệu học.');
@@ -551,8 +551,14 @@ export default function App() {
     }
 
     const restoredLearned = loadLearnedKnowledge();
+    try {
+      await replaceAllLearnedKnowledge(restoredLearned);
+    } catch (error) {
+      appendBotReply('Khôi phục localStorage thành công nhưng không đồng bộ được IndexedDB: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      return;
+    }
     setLearnedKnowledge(restoredLearned);
-    void syncKnowledgeSource('learned', restoredLearned);
     setUnknownQuestions(loadUnknownQuestions());
     setLearningHistory(loadLearningHistory());
     recordLearningHistory({
