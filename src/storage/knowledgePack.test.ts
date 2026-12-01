@@ -26,7 +26,7 @@ test('parses JSONL pack records and applies manifest metadata', () => {
     categoryId: 'communication',
   };
   const records = parseKnowledgePackJsonl(
-    JSON.stringify({ id: 'greeting', title: 'Chào hỏi', content: 'Chào hỏi lịch sự.' }),
+    JSON.stringify({ id: 'greeting', title: 'Chào hỏi', content: 'Chào hỏi lịch sự.', status: 'published', trustLevel: 'curated', provenance: { type: 'authored', reference: 'Test editorial source', license: 'CC-BY-4.0' } }),
     manifest
   );
   assert.equal(records[0].locale, 'vi');
@@ -52,9 +52,12 @@ test('rejects invalid JSONL, unsupported format, and mismatched record counts', 
 test('verifies checksum and installs a knowledge pack into IndexedDB', async () => {
   const contents = [
     JSON.stringify({
-      id: 'communication.vi:greeting-1',
+      id: 'greeting-1',
       title: 'Chào hỏi',
       content: 'Khi gặp người khác, có thể mở đầu bằng lời chào phù hợp.',
+      status: 'published',
+      trustLevel: 'curated',
+      provenance: { type: 'authored', reference: 'Demi communication guide', license: 'CC-BY-4.0' },
     }),
   ].join('\n');
   const buffer = new TextEncoder().encode(contents);
