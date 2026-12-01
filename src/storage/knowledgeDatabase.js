@@ -193,22 +193,20 @@ export async function putKnowledgeRecords(records, {
     throw new RangeError('batchSize phải nằm trong khoảng 1–2.000.');
   }
 
-  const database = await openKnowledgeDatabase();
+  const normalized = records.map((record) => normalizeKnowledgeRecord(record, source));
   const ids = new Set();
+  for (const record of normalized) {
+    if (ids.has(record.id)) {
+      throw new Error(`ID bị trùng trong dữ liệu: ${record.id}.`);
+    }
+    ids.add(record.id);
+  }
+
+  const database = await openKnowledgeDatabase();
   let written = 0;
 
-  for (let offset = 0; offset < records.length; offset += batchSize) {
-    const batch = records
-      .slice(offset, offset + batchSize)
-      .map((record) => normalizeKnowledgeRecord(record, source));
-
-    for (const record of batch) {
-      if (ids.has(record.id)) {
-        throw new Error(`ID bị trùng trong lô dữ liệu: ${record.id}.`);
-      }
-      ids.add(record.id);
-    }
-
+  for (let offset = 0; offset < normalized.length; offset += batchSize) {
+    const batch = normalized.slice(offset, offset + batchSize);
     const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
     const completed = transactionResult(transaction);
     const store = transaction.objectStore(KNOWLEDGE_STORE);
@@ -229,6 +227,11 @@ export async function replaceKnowledgeSource(source, records) {
   }
 
   const normalized = records.map((record) => normalizeKnowledgeRecord(record, source));
+  const ids = new Set();
+  for (const record of normalized) {
+    if (ids.has(record.id)) throw new Error(`ID bị trùng trong nguồn ${source}: ${record.id}.`);
+    ids.add(record.id);
+  }
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
   const completed = transactionResult(transaction);
@@ -302,6 +305,11 @@ export async function searchKnowledgeCandidates(query, {
 } = {}) {
   const normalizedQuery = normalizeVietnamese(query);
   if (!normalizedQuery) return [];
+  if (!Number.isInteger(limitPerTerm) || limitPerTerm < 1 || limitPerTerm > 5000 ||
+    !Number.isInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > 10000 ||
+    !Number.isInteger(maxIndexedTerms) || maxIndexedTerms < 1 || maxIndexedTerms > 12) {
+    throw new RangeError('Giới hạn tìm kiếm không hợp lệ.');
+  }
 
   const database = await openKnowledgeDatabase();
   const queryTokens = uniqueStrings(
@@ -345,19 +353,20 @@ export async function searchKnowledgeCandidates(query, {
     await tokenCompleted;
   }
 
-  const byId = new Map();
+  const byIdentity = new Map();
   const priority = { learned: 3, custom: 2, bundled: 1, pack: 0 };
 
   for (const record of [...exactGroups, ...tokenGroups].flat()) {
     if (!record || record.status !== 'approved') continue;
-    const existing = byId.get(record.id);
+    const identity = `${record.id}::${record.normalizedQuestion}`;
+    const existing = byIdentity.get(identity);
     if (!existing || priority[record.source] > priority[existing.source]) {
-      byId.set(record.id, record);
+      byIdentity.set(identity, record);
     }
-    if (byId.size >= maxCandidates) break;
+    if (byIdentity.size >= maxCandidates) break;
   }
 
-  return [...byId.values()];
+  return [...byIdentity.values()];
 }
 
 export async function countKnowledgeRecords() {
