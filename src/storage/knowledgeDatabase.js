@@ -920,9 +920,9 @@ export async function listKnowledgeRecords({
   const normalizedQuery = normalizeVietnamese(query);
   if (normalizedQuery) {
     let afterId = null;
-    let skipped = 0;
+    let total = 0;
     const results = [];
-    while (results.length < limit) {
+    while (true) {
       const page = await getKnowledgePage({
         source,
         afterId,
@@ -930,17 +930,19 @@ export async function listKnowledgeRecords({
         query: normalizedQuery,
       });
       for (const record of page.records) {
-        if (skipped < offset) {
-          skipped += 1;
-          continue;
-        }
-        results.push(record);
-        if (results.length >= limit) break;
+        if (total >= offset && results.length < limit) results.push(record);
+        total += 1;
       }
-      if (!page.hasMore || !page.nextCursor || results.length >= limit) break;
+      if (!page.hasMore || !page.nextCursor) break;
       afterId = page.nextCursor;
     }
-    return results;
+    return {
+      records: results,
+      total,
+      offset,
+      limit,
+      hasMore: offset + results.length < total,
+    };
   }
 
   const database = await openKnowledgeDatabase();
