@@ -82,7 +82,7 @@ export default function LearningManager({
         item.question,
         item.answer,
         ...(Array.isArray(item.keywords) ? item.keywords : []),
-      ].join(' '));
+      ].join(' ');
 
       return normalizeVietnamese(searchableText).includes(normalizedQuery);
     });
