@@ -2,7 +2,7 @@
 
 Status: architecture proposal / phase 0  
 Target: Vietnamese-first communication and general knowledge  
-Scale objective: support more than 1,000,000 records without loading the entire corpus into the browser.
+Scale objective: support a corpus of more than 1,000,000 genuinely distinct, useful knowledge records without loading the entire corpus into the browser. The target is real knowledge, not duplicated or synthetic filler.
 
 ## 1. Executive decision
 
@@ -162,7 +162,7 @@ Use keyset pagination for management screens. Do not return the entire corpus to
 - Import the existing 19 Q&A records as a legacy category with their existing provenance.
 - Add generic communication and general-knowledge datasets only from reviewed sources or clearly labeled authored content.
 - Use staging, duplicate reports, review queues, and rollback.
-- Do not manufacture one million low-quality or duplicate entries to satisfy a count.
+- The corpus may exceed one million records when those records contain genuinely distinct, useful knowledge. Do not inflate the count with duplicated questions, paraphrase-only variants, synthetic filler, or fabricated facts. Each record must add a distinct fact, explanation, dialogue pattern, procedure, or useful contextual case.
 
 ### Phase 4 — indexed retrieval
 
@@ -181,7 +181,7 @@ Use keyset pagination for management screens. Do not return the entire corpus to
 
 ## 8. Definition of done
 
-The million-record target is not complete until all of the following are true:
+The target of more than one million genuinely distinct knowledge records is not complete until all of the following are true:
 
 - Data is stored in PostgreSQL and not shipped in the frontend bundle.
 - The browser never downloads the full corpus.
@@ -195,7 +195,7 @@ The million-record target is not complete until all of the following are true:
 
 ## 9. Explicit non-goals for this phase
 
-- Do not generate a million synthetic Q&A records.
+- Do not generate synthetic filler or duplicate records merely to reach one million; build the corpus from distinct, useful, reviewable knowledge.
 - Do not silently approve user-provided facts as source-verified.
 - Do not add vector search before a measured need and a model/embedding decision.
 - Do not remove the existing traffic knowledge or backup data.
