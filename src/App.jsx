@@ -447,11 +447,14 @@ export default function App() {
       />
 
       <ChatWindow
-        messages={messages}\n        onTeachQuestion={(question) => setInputDraft('/learn ' + question + ' |')}
+        messages={messages}
+        onTeachQuestion={(question) => setInputDraft('/learn ' + question + ' |')}
         suggestedQuestions={knowledgeData.suggestedQuestions}
         isTyping={isTyping}
         isStreaming={isStreaming}
-        onSendMessage={handleSendMessage}\n        inputDraft={inputDraft}\n        onInputDraftChange={setInputDraft}
+        onSendMessage={handleSendMessage}
+        inputDraft={inputDraft}
+        onInputDraftChange={setInputDraft}
         onStopGenerating={stopStreamingCleanly}
         onClearHistory={handleClearHistory}
         onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
