@@ -2,7 +2,7 @@ import { normalizeVietnamese } from '../utils/chatbotEngine.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from './offlineEmbedding.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 9;
+export const KNOWLEDGE_DB_VERSION = 10;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
@@ -88,6 +88,9 @@ export function openKnowledgeDatabase() {
       if (!store.indexNames.contains('tokens')) {
         store.createIndex('tokens', 'tokens', { unique: false, multiEntry: true });
       }
+      if (!store.indexNames.contains('sourceTokenIds')) {
+        store.createIndex('sourceTokenIds', 'sourceTokenIds', { unique: false, multiEntry: true });
+      }
       if (!store.indexNames.contains('vectorKeys')) {
         store.createIndex('vectorKeys', 'vectorKeys', { unique: false, multiEntry: true });
       }
@@ -103,7 +106,7 @@ export function openKnowledgeDatabase() {
 
       // Rebuild all derived search fields in one cursor pass. A single cursor
       // prevents parallel migrations from overwriting each other's updates.
-      if (event.oldVersion < 9) {
+      if (event.oldVersion < 10) {
         const migration = store.openCursor();
         migration.onsuccess = () => {
           const cursor = migration.result;
@@ -222,6 +225,7 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     normalizedQuestion,
     normalizedAliases,
     tokens,
+    sourceTokenIds: tokens.map((token) => source + '\\u0000' + token + '\\u0000' + encodeURIComponent(id)),
     vectorKeys: getOfflineVectorKeys([question, answer, ...aliases].join(' ')),
     locale: typeof record.locale === 'string' ? record.locale : 'vi',
     categoryId: typeof record.categoryId === 'string'
@@ -645,50 +649,62 @@ export async function getKnowledgePage({
       normalizedQuery.split(' ').filter((token) => token.length > 1),
       12
     );
-    if (queryTokens.length) {
-      const countTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
-      const countDone = transactionResult(countTransaction);
-      const tokenIndex = countTransaction.objectStore(KNOWLEDGE_STORE).index('tokens');
-      const counts = await Promise.all(queryTokens.map(async (token) => ({
-        token,
-        count: await requestResult(tokenIndex.count(IDBKeyRange.only(token))),
-      })));
-      await countDone;
-      const rarest = counts.filter((item) => item.count > 0)
-        .sort((a, b) => a.count - b.count || a.token.localeCompare(b.token))[0];
-      if (!rarest) return { records, nextCursor: null, hasMore: false, limit };
+    if (!queryTokens.length) {
+      return { records, nextCursor: null, hasMore: false, limit };
+    }
 
+    const indexTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const indexDone = transactionResult(indexTransaction);
+    const postingIndex = indexTransaction.objectStore(KNOWLEDGE_STORE).index('sourceTokenIds');
+    const prefixFor = (token) => source + '\\u0000' + token + '\\u0000';
+    const counts = await Promise.all(queryTokens.map(async (token) => {
+      const prefix = prefixFor(token);
+      return {
+        token,
+        count: await requestResult(postingIndex.count(
+          IDBKeyRange.bound(prefix, prefix + '\\uffff', false, false)
+        )),
+      };
+    }));
+    await indexDone;
+
+    const rarest = counts.filter((item) => item.count > 0)
+      .sort((left, right) => left.count - right.count || left.token.localeCompare(right.token))[0];
+    if (!rarest) return { records, nextCursor: null, hasMore: false, limit };
+
+    const prefix = prefixFor(rarest.token);
+    let scanAfterId = afterId;
+    let hasMoreCandidates = true;
+    const candidateBatchSize = 256;
+
+    while (records.length <= limit && hasMoreCandidates) {
+      const lower = scanAfterId === null ? prefix : prefix + encodeURIComponent(scanAfterId);
+      const range = IDBKeyRange.bound(lower, prefix + '\\uffff', scanAfterId !== null, false);
       const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
       const completed = transactionResult(transaction);
-      const request = transaction.objectStore(KNOWLEDGE_STORE)
-        .index('tokens').openCursor(IDBKeyRange.only(rarest.token));
-      const cursorTask = new Promise((resolve, reject) => {
-        request.onerror = () => reject(request.error || new Error('Không thể tìm trang kiến thức theo chỉ mục token.'));
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor) { resolve(); return; }
-          const record = cursor.value;
-          if (record.source.localeCompare(source) > 0) { resolve(); return; }
-          if (record.source === source && (!afterId || record.id > afterId)) {
-            const searchable = normalizeVietnamese(
-              `${record.question} ${record.answer} ${(record.keywords || []).join(' ')} ${(record.aliases || []).join(' ')}`
-            );
-            if (record.status === 'approved' && searchable.includes(normalizedQuery)) {
-              records.push(record);
-              if (records.length > limit) { resolve(); return; }
-            }
-          }
-          cursor.continue();
-        };
-      });
-      try {
-        await cursorTask;
-        await completed;
-      } catch (error) {
-        await completed.catch(() => {});
-        throw error;
+      const candidates = await requestResult(
+        transaction.objectStore(KNOWLEDGE_STORE).index('sourceTokenIds')
+          .getAll(range, candidateBatchSize)
+      );
+      await completed;
+      if (!candidates.length) {
+        hasMoreCandidates = false;
+        break;
       }
-    } else {
+
+      scanAfterId = candidates[candidates.length - 1].id;
+      for (const record of candidates) {
+        if (record.source !== source || record.status !== 'approved') continue;
+        const searchable = normalizeVietnamese(
+          `${record.question} ${record.answer} ${(record.keywords || []).join(' ')} ${(record.aliases || []).join(' ')}`
+        );
+        if (searchable.includes(normalizedQuery)) {
+          records.push(record);
+          if (records.length > limit) break;
+        }
+      }
+    }
+  } else {
       // Single-character searches are rare and have no useful token posting.
       return { records, nextCursor: null, hasMore: false, limit };
     }
