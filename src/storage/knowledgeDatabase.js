@@ -644,7 +644,7 @@ export async function searchKnowledgeVectors(query, {
   }
 
   const pretrained = await searchPretrainedKnowledgeVectors(query, { source, limit, candidateLimit, minScore });
-  if (pretrained !== null) return pretrained;
+  if (pretrained?.length) return pretrained;
 
   const queryVector = embedTextOffline(query);
   const vectorKeys = getOfflineVectorKeys(query, 12);
