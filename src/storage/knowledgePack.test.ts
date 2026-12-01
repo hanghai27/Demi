@@ -44,7 +44,7 @@ test('rejects empty packs, duplicate IDs, and duplicate normalized knowledge', (
     locale: 'vi',
     categoryId: 'communication',
   };
-  assert.throws(() => parseKnowledgePackJsonl('', { ...manifest, recordCount: 0 }), /từ 1 đến/);
+  assert.throws(() => parseKnowledgePackJsonl('', { ...manifest, recordCount: 0 }), /Số bản ghi/);
 
   const base = {
     status: 'published',
