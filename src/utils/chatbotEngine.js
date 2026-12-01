@@ -224,6 +224,7 @@ export function findBestAnswer(question, entries = [], options = {}) {
   let bestMatch = null;
   let bestScore = 0;
   let bestNeedsClarification = false;
+  let bestHasSemanticOverlap = false;
 
   for (const item of entries) {
     if (!item || typeof item.answer !== 'string' || !item.answer.trim()) continue;
@@ -272,16 +273,21 @@ export function findBestAnswer(question, entries = [], options = {}) {
     const matchingKeywords = queryKeywords.filter((keyword) => entryKeywords.includes(keyword));
     const keywordCoverage = matchingKeywords.length / Math.max(1, queryKeywords.length);
     score = Math.max(score, score * 0.7 + keywordCoverage * 0.3);
+    const hasSemanticOverlap =
+      matchingKeywords.length > 0 ||
+      queryDimensions.actions.some((value) => entryDimensions.actions.includes(value)) ||
+      queryDimensions.vehicles.some((value) => entryVehicles.includes(value));
 
     if (score > bestScore) {
       bestScore = score;
       bestMatch = item;
       bestNeedsClarification = needsClarification;
+      bestHasSemanticOverlap = hasSemanticOverlap;
     }
   }
 
   const highThreshold = options.highThreshold ?? 0.62;
-  const mediumThreshold = options.mediumThreshold ?? 0.36;
+  const mediumThreshold = options.mediumThreshold ?? 0.38;
 
   if (bestMatch && bestScore >= highThreshold && !bestNeedsClarification) {
     return {
@@ -293,7 +299,7 @@ export function findBestAnswer(question, entries = [], options = {}) {
     };
   }
 
-  if (bestMatch && bestScore >= mediumThreshold) {
+  if (bestMatch && bestScore >= mediumThreshold && bestHasSemanticOverlap) {
     return {
       status: 'ambiguous',
       answer: MEDIUM_MATCH_MESSAGE,
