@@ -58,8 +58,7 @@ export async function embedTextsPretrained(texts, { allowDownload = false, onPro
     throw new Error(`Kích thước embedding không đúng: ${dimension}.`);
   }
   const rows = dims.length > 2 ? dims[dims.length - 2] : 1;
-  if (rows !== 1) throw new Error('Mô hình không trả về CLS pooling cho mỗi văn bản.');
-  const stride = dimension;
+  const stride = dimension * rows;
   return texts.map((_, index) => {
     const vector = new Float32Array(dimension);
     for (let item = 0; item < dimension; item += 1) {
