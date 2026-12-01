@@ -350,6 +350,7 @@ export function semanticDuplicate(left,right){
  const actions=['vuot den do','nong do con','khong doi mu','doi mu','su dung dien thoai','di nguoc chieu','chay qua toc do','cho qua so nguoi'];
  const aa=actions.filter(x=>a.includes(x)),ba=actions.filter(x=>b.includes(x));
  if(aa.length&&ba.length&&!aa.some(x=>ba.includes(x)))return false;
+ const conditions=['gay tai nan','khong gay tai nan','co tai nan','khong co tai nan','duoi 18 tuoi','duoi 16 tuoi','duoi 50cc','tren 50cc'];const ca=conditions.filter(x=>a.includes(x)),cb=conditions.filter(x=>b.includes(x));if(ca.length&&cb.length&&(ca.length!==cb.length||!ca.every(x=>cb.includes(x))))return false;
  const yearsA=(a.match(/\\b20\\d{2}\\b/g)||[]),yearsB=(b.match(/\\b20\\d{2}\\b/g)||[]);
  if(yearsA.length&&yearsB.length&&!yearsA.some(x=>yearsB.includes(x)))return false;
  const negatives=['khong','chua','duoc','khong duoc','chua duoc'];
@@ -379,7 +380,7 @@ export function resolveKnowledgeExportConflicts(baseData,learnedEntries,resoluti
   const choice=choices[index];if(!choice||choice==='skip'||choice==='keep_existing')return;
   if(choice==='keep_learned'&&conflict.entry?.question&&conflict.entry?.answer){
    const match=accepted.findIndex(x=>(x.keywords||[]).some(keyword=>semanticDuplicate(conflict.entry,{question:keyword,answer:x.answer})));
-   const record={id:conflict.entry.id,keywords:[...new Set([conflict.entry.question,...(conflict.entry.keywords||[])])],answer:conflict.entry.answer};
+   const record={id:accepted[match]?.id||conflict.entry.id,keywords:[...new Set([conflict.entry.question,...(conflict.entry.keywords||[])])],answer:conflict.entry.answer};
    if(match>=0)accepted[match]=record;else accepted.push(record);
   }
  });
