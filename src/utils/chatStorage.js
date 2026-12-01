@@ -384,6 +384,10 @@ function validateLearnedEntries(entries) {
       typeof item.id !== 'string' || !item.id.trim() || ids.has(item.id) ||
       typeof item.question !== 'string' || !item.question.trim() || item.question.length > 500 ||
       typeof item.answer !== 'string' || !item.answer.trim() || item.answer.length > 10000 ||
+      (item.status !== undefined && item.status !== 'approved') ||
+      (item.source !== undefined && typeof item.source !== 'string') ||
+      (item.createdAt !== undefined && (typeof item.createdAt !== 'string' || Number.isNaN(Date.parse(item.createdAt)))) ||
+      (item.updatedAt !== undefined && (typeof item.updatedAt !== 'string' || Number.isNaN(Date.parse(item.updatedAt)))) ||
       invalidKeywords) return null;
 
     ids.add(item.id);
