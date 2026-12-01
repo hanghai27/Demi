@@ -250,7 +250,7 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
 
 async function addCachedPretrainedEmbeddings(records, knownMetadata = null) {
   try {
-    const metadata = knownMetadata || await getKnowledgeMetadata('pretrained-embedding-v1');
+    const metadata = knownMetadata || await getPretrainedEmbeddingMetadata();
     if (!metadata?.ready) return;
     const embedding = await import('./pretrainedEmbedding.js');
     const vectors = await embedding.embedTextsPretrained(records.map((record) => [
@@ -369,6 +369,7 @@ export async function setKnowledgeMetadata(key, value) {
     updatedAt: new Date().toISOString(),
   });
   await completed;
+  if (key === 'pretrained-embedding-v1') pretrainedEmbeddingMetadataPromise = Promise.resolve(value);
   return true;
 }
 
