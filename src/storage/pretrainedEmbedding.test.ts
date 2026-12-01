@@ -20,5 +20,5 @@ test('quantizes pretrained vectors and preserves cosine direction', () => {
 
 test('rejects malformed pretrained vectors', () => {
   assert.throws(() => quantizePretrainedEmbedding(new Float32Array(8)), /không hợp lệ/i);
-  assert.throws(() => cosineQuantizedEmbedding(new Int8Array(8), new Float32Array(8)), /khác kích thước/i);
+  assert.throws(() => cosineQuantizedEmbedding(new Int8Array(8), new Float32Array(9)), /khác kích thước/i);
 });
