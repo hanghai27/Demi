@@ -904,7 +904,6 @@ export default function App() {
           error: '',
         });
       });
-      window.localStorage.setItem('demi.pretrainedEmbeddingReady', 'true');
       setEmbeddingState({
         status: 'ready',
         progress: { stage: 'complete', processed: result.index.processed, total: result.index.total },
