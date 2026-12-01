@@ -1,3 +1,5 @@
+import { areQuestionsCompatible, calculateSimilarity, normalizeVietnamese } from './chatbotEngine.js';
+
 export const CHAT_STORAGE_KEY = 'demi_atgt_chat_history_v1';
 export const CUSTOM_KNOWLEDGE_KEY = 'demi_atgt_custom_knowledge_v1';
 export const CUSTOM_KNOWLEDGE_BASE_KEY = 'demi_atgt_custom_knowledge_base_v1';
@@ -67,6 +69,7 @@ function validateKnowledgeEntries(
 
     ids.add(id);
     return {
+      ...entry,
       id,
       keywords: [...new Set(entry.keywords.map((keyword) => keyword.trim()))],
       answer: entry.answer.trim(),
@@ -172,7 +175,6 @@ export function parseKnowledgeFile(jsonText) {
     !parsed ||
     typeof parsed !== 'object' ||
     Array.isArray(parsed) ||
-    Object.keys(parsed).length !== requiredKeys.length ||
     !requiredKeys.every((key) =>
       Object.prototype.hasOwnProperty.call(parsed, key)
     ) ||
@@ -277,6 +279,7 @@ export function loadChatHistory(customStorage) {
         sender: item.sender,
         text: item.text,
         time: typeof item.time === 'string' ? item.time : '00:00',
+        ...(typeof item.unknownQuestion === 'string' ? { unknownQuestion: item.unknownQuestion } : {}),
         isStreaming: false,
       }));
   } catch {
@@ -299,6 +302,7 @@ export function saveChatHistory(messages, customStorage) {
       sender: msg.sender,
       text: msg.text,
       time: msg.time,
+      ...(typeof msg.unknownQuestion === 'string' ? { unknownQuestion: msg.unknownQuestion } : {}),
     }));
     storage.setItem(CHAT_STORAGE_KEY, JSON.stringify(serializable));
     return true;
@@ -324,74 +328,241 @@ export function clearChatHistory(customStorage) {
   }
 }
 
-export const LEARNED_KEY='custom_learned', UNKNOWN_QUESTIONS_KEY='custom_unknown_questions', LEARNING_HISTORY_KEY='custom_learning_history', LEARNING_SETTINGS_KEY='custom_learning_settings';
-function safeRead(storage,key,fallback){try{const raw=storage?.getItem(key);return raw?JSON.parse(raw):fallback;}catch{return fallback;}}
-function safeWrite(storage,key,value){try{storage.setItem(key,JSON.stringify(value));return true;}catch{return false;}}
-export function loadLearnedKnowledge(customStorage){const s=resolveStorage(customStorage),v=safeRead(s,LEARNED_KEY,[]);return Array.isArray(v)?v.filter(x=>x&&typeof x.id==='string'&&typeof x.question==='string'&&typeof x.answer==='string'):[];}
-export function saveLearnedKnowledge(entries,customStorage){const s=resolveStorage(customStorage);return !!s&&Array.isArray(entries)&&safeWrite(s,LEARNED_KEY,entries);}
-export function recordUnknownQuestion(question,customStorage){
- const store=resolveStorage(customStorage);if(!store||typeof question!=='string'||!question.trim())return false;
- const items=safeRead(store,UNKNOWN_QUESTIONS_KEY,[]);if(!Array.isArray(items))return false;
- const norm=value=>String(value||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim();
- const key=norm(question);if(items.some(item=>norm(item.question)===key))return true;
- return safeWrite(store,UNKNOWN_QUESTIONS_KEY,[{question:question.trim(),createdAt:new Date().toISOString()},...items].slice(0,1000));
+export const LEARNED_KEY = 'custom_learned';
+export const UNKNOWN_QUESTIONS_KEY = 'custom_unknown_questions';
+export const LEARNING_HISTORY_KEY = 'custom_learning_history';
+export const LEARNING_SETTINGS_KEY = 'custom_learning_settings';
+
+const MAX_UNKNOWN_QUESTIONS = 1000;
+const MAX_LEARNING_HISTORY = 100;
+const MAX_LEARNED_ENTRIES = 1000;
+
+function safeRead(storage, key, fallback) {
+  try { const raw = storage?.getItem(key); return raw ? JSON.parse(raw) : fallback; }
+  catch { return fallback; }
 }
-export function loadUnknownQuestions(customStorage){const value=safeRead(resolveStorage(customStorage),UNKNOWN_QUESTIONS_KEY,[]);return Array.isArray(value)?value:[];}
-export function loadLearningHistory(customStorage){const value=safeRead(resolveStorage(customStorage),LEARNING_HISTORY_KEY,[]);return Array.isArray(value)?value:[];}
-export function recordLearningHistory(event,customStorage){const store=resolveStorage(customStorage);if(!store)return false;return safeWrite(store,LEARNING_HISTORY_KEY,[{...event,at:new Date().toISOString()},...loadLearningHistory(store)].slice(0,2000));}
-export function deleteLearnedKnowledge(id,customStorage){return saveLearnedKnowledge(loadLearnedKnowledge(customStorage).filter(item=>item.id!==id),customStorage);}
-export function clearLearnedKnowledge(customStorage){const store=resolveStorage(customStorage);if(!store)return false;try{for(const key of [LEARNED_KEY,UNKNOWN_QUESTIONS_KEY,LEARNING_HISTORY_KEY])store.removeItem(key);return true;}catch{return false;}}
-export function updateLearnedKnowledge(id,patch,customStorage){const items=loadLearnedKnowledge(customStorage),index=items.findIndex(item=>item.id===id);if(index<0)return false;items[index]={...items[index],...patch,updatedAt:new Date().toISOString()};return saveLearnedKnowledge(items,customStorage);}
-export function loadLearningSettings(customStorage){const value=safeRead(resolveStorage(customStorage),LEARNING_SETTINGS_KEY,{});return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}
-export function saveLearningSettings(settings,customStorage){const store=resolveStorage(customStorage);return !!store&&safeWrite(store,LEARNING_SETTINGS_KEY,settings);}
-export function createLearningSnapshot(customStorage){const history=loadLearningHistory(customStorage).map(({before,...event})=>event);return {learned:loadLearnedKnowledge(customStorage),unknown:loadUnknownQuestions(customStorage),history};}
-export function restoreLearningSnapshot(snapshot,customStorage){if(!snapshot||!Array.isArray(snapshot.learned)||!Array.isArray(snapshot.unknown)||!Array.isArray(snapshot.history))return false;const store=resolveStorage(customStorage);if(!store)return false;try{store.setItem(LEARNED_KEY,JSON.stringify(snapshot.learned));store.setItem(UNKNOWN_QUESTIONS_KEY,JSON.stringify(snapshot.unknown));store.setItem(LEARNING_HISTORY_KEY,JSON.stringify(snapshot.history));return true;}catch{return false;}}
-export function semanticDuplicate(left,right){
- const norm=value=>String(value||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim();
- const a=norm(left.question||''),b=norm(right.question||'');if(!a||!b)return false;
- const vehicles=['xe may','mo to','xe gan may','o to','oto','xe tai','xe khach','xe dap dien'];
- const va=vehicles.filter(value=>a.includes(value)),vb=vehicles.filter(value=>b.includes(value));
- if(va.length&&vb.length&&!va.some(value=>vb.includes(value)))return false;
- const actions=['vuot den do','nong do con','khong doi mu','doi mu','su dung dien thoai','di nguoc chieu','chay qua toc do','cho qua so nguoi'];
- const aa=actions.filter(value=>a.includes(value)),ba=actions.filter(value=>b.includes(value));
- if(aa.length&&ba.length&&!aa.some(value=>ba.includes(value)))return false;
- const conditions=['gay tai nan','khong gay tai nan','co tai nan','khong co tai nan','duoi 18 tuoi','duoi 16 tuoi','duoi 50cc','tren 50cc'];
- const ca=conditions.filter(value=>a.includes(value)),cb=conditions.filter(value=>b.includes(value));
- if(ca.length&&cb.length&&(ca.length!==cb.length||!ca.every(value=>cb.includes(value))))return false;
- const yearsA=a.match(/\b20\d{2}\b/g)||[],yearsB=b.match(/\b20\d{2}\b/g)||[];
- if(yearsA.length&&yearsB.length&&!yearsA.some(value=>yearsB.includes(value)))return false;
- const negatives=['khong','chua','duoc','khong duoc','chua duoc'];
- const na=negatives.filter(value=>new RegExp('(^| )'+value+'( |$)').test(a)),nb=negatives.filter(value=>new RegExp('(^| )'+value+'( |$)').test(b));
- if(na.join('|')!==nb.join('|')&&(na.length||nb.length))return false;
- const ta=new Set(a.split(' ').filter(value=>value.length>2)),tb=new Set(b.split(' ').filter(value=>value.length>2));
- const overlap=[...ta].filter(value=>tb.has(value)).length/Math.max(1,new Set([...ta,...tb]).size);
- const at=a.split(' ').filter(value=>value.length>2),bt=b.split(' ').filter(value=>value.length>2);
- return a===b||(Math.min(at.length,bt.length)>=2&&(a.includes(b)||b.includes(a)))||overlap>=0.5;
+function safeWrite(storage, key, value) {
+  try { if (!storage) return false; storage.setItem(key, JSON.stringify(value)); return true; }
+  catch { return false; }
 }
-export function createKnowledgeExportReport(baseData,learnedEntries){
- if(!baseData||!Array.isArray(baseData.qaData))throw new Error('Dữ liệu gốc không hợp lệ.');
- const base=baseData.qaData,added=[],conflicts=[],duplicates=[];
- for(const entry of Array.isArray(learnedEntries)?learnedEntries:[]){
-  if(!entry||typeof entry.question!=='string'||!entry.question.trim()||typeof entry.answer!=='string'||!entry.answer.trim()){conflicts.push({entry,reason:'Câu hỏi hoặc câu trả lời rỗng'});continue;}
-  const candidate={id:entry.id,question:entry.question,keywords:[...new Set([entry.question,...(entry.keywords||[])])],answer:entry.answer};
-  const same=[...base,...added].find(item=>(item.keywords||[]).some(keyword=>semanticDuplicate(candidate,{question:keyword,answer:item.answer})));
-  if(same){if(same.answer===candidate.answer)duplicates.push(entry);else conflicts.push({entry,existing:same,reason:'Câu hỏi có ngữ nghĩa gần giống nhưng câu trả lời khác'});continue;}
-  added.push({id:candidate.id,keywords:candidate.keywords,answer:candidate.answer});
- }
- const data={...baseData,qaData:[...base,...added]};
- return {data,conflicts,stats:{original:base.length,learned:(learnedEntries||[]).length,added:added.length,duplicates:duplicates.length,conflicts:conflicts.length,total:data.qaData.length}};
-}
-export function resolveKnowledgeExportConflicts(baseData,learnedEntries,resolutions){
- const report=createKnowledgeExportReport(baseData,learnedEntries);if(!report.conflicts.length)return report;
- const choices=Array.isArray(resolutions)?resolutions:[],accepted=[...report.data.qaData];
- report.conflicts.forEach((conflict,index)=>{
-  const choice=choices[index];if(!choice||choice==='skip'||choice==='keep_existing')return;
-  if(choice==='keep_learned'&&conflict.entry?.question&&conflict.entry?.answer){
-   const match=accepted.findIndex(item=>(item.keywords||[]).some(keyword=>semanticDuplicate(conflict.entry,{question:keyword,answer:item.answer})));
-   const record={id:accepted[match]?.id||conflict.entry.id,keywords:[...new Set([conflict.entry.question,...(conflict.entry.keywords||[])])],answer:conflict.entry.answer};
-   if(match>=0)accepted[match]=record;else accepted.push(record);
+function validateLearnedEntries(entries) {
+  if (!Array.isArray(entries) || entries.length > MAX_LEARNED_ENTRIES) return null;
+  const ids = new Set();
+  for (const item of entries) {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' ||
+      !item.id.trim() || ids.has(item.id) || typeof item.question !== 'string' ||
+      !item.question.trim() || item.question.length > 500 ||
+      typeof item.answer !== 'string' || !item.answer.trim() ||
+      item.answer.length > 10000 ||
+      (item.keywords !== undefined && (!Array.isArray(item.keywords) ||
+        item.keywords.length > KNOWLEDGE_LIMITS.maxKeywordsPerEntry ||
+        item.keywords.some((word) => typeof word !== 'string' || !word.trim()))) return null;
+    ids.add(item.id);
   }
- });
- const data={...baseData,qaData:accepted};
- return {data,conflicts:[],stats:{...report.stats,added:accepted.length-baseData.qaData.length,conflicts:0,total:accepted.length}};
+  return entries.map((item) => ({ ...item, keywords: Array.isArray(item.keywords) ? [...new Set(item.keywords.map((word) => word.trim()))] : [] }));
+}
+function validateUnknownQuestions(items) {
+  if (!Array.isArray(items)) return null;
+  return items.filter((item) => item && typeof item.question === 'string' &&
+    item.question.trim() && (item.createdAt === undefined || typeof item.createdAt === 'string'))
+    .slice(0, MAX_UNKNOWN_QUESTIONS);
+}
+export function loadLearnedKnowledge(customStorage) {
+  return validateLearnedEntries(safeRead(resolveStorage(customStorage), LEARNED_KEY, [])) || [];
+}
+export function saveLearnedKnowledge(entries, customStorage) {
+  const storage = resolveStorage(customStorage), valid = validateLearnedEntries(entries);
+  return Boolean(storage && valid && safeWrite(storage, LEARNED_KEY, valid));
+}
+export function recordUnknownQuestion(question, customStorage) {
+  const storage = resolveStorage(customStorage);
+  if (!storage || typeof question !== 'string' || !question.trim()) return false;
+  const items = validateUnknownQuestions(safeRead(storage, UNKNOWN_QUESTIONS_KEY, []));
+  if (!items) return false;
+  const normalized = normalizeVietnamese(question);
+  if (items.some((item) => normalizeVietnamese(item.question) === normalized)) return true;
+  return safeWrite(storage, UNKNOWN_QUESTIONS_KEY, [
+    { question: question.trim(), createdAt: new Date().toISOString() }, ...items,
+  ].slice(0, MAX_UNKNOWN_QUESTIONS));
+}
+export function loadUnknownQuestions(customStorage) {
+  return validateUnknownQuestions(safeRead(resolveStorage(customStorage), UNKNOWN_QUESTIONS_KEY, [])) || [];
+}
+export function loadLearningHistory(customStorage) {
+  const value = safeRead(resolveStorage(customStorage), LEARNING_HISTORY_KEY, []);
+  return Array.isArray(value) ? value.filter((item) => item && typeof item === 'object' &&
+    typeof item.action === 'string').slice(0, MAX_LEARNING_HISTORY) : [];
+}
+export function recordLearningHistory(event, customStorage) {
+  const storage = resolveStorage(customStorage);
+  if (!storage || !event || typeof event.action !== 'string') return false;
+  return safeWrite(storage, LEARNING_HISTORY_KEY, [
+    { ...event, at: new Date().toISOString() }, ...loadLearningHistory(storage),
+  ].slice(0, MAX_LEARNING_HISTORY));
+}
+export function deleteLearnedKnowledge(id, customStorage) {
+  const items = loadLearnedKnowledge(customStorage);
+  return items.some((item) => item.id === id) &&
+    saveLearnedKnowledge(items.filter((item) => item.id !== id), customStorage);
+}
+export function clearLearnedKnowledge(customStorage) {
+  const storage = resolveStorage(customStorage);
+  if (!storage) return false;
+  const keys = [LEARNED_KEY, UNKNOWN_QUESTIONS_KEY];
+  const previous = new Map(keys.map((key) => [key, storage.getItem(key)]));
+  try { keys.forEach((key) => storage.removeItem(key)); return true; }
+  catch {
+    try { previous.forEach((value, key) => value === null ? storage.removeItem(key) : storage.setItem(key, value)); }
+    catch { /* best-effort rollback */ }
+    return false;
+  }
+}
+export function updateLearnedKnowledge(id, patch, customStorage) {
+  const items = loadLearnedKnowledge(customStorage), index = items.findIndex((item) => item.id === id);
+  if (index < 0 || !patch || typeof patch !== 'object') return false;
+  items[index] = { ...items[index], ...patch, id: items[index].id, updatedAt: new Date().toISOString() };
+  return saveLearnedKnowledge(items, customStorage);
+}
+export function loadLearningSettings(customStorage) {
+  const value = safeRead(resolveStorage(customStorage), LEARNING_SETTINGS_KEY, {});
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+export function saveLearningSettings(settings, customStorage) {
+  const storage = resolveStorage(customStorage);
+  return Boolean(storage && settings && typeof settings === 'object' &&
+    !Array.isArray(settings) && safeWrite(storage, LEARNING_SETTINGS_KEY, settings));
+}
+export function createLearningSnapshot(customStorage) {
+  const history = loadLearningHistory(customStorage).map(({ before, ...event }) => event);
+  return { learned: loadLearnedKnowledge(customStorage), unknown: loadUnknownQuestions(customStorage), history };
+}
+export function restoreLearningSnapshot(snapshot, customStorage) {
+  if (!snapshot || !validateLearnedEntries(snapshot.learned) ||
+    !validateUnknownQuestions(snapshot.unknown) || !Array.isArray(snapshot.history) ||
+    snapshot.history.length > MAX_LEARNING_HISTORY) return false;
+  const storage = resolveStorage(customStorage);
+  if (!storage) return false;
+  const values = new Map([
+    [LEARNED_KEY, JSON.stringify(snapshot.learned)],
+    [UNKNOWN_QUESTIONS_KEY, JSON.stringify(snapshot.unknown)],
+    [LEARNING_HISTORY_KEY, JSON.stringify(snapshot.history)],
+  ]);
+  const previous = new Map([...values.keys()].map((key) => [key, storage.getItem(key)]));
+  try { values.forEach((value, key) => storage.setItem(key, value)); return true; }
+  catch {
+    try { previous.forEach((value, key) => value === null ? storage.removeItem(key) : storage.setItem(key, value)); }
+    catch { /* best-effort rollback */ }
+    return false;
+  }
+}
+function questionText(item) {
+  return [item?.question || '', ...(Array.isArray(item?.keywords) ? item.keywords : [])].join(' ');
+}
+export function semanticDuplicate(left, right) {
+  const a = questionText(left), b = questionText(right);
+  return Boolean(normalizeVietnamese(a) && normalizeVietnamese(b) &&
+    areQuestionsCompatible(a, b) && calculateSimilarity(a, b) >= 0.48);
+}
+function findSemanticMatch(candidate, entries) {
+  for (let index = 0; index < entries.length; index += 1) {
+    const existing = entries[index];
+    const existingPhrases = [existing.question, ...(Array.isArray(existing.keywords) ? existing.keywords : [])].filter(Boolean);
+    if (existingPhrases.some((phrase) => semanticDuplicate(
+      { question: candidate.question }, { question: phrase },
+    ))) return { index, existing };
+  }
+  return null;
+}
+function validateExportCandidate(entry) {
+  return Boolean(entry && typeof entry.question === 'string' && entry.question.trim() &&
+    typeof entry.answer === 'string' && entry.answer.trim() &&
+    entry.answer.length <= KNOWLEDGE_LIMITS.maxAnswerLength &&
+    (entry.keywords === undefined || (Array.isArray(entry.keywords) &&
+      entry.keywords.length <= KNOWLEDGE_LIMITS.maxKeywordsPerEntry &&
+      entry.keywords.every((word) => typeof word === 'string' && word.trim()))));
+}
+export function createKnowledgeExportReport(baseData, learnedEntries) {
+  if (!baseData || typeof baseData !== 'object' || Array.isArray(baseData) ||
+    !Array.isArray(baseData.qaData) || !Array.isArray(learnedEntries)) {
+    throw new Error('Dữ liệu gốc hoặc danh sách kiến thức học không hợp lệ.');
+  }
+  const qaData = [...baseData.qaData], added = [], duplicates = [], conflicts = [];
+  const ids = new Set(qaData.map((item) => item?.id).filter(Boolean));
+  learnedEntries.forEach((entry, learnedIndex) => {
+    if (!validateExportCandidate(entry)) {
+      conflicts.push({ learnedIndex, entry, reason: 'Câu hỏi, câu trả lời hoặc keywords không hợp lệ.' });
+      return;
+    }
+    const candidate = { question: entry.question.trim(), answer: entry.answer.trim() };
+    const match = findSemanticMatch(candidate, [...qaData, ...added]);
+    if (match) {
+      const conflict = {
+        learnedIndex, entry, existingIndex: match.index,
+        existing: { ...match.existing, question: match.existing.question || (match.existing.keywords || []).join(', ') },
+        reason: match.existing.answer === candidate.answer
+          ? 'Bản ghi trùng ngữ nghĩa và cùng câu trả lời.'
+          : 'Câu hỏi gần nghĩa nhưng câu trả lời khác; cần chọn bản ghi giữ lại.',
+        sameAnswer: match.existing.answer === candidate.answer,
+      };
+      if (conflict.sameAnswer) duplicates.push(conflict);
+      else conflicts.push(conflict);
+      return;
+    }
+    const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+    if (!id || ids.has(id)) {
+      conflicts.push({ learnedIndex, entry, reason: 'ID bị trống hoặc trùng với bản ghi khác.' });
+      return;
+    }
+    ids.add(id);
+    const record = {
+      id,
+      keywords: [...new Set([entry.question.trim(), ...(entry.keywords || [])])],
+      answer: entry.answer.trim(),
+    };
+    added.push(record);
+    qaData.push(record);
+  });
+  return {
+    data: { ...baseData, qaData }, conflicts, duplicates,
+    stats: {
+      original: baseData.qaData.length, learned: learnedEntries.length,
+      added: added.length, duplicates: duplicates.length,
+      conflicts: conflicts.length, total: qaData.length,
+    },
+  };
+}
+export function resolveKnowledgeExportConflicts(baseData, learnedEntries, resolutions) {
+  const report = createKnowledgeExportReport(baseData, learnedEntries);
+  if (!report.conflicts.length) return report;
+  if (!Array.isArray(resolutions) || resolutions.length !== report.conflicts.length ||
+    resolutions.some((choice) => !['keep_existing', 'keep_learned', 'skip'].includes(choice))) return report;
+
+  const qaData = [...baseData.qaData], additions = [];
+  const ids = new Set(qaData.map((item) => item?.id).filter(Boolean));
+  report.conflicts.forEach((conflict, conflictIndex) => {
+    if (resolutions[conflictIndex] !== 'keep_learned') return;
+    const entry = conflict.entry;
+    if (!validateExportCandidate(entry)) return;
+    let id = typeof entry.id === 'string' ? entry.id.trim() : '';
+    if (!id || ids.has(id)) {
+      let suffix = 1;
+      id = `learned-${conflict.learnedIndex}-${suffix}`;
+      while (ids.has(id)) id = `learned-${conflict.learnedIndex}-${++suffix}`;
+    }
+    ids.add(id);
+    additions.push({
+      id,
+      keywords: [...new Set([entry.question.trim(), ...(entry.keywords || [])])],
+      answer: entry.answer.trim(),
+    });
+  });
+  const data = { ...baseData, qaData: [...qaData, ...additions] };
+  return {
+    data, conflicts: [], duplicates: report.duplicates,
+    stats: {
+      ...report.stats, added: report.stats.added + additions.length,
+      duplicates: report.stats.duplicates + resolutions.filter((choice) => choice === 'keep_existing').length,
+      conflicts: 0, total: data.qaData.length,
+    },
+  };
 }
