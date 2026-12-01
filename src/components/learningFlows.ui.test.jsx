@@ -193,4 +193,29 @@ describe('learning manager interactions', () => {
     expect(onClearAll).toHaveBeenCalledOnce();
   });
 
+  it('keeps the editor open when the parent rejects a duplicate or invalid edit', () => {
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[]}
+        originalCount={20}
+        onEdit={vi.fn(() => false)}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByTitle('Sửa'));
+    fireEvent.change(screen.getByLabelText('Câu trả lời'), {
+      target: { value: 'Câu trả lời đã chỉnh sửa' },
+    });
+    fireEvent.click(screen.getByText('Lưu thay đổi'));
+    expect(screen.getByLabelText('Câu hỏi')).toBeTruthy();
+    expect(screen.getByLabelText('Câu trả lời').value).toBe('Câu trả lời đã chỉnh sửa');
+  });
+
 });
