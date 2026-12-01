@@ -91,7 +91,7 @@ export function extractKeywords(text) {
 
   for (const token of value.split(' ')) {
     if (
-      (token.length > 2 || /^\d+(cc|cm3|mg|ml|kmh)$/.test(token)) &&
+      (token.length > 2 || PRESERVED_SHORT_TERMS.has(token) || /^\d+(cc|cm3|mg|ml|kmh)$/.test(token)) &&
       !STOPWORDS.has(token)
     ) {
       keywords.push(token);
