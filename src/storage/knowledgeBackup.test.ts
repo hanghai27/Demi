@@ -44,7 +44,7 @@ test('streams backup in bounded checksummed chunks and atomically restores it', 
 
   const committed = await commitStagedKnowledgeRestore(staged.restoreId);
   assert.equal(committed.committed, true);
-  assert.equal(await countKnowledgeRecords('learned'), 3);
+  assert.equal(await countKnowledgeRecords(), 3);
   assert.equal((await searchKnowledgeCandidates('Câu hỏi C')).some((item) => item.id === 'c'), true);
   assert.equal((await searchKnowledgeCandidates('Dữ liệu tạm')).length, 0);
 });
@@ -56,7 +56,7 @@ test('rejects a corrupted chunk checksum without changing active knowledge', asy
   const backup = await backupText();
   const corrupted = backup.replace('Không được mất.', 'Nội dung bị sửa.');
   await assert.rejects(stageKnowledgeRestore(new Blob([corrupted])), /Checksum|Manifest/);
-  assert.equal(await countKnowledgeRecords('learned'), 1);
+  assert.equal(await countKnowledgeRecords(), 1);
   assert.equal((await searchKnowledgeCandidates('Dữ liệu đang dùng')).length, 1);
 });
 
