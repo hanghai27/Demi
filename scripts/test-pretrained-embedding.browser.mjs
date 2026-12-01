@@ -5,6 +5,17 @@ import { chromium } from 'playwright';
 
 const port = Number.parseInt(process.env.DEMI_MODEL_TEST_PORT || '4175', 10);
 const url = `http://127.0.0.1:${port}`;
+
+async function stopServer(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGTERM');
+  const stopped = await Promise.race([exited.then(() => true), delay(5000).then(() => false)]);
+  if (!stopped) {
+    child.kill('SIGKILL');
+    await exited;
+  }
+}
 const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
   stdio: 'inherit',
   env: { ...process.env, DISABLE_HMR: 'true', GITHUB_ACTIONS: 'false', GITHUB_REPOSITORY: '' },
@@ -118,5 +129,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser?.close();
-  server.kill('SIGTERM');
+  await stopServer(server);
 }
