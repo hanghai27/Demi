@@ -52,6 +52,7 @@ Mở nút **Học tập** trên giao diện để:
 - Sửa hoặc xóa từng kiến thức.
 - Xóa toàn bộ kiến thức đã học và câu hỏi chưa biết sau xác nhận.
 - Xem câu hỏi chưa biết và lịch sử học.
+- Xóa từng mục lịch sử hoặc xóa toàn bộ lịch sử sau khi xác nhận; thao tác này không xóa kiến thức đã học hay câu hỏi chưa biết.
 - Khôi phục snapshot trước một thay đổi khi snapshot còn được lưu.
 - Xem số lượt học đã ghi nhận.
 
