@@ -435,7 +435,7 @@ test('continues pagination across non-matching records and filters by normalized
 
 test('rejects invalid page cursors and page sizes', async () => {
   await assert.rejects(
-    getKnowledgePage({ source: 'learned', afterId: '' }),
+    getKnowledgePage({ source: 'learned', afterId: '' as any }),
     /Con trỏ phân trang/
   );
   await assert.rejects(
