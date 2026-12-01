@@ -188,7 +188,7 @@ test('legal dataset contains corrected age, document and child passenger rules',
 
   assert.match(underage.answer, /400\.000–600\.000 đồng/);
   assert.match(documents.answer, /Căn cước công dân không được liệt kê/);
-  assert.match(childFront.answer, /Trẻ em dưới 06 tuổi thuộc trường hợp được chở ngồi phía trước/);
+  assert.match(childFront.answer, /Chỉ trẻ em dưới 06 tuổi thuộc ngoại lệ được chở ngồi phía trước/);
   assert.doesNotMatch(childFront.answer, /trẻ em dưới 06 tuổi ngồi phía trước bị phạt/);
   assert.match(carChild.answer, /15\/08\/2026/);
   assert.ok(trafficSafetyData.legalSources.some((source) => source.id === 'decree-238-2026'));
