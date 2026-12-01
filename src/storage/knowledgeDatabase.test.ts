@@ -101,6 +101,29 @@ test('replaces one source atomically and preserves other knowledge sources', asy
   assert.deepEqual(new Set(candidates.map((item) => item.id)), new Set(['base-2', 'learned-1']));
 });
 
+test('retrieves learned exact matches even when bundled records exceed the per-source limit', async () => {
+  const bundled = Array.from({ length: 150 }, (_, index) => ({
+    id: `bundled-${String(index).padStart(3, '0')}`,
+    question: 'Cách giao tiếp trong cuộc họp',
+    answer: `Câu trả lời gốc ${index}`,
+  }));
+  await replaceKnowledgeSource('bundled', bundled);
+  await replaceKnowledgeSource('learned', [
+    {
+      id: 'user-meeting-answer',
+      question: 'Cách giao tiếp trong cuộc họp',
+      answer: 'Lắng nghe, trình bày rõ ý và tôn trọng lượt nói.',
+    },
+  ]);
+
+  const results = await searchKnowledgeCandidates('Cách giao tiếp trong cuộc họp');
+  assert.equal(
+    results.some((record) => record.source === 'learned' &&
+      record.answer === 'Lắng nghe, trình bày rõ ý và tôn trọng lượt nói.'),
+    true
+  );
+});
+
 test('keeps same IDs when question scopes differ across knowledge sources', async () => {
   await replaceKnowledgeSource('bundled', [
     { id: 'shared-id', question: 'Cách chào hỏi lịch sự', answer: 'Chào hỏi phù hợp hoàn cảnh.' },
