@@ -540,7 +540,7 @@ function findSemanticMatch(candidate, entries) {
   return null;
 }
 function validateExportCandidate(entry) {
-  return Boolean(entry && typeof entry.question === 'string' && entry.question.trim() &&
+  return Boolean(entry && typeof entry.question === 'string' && entry.question.trim() && entry.question.length <= 500 &&
     typeof entry.answer === 'string' && entry.answer.trim() &&
     entry.answer.length <= KNOWLEDGE_LIMITS.maxAnswerLength &&
     (entry.keywords === undefined || (Array.isArray(entry.keywords) &&
