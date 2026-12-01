@@ -247,9 +247,9 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
   };
 }
 
-async function addCachedPretrainedEmbeddings(records) {
+async function addCachedPretrainedEmbeddings(records, knownMetadata = null) {
   try {
-    const metadata = await getKnowledgeMetadata('pretrained-embedding-v1');
+    const metadata = knownMetadata || await getKnowledgeMetadata('pretrained-embedding-v1');
     if (!metadata?.ready) return;
     const embedding = await import('./pretrainedEmbedding.js');
     const vectors = await embedding.embedTextsPretrained(records.map((record) => [
@@ -268,6 +268,14 @@ async function addCachedPretrainedEmbeddings(records) {
   } catch {
     // The deterministic lexical/subword index remains available when the
     // pretrained model has not been downloaded or browser cache is unavailable.
+  }
+}
+
+async function addCachedPretrainedEmbeddingsInBatches(records, batchSize = 16) {
+  const metadata = await getKnowledgeMetadata('pretrained-embedding-v1');
+  if (!metadata?.ready) return;
+  for (let offset = 0; offset < records.length; offset += batchSize) {
+    await addCachedPretrainedEmbeddings(records.slice(offset, offset + batchSize), metadata);
   }
 }
 
@@ -398,6 +406,7 @@ export async function replaceKnowledgeSource(source, records) {
     if (ids.has(record.id)) throw new Error(`ID bị trùng trong nguồn ${source}: ${record.id}.`);
     ids.add(record.id);
   }
+  await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
   const completed = transactionResult(transaction);
@@ -431,6 +440,7 @@ export async function replaceKnowledgePack(packId, records) {
     ids.add(record.id);
   }
 
+  await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
   const completed = transactionResult(transaction);
