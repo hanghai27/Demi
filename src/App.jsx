@@ -32,6 +32,7 @@ import { createKnowledgeSearchClient } from './utils/knowledgeSearchClient.js';
 import { MAX_KNOWLEDGE_PACK_BYTES } from './storage/knowledgePack.js';
 import {
   clearChatHistory,
+  loadCustomKnowledge,
   getKnowledgeOverrides,
   loadChatHistory,
   parseKnowledgeImport,
@@ -158,7 +159,7 @@ export default function App() {
     }).catch((error) => {
       console.warn('Demi: IndexedDB chưa sẵn sàng, sẽ dùng tìm kiếm dự phòng.', error);
       if (!cancelled) {
-        setCustomKnowledge([]);
+        setCustomKnowledge(loadCustomKnowledge(undefined, baseDataSignature, knowledgeData.qaData));
         setLearnedKnowledge(loadLearnedKnowledge());
       }
     }).finally(() => {
@@ -376,8 +377,11 @@ export default function App() {
       setKnowledgeSnapshot({ data: backup.bundledKnowledge, signature });
       const restoredCustom = loadCustomKnowledge(undefined, signature, backup.bundledKnowledge.qaData);
       const restoredLearned = loadLearnedKnowledge();
-      await replaceAllLearnedKnowledge(restoredLearned);
-      setCustomKnowledge(restoredCustom);
+      await Promise.all([
+        replaceAllCustomKnowledge(restoredCustom),
+        replaceAllLearnedKnowledge(restoredLearned),
+      ]);
+      setCustomKnowledge(await getAllCustomKnowledge());
       void syncKnowledgeSource('bundled', backup.bundledKnowledge.qaData);
       void syncKnowledgeSource('custom', restoredCustom);
       setMessages(loadChatHistory());
@@ -413,17 +417,8 @@ export default function App() {
         importedEntries
       );
 
-      if (
-        !saveCustomKnowledge(updatedKnowledge, undefined, baseDataSignature)
-      ) {
-        throw new Error('Không lưu được dữ liệu vào trình duyệt.');
-      }
-
-      setCustomKnowledge(updatedKnowledge);
-      void syncKnowledgeSource('custom', updatedKnowledge.map((item) => ({
-        ...item,
-        question: (item.keywords || []).join(' '),
-      })));
+      await replaceAllCustomKnowledge(updatedKnowledge);
+      setCustomKnowledge(await getAllCustomKnowledge());
       appendBotReply(
         `Đã nhập ${importedEntries.length} mục và đồng bộ kho dữ liệu cục bộ; dùng /export để tải tệp cập nhật về dự án.`
       );
