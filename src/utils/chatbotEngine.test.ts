@@ -184,6 +184,8 @@ test('legal dataset contains corrected age, document and child passenger rules',
   const childFront = qaData.find((entry) => entry.id === 'child-front-seat');
   const carChild = qaData.find((entry) => entry.id === 'car-child-safety');
 
+  assert.ok(underage && documents && childFront && carChild);
+
   assert.match(underage.answer, /400\.000–600\.000 đồng/);
   assert.match(documents.answer, /Căn cước công dân không được liệt kê/);
   assert.match(childFront.answer, /Trẻ em dưới 06 tuổi thuộc trường hợp được chở ngồi phía trước/);
