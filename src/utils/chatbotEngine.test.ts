@@ -9,6 +9,11 @@ import {
   formatMessageTime,
   getNextStreamIndex,
   normalizeVietnamese,
+  extractKeywords,
+  calculateLevenshtein,
+  calculateSimilarity,
+  learnFromCommand,
+  findBestAnswer,
 } from './chatbotEngine.js';
 
 const { qaData, suggestedQuestions } = trafficSafetyData;
