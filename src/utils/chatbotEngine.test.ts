@@ -169,7 +169,7 @@ test('Vietnamese question-final không is not treated as a legal negation', () =
 test('current car child-safety question resolves from the updated 2026 dataset', () => {
   const exact = findBestAnswer('Trẻ em dưới 10 tuổi ô tô', qaData);
   assert.notEqual(exact.status, 'unknown');
-  assert.match(exact.answer, /15\\/08\\/2026/);
+  assert.match(exact.answer, /15\/08\/2026/);
 
   const naturalQuestion = findBestAnswer(
     'Ô tô chở trẻ dưới 10 tuổi có cần thiết bị an toàn không?',
