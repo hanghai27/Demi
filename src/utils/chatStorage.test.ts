@@ -7,6 +7,7 @@ import {
   CHAT_STORAGE_KEY,
   CUSTOM_KNOWLEDGE_BASE_KEY,
   CUSTOM_KNOWLEDGE_KEY,
+  LEARNING_SETTINGS_KEY,
   clearChatHistory,
   createKnowledgeExport,
   getKnowledgeOverrides,
@@ -29,6 +30,8 @@ import {
   restoreLearningSnapshot,
   loadLearningHistory,
   recordLearningHistory,
+  loadLearningSettings,
+  saveLearningSettings,
 } from './chatStorage.js';
 
 function createMemoryStorage() {
@@ -109,7 +112,17 @@ test('custom knowledge can be saved, loaded, imported, and merged by id', () => 
   assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_KEY), JSON.stringify([original]));
 });
 
-test('new base data replaces stale overrides but preserves learned entries', () => {
+
+test('malformed saved chat history is not overwritten during initialization', () => {
+  const storage = createMemoryStorage();
+  storage.setItem(CHAT_STORAGE_KEY, 'not json');
+
+  assert.deepEqual(loadChatHistory(storage), []);
+  assert.equal(saveChatHistory([], storage), false);
+  assert.equal(storage.getItem(CHAT_STORAGE_KEY), 'not json');
+});
+
+test('base signature changes preserve existing user overrides and learned entries', () => {
   const storage = createMemoryStorage();
   const oldOverride = {
     id: 'existing-answer',
@@ -121,32 +134,25 @@ test('new base data replaces stale overrides but preserves learned entries', () 
     keywords: ['đường trơn'],
     answer: 'Dữ liệu đã học.',
   };
+  const savedEntries = [oldOverride, learnedEntry];
 
-  assert.equal(saveCustomKnowledge([oldOverride, learnedEntry], storage), true);
-  assert.deepEqual(
-    loadCustomKnowledge(storage, 'base-v1', [oldOverride]),
-    [learnedEntry]
-  );
+  assert.equal(saveCustomKnowledge(savedEntries, storage), true);
+  assert.deepEqual(loadCustomKnowledge(storage, 'base-v1', [oldOverride]), savedEntries);
   assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_BASE_KEY), 'base-v1');
-  assert.equal(
-    saveCustomKnowledge([oldOverride, learnedEntry], storage, 'base-v1'),
-    true
-  );
-  assert.deepEqual(
-    loadCustomKnowledge(storage, 'base-v1', [oldOverride]),
-    [oldOverride, learnedEntry]
-  );
 
-  assert.deepEqual(
-    loadCustomKnowledge(storage, 'base-v2', [oldOverride]),
-    [learnedEntry]
-  );
-  assert.deepEqual(
-    loadCustomKnowledge(storage, 'base-v3', [oldOverride, learnedEntry]),
-    []
-  );
-  assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_KEY), '[]');
+  assert.deepEqual(loadCustomKnowledge(storage, 'base-v2', [oldOverride]), savedEntries);
+  assert.deepEqual(loadCustomKnowledge(storage, 'base-v3', [oldOverride, learnedEntry]), savedEntries);
+  assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_KEY), JSON.stringify(savedEntries));
   assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_BASE_KEY), 'base-v3');
+});
+
+test('malformed custom knowledge storage is not overwritten by a later save', () => {
+  const storage = createMemoryStorage();
+  storage.setItem(CUSTOM_KNOWLEDGE_KEY, 'not json');
+
+  assert.deepEqual(loadCustomKnowledge(storage), []);
+  assert.equal(saveCustomKnowledge([], storage), false);
+  assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_KEY), 'not json');
 });
 
 test('knowledge export keeps the source structure and import restores learned data', () => {
@@ -291,5 +297,231 @@ test('malformed localStorage values are handled safely', () => {
  storage.setItem('custom_unknown_questions','{}');
  assert.deepEqual(loadLearnedKnowledge(storage),[]);
  assert.deepEqual(loadUnknownQuestions(storage),[]);
- assert.equal(saveLearnedKnowledge([{id:'ok',question:'Q?',answer:'A'}],storage),true);
+ assert.equal(saveLearnedKnowledge([{id:'ok',question:'Q?',answer:'A'}],storage),false);
+ assert.equal(storage.getItem('custom_learned'),'not json');
+ assert.equal(storage.getItem('custom_unknown_questions'),'{}');
+});
+
+
+
+test('ID-based legacy merge preserves fields not present in an incoming update', () => {
+  const original = {
+    ...trafficSafetyData.qaData[0],
+    legalNote: 'Phần mở rộng cần giữ nguyên',
+  };
+  const merged = mergeKnowledgeEntries(
+    [original],
+    [{
+      id: original.id,
+      keywords: ['từ khóa đã cập nhật'],
+      answer: 'Câu trả lời cập nhật',
+    }],
+  );
+
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].answer, 'Câu trả lời cập nhật');
+  assert.equal(merged[0].legalNote, original.legalNote);
+});
+
+
+test('choosing a narrower learned legal scope never overwrites a broader multi-vehicle answer', () => {
+  const base = {
+    ...trafficSafetyData,
+    qaData: [{
+      id: 'redlight-all-vehicles',
+      keywords: ['vượt đèn đỏ', 'xe máy vượt đèn đỏ', 'ô tô vượt đèn đỏ'],
+      answer: 'Câu trả lời gốc áp dụng cho nhiều loại phương tiện.',
+      sourceNote: 'Trường gốc phải giữ nguyên.',
+    }],
+  };
+  const learned = [{
+    id: 'learned-motorcycle-redlight',
+    question: 'Mức phạt xe máy vượt đèn đỏ?',
+    keywords: ['xe máy', 'vượt đèn đỏ'],
+    answer: 'Câu trả lời riêng cho xe máy.',
+  }];
+  const report = createKnowledgeExportReport(base, learned);
+  assert.equal(report.conflicts.length, 1);
+
+  const keepExisting = resolveKnowledgeExportConflicts(base, learned, ['keep_existing']);
+  assert.equal(keepExisting.conflicts.length, 0);
+  assert.equal(keepExisting.data.qaData[0].answer, base.qaData[0].answer);
+  assert.equal(keepExisting.stats.skipped, 1);
+
+  const skip = resolveKnowledgeExportConflicts(base, learned, ['skip']);
+  assert.equal(skip.data.qaData[0].answer, base.qaData[0].answer);
+  assert.equal(skip.stats.skipped, 1);
+
+  const resolved = resolveKnowledgeExportConflicts(base, learned, ['keep_learned']);
+  assert.equal(resolved.conflicts.length, 0);
+  assert.equal(resolved.data.qaData.length, 2);
+  assert.equal(resolved.data.qaData[0].answer, base.qaData[0].answer);
+  assert.equal(resolved.data.qaData[0].sourceNote, base.qaData[0].sourceNote);
+  assert.ok(resolved.data.qaData.some((entry: { answer: string }) => entry.answer === learned[0].answer));
+});
+
+
+test('rejects learned entries that are not approved', () => {
+  const storage = createMemoryStorage();
+  assert.equal(
+    saveLearnedKnowledge([{
+      id: 'pending',
+      question: 'Câu hỏi chưa duyệt?',
+      answer: 'Câu trả lời chưa duyệt.',
+      status: 'pending',
+    }], storage),
+    false,
+  );
+  assert.deepEqual(loadLearnedKnowledge(storage), []);
+});
+
+
+test('rejects malformed legal source URLs and effective dates on JSON import', () => {
+  const badUrl = {
+    ...trafficSafetyData,
+    legalSources: [{
+      ...trafficSafetyData.legalSources[0],
+      id: 'bad-url',
+      url: 'file:///local-law.pdf',
+    }],
+  };
+  assert.throws(() => parseKnowledgeFile(JSON.stringify(badUrl)), /URL HTTP\(S\)/);
+
+  const badDate = {
+    ...trafficSafetyData,
+    legalSources: [{
+      ...trafficSafetyData.legalSources[0],
+      id: 'bad-date',
+      effectiveDate: '15-08-2026',
+    }],
+  };
+  assert.throws(() => parseKnowledgeFile(JSON.stringify(badDate)), /ngày hiệu lực/);
+});
+
+
+test('learning settings persist the lifetime learning counter and protect malformed data', () => {
+  const storage = createMemoryStorage();
+  assert.equal(saveLearningSettings({ learningCount: 7 }, storage), true);
+  assert.deepEqual(loadLearningSettings(storage), { learningCount: 7 });
+
+  storage.setItem(LEARNING_SETTINGS_KEY, 'not json');
+  assert.deepEqual(loadLearningSettings(storage), {});
+  assert.equal(saveLearningSettings({ learningCount: 8 }, storage), false);
+  assert.equal(storage.getItem(LEARNING_SETTINGS_KEY), 'not json');
+});
+
+test('source JSON root, QA extensions and original record fields survive parsing and export', () => {
+  const source = {
+    ...trafficSafetyData,
+    extraRootMetadata: { version: 2, preserved: true },
+    qaData: trafficSafetyData.qaData.map((item, index) =>
+      index === 0 ? { ...item, legalNote: 'Giữ trường mở rộng', keywords: ['  từ khóa nguyên gốc  '] , answer: '  câu trả lời nguyên gốc  ' } : item
+    ),
+  };
+  const parsed = parseKnowledgeFile(JSON.stringify(source));
+  assert.deepEqual(parsed, source);
+
+  const learned = [{
+    id: 'learn-extra',
+    question: 'Câu hỏi hoàn toàn mới về đường trơn?',
+    answer: 'Giảm tốc độ và giữ khoảng cách.',
+    keywords: ['đường trơn'],
+    status: 'approved',
+  }];
+  const report = createKnowledgeExportReport(parsed, learned);
+  assert.deepEqual(report.data.extraRootMetadata, source.extraRootMetadata);
+  assert.deepEqual(report.data.qaData[0], source.qaData[0]);
+  assert.deepEqual(Object.keys(report.data.qaData[0]), Object.keys(source.qaData[0]));
+  assert.deepEqual(
+    Object.keys(report.data.qaData.at(-1)).sort(),
+    ['id', 'keywords', 'answer'].sort(),
+  );
+});
+
+test('chat history preserves original unknown-question metadata after reload', () => {
+  const storage = createMemoryStorage();
+  const message = {
+    id: 'unknown-1',
+    sender: 'bot',
+    text: 'Chưa có thông tin.',
+    time: '08:30',
+    unknownQuestion: 'Câu hỏi nguyên bản chưa biết?',
+    isStreaming: false,
+  };
+  assert.equal(saveChatHistory([message], storage), true);
+  assert.equal(loadChatHistory(storage)[0].unknownQuestion, message.unknownQuestion);
+});
+
+test('export refuses unresolved choices and preserves extension fields on selected replacement', () => {
+  const base = {
+    ...trafficSafetyData,
+    qaData: [{
+      id: 'extended-redlight',
+      keywords: ['xe máy vượt đèn đỏ'],
+      answer: 'Câu trả lời gốc.',
+      legalNote: 'Không được xóa trường này.',
+    }],
+  };
+  const learned = [{
+    id: 'learned-redlight',
+    question: 'Mức phạt xe máy vượt đèn đỏ?',
+    keywords: ['xe máy', 'vượt đèn đỏ'],
+    answer: 'Câu trả lời đã học.',
+  }];
+  const report = createKnowledgeExportReport(base, learned);
+  assert.equal(report.conflicts.length, 1);
+
+  const unresolved = resolveKnowledgeExportConflicts(base, learned, []);
+  assert.equal(unresolved.conflicts.length, 1);
+
+  const resolved = resolveKnowledgeExportConflicts(base, learned, ['keep_learned']);
+  assert.equal(resolved.conflicts.length, 0);
+  assert.equal(resolved.data.qaData.length, 1);
+  assert.equal(resolved.data.qaData[0].answer, learned[0].answer);
+  assert.equal(resolved.data.qaData[0].legalNote, 'Không được xóa trường này.');
+  assert.deepEqual(Object.keys(resolved.data.qaData[0]).sort(), Object.keys(base.qaData[0]).sort());
+});
+
+test('snapshot restore rolls back earlier writes when a later localStorage write fails', () => {
+  const backing = createMemoryStorage();
+  backing.setItem('custom_learned', JSON.stringify([{ id: 'old', question: 'Q?', answer: 'A' }]));
+  backing.setItem('custom_unknown_questions', JSON.stringify([{ question: 'Old unknown' }]));
+  backing.setItem('custom_learning_history', JSON.stringify([{ action: 'old' }]));
+
+  let failOnce = true;
+  const storage = {
+    getItem: (key: string) => backing.getItem(key),
+    removeItem: (key: string) => backing.removeItem(key),
+    setItem: (key: string, value: string) => {
+      if (key === 'custom_unknown_questions' && failOnce) {
+        failOnce = false;
+        throw new Error('simulated quota error');
+      }
+      backing.setItem(key, value);
+    },
+  };
+  const snapshot = {
+    learned: [{ id: 'new', question: 'New?', answer: 'New answer' }],
+    unknown: [{ question: 'New unknown' }],
+    history: [{ action: 'new' }],
+  };
+
+  assert.equal(restoreLearningSnapshot(snapshot, storage), false);
+  assert.equal(loadLearnedKnowledge(backing)[0].id, 'old');
+  assert.equal(loadLearnedKnowledge(backing)[0].answer, 'A');
+  assert.deepEqual(loadUnknownQuestions(backing), [{ question: 'Old unknown' }]);
+  assert.deepEqual(loadLearningHistory(backing), [{ action: 'old' }]);
+});
+
+test('clearing learned data preserves prior history so the clear action can be undone', () => {
+  const storage = createMemoryStorage();
+  saveLearnedKnowledge([{ id: 'l1', question: 'Question?', answer: 'Answer' }], storage);
+  recordLearningHistory({ action: 'learn', question: 'Question?' }, storage);
+  const before = createLearningSnapshot(storage);
+  assert.equal(clearLearnedKnowledge(storage), true);
+  assert.deepEqual(loadLearnedKnowledge(storage), []);
+  assert.equal(loadLearningHistory(storage).length, 1);
+  assert.equal(restoreLearningSnapshot({ learned: [], unknown: [], history: [null] }, storage), false);
+  assert.equal(restoreLearningSnapshot(before, storage), true);
+  assert.equal(loadLearnedKnowledge(storage).length, 1);
 });

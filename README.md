@@ -1,10 +1,10 @@
-# Trợ lý AI An Toàn Giao Thông - Demi
+# Trợ lý AI An Toàn Giao Thông – Demi
 
-Ứng dụng React/Vite tư vấn một số chủ đề an toàn giao thông Việt Nam bằng kho Q&A trong `src/data/trafficSafetyData.json`. Kho dữ liệu hiện không bao quát toàn bộ luật và quy định. Chatbot so khớp từ khóa với dữ liệu đã biên soạn, không phải mô hình AI được huấn luyện và không thể đảm bảo hiểu mọi câu hỏi. Dữ liệu học thêm chỉ lưu trên trình duyệt hiện tại.
+Ứng dụng React + Vite tư vấn một số chủ đề an toàn giao thông Việt Nam từ kho Q&A tĩnh tại `src/data/trafficSafetyData.json`.
 
-Mức phạt trong kho được tổng hợp theo nội dung cung cấp và Nghị định 168/2024/NĐ-CP. [Văn bản trên Cổng Thông tin điện tử Chính phủ](https://vanban.chinhphu.vn/?pageid=27160&docid=212167&classid=1&orggroupid=2). Hãy đối chiếu văn bản chính thức trước khi áp dụng; kho dữ liệu không thay thế tư vấn pháp lý.
+**Giới hạn quan trọng:** đây là chatbot tra cứu dữ liệu cục bộ, không phải mô hình AI được huấn luyện. Bot không bao quát toàn bộ pháp luật và không được tự suy diễn khi không tìm thấy câu trả lời đủ phù hợp. Thông tin pháp lý trong kho cần được đối chiếu văn bản chính thức trước khi áp dụng; ứng dụng không thay thế tư vấn pháp lý.
 
-## Chạy trên máy
+## Yêu cầu và chạy dự án
 
 Yêu cầu Node.js 22.12 trở lên.
 
@@ -13,7 +13,7 @@ npm install
 npm run dev
 ```
 
-Các lệnh kiểm tra và build:
+Các lệnh kiểm tra:
 
 ```bash
 npm test
@@ -22,26 +22,66 @@ npm run build
 npm run preview
 ```
 
-## Lệnh chatbot
+## Chatbot và học kiến thức
 
-- `/help`: xem hướng dẫn.
-- `/learn từ khóa 1, từ khóa 2 | nội dung trả lời`: thêm câu trả lời vào kho cục bộ của trình duyệt.
-- `/import`: chọn tệp theo đúng cấu trúc `trafficSafetyData.json`; dữ liệu nhập sẽ thay thế kho học cục bộ và mục trùng `id` sẽ được cập nhật.
-- `/export`: tải tệp `trafficSafetyData.json` đã gộp dữ liệu gốc và dữ liệu học thêm.
+### Dạy bot
 
-Có nút **Import** và **Export** trên thanh đầu ứng dụng. GitHub Pages là website tĩnh, vì vậy `/learn` không tự sửa mã nguồn hoặc cập nhật website. Để phát hành nội dung đã học, xuất tệp, kiểm tra lại nội dung pháp lý, thay `src/data/trafficSafetyData.json` trong dự án rồi deploy lại.
+Cú pháp:
 
-Trong mỗi build, Vite xuất cùng dữ liệu nguồn thành `trafficSafetyData.json` ở thư mục gốc của trang. Ứng dụng tải tệp này khi mở trang, bỏ qua cache trình duyệt; khi dữ liệu gốc thay đổi, các mục local trùng `id` với dữ liệu gốc mới được bỏ để không ghi đè bản mới. Các mục người dùng đã học với `id` riêng vẫn được giữ lại.
+```text
+/learn [câu hỏi] | [câu trả lời]
+```
+
+Ví dụ:
+
+```text
+/learn Xe máy vượt đèn đỏ bị phạt bao nhiêu? | Mức phạt theo quy định...
+```
+
+- Bot tự trích xuất keywords tiếng Việt từ câu hỏi.
+- Kiến thức được lưu trong localStorage của trình duyệt hiện tại với trạng thái `approved`.
+- Nếu câu hỏi tương đương đã có, bot cập nhật câu trả lời thay vì tạo bản ghi trùng.
+- Khi bot chưa biết câu trả lời, nhấn **Dạy bot câu này** để điền sẵn câu hỏi gốc và lệnh `/learn`; câu trả lời vẫn để trống để người dùng tự nhập.
+- Nếu câu hỏi chỉ gần giống hoặc thiếu phạm vi pháp lý, bot yêu cầu làm rõ thay vì đoán.
+
+### Quản lý kiến thức
+
+Mở nút **Học tập** trên giao diện để:
+
+- Tìm kiếm kiến thức (hỗ trợ tìm không dấu).
+- Sửa hoặc xóa từng kiến thức.
+- Xóa toàn bộ kiến thức đã học và câu hỏi chưa biết sau xác nhận.
+- Xem câu hỏi chưa biết và lịch sử học.
+- Khôi phục snapshot trước một thay đổi khi snapshot còn được lưu.
+- Xem số lượt học đã ghi nhận.
+
+Dữ liệu học, câu hỏi chưa biết, lịch sử và bộ đếm lượt học lưu cục bộ trên trình duyệt. Dữ liệu không tự đồng bộ giữa các thiết bị hoặc trình duyệt. Nếu xóa dữ liệu trang web hoặc đổi trình duyệt, dữ liệu localStorage có thể không còn.
+
+## Import và Export
+
+Có thể dùng các nút **Import** và **Export** trên giao diện.
+
+- **Import:** chọn JSON có cấu trúc tương thích với `trafficSafetyData.json`. Ứng dụng kiểm tra `suggestedQuestions`, `legalSources`, `qaData`, URL nguồn và ngày hiệu lực, sau đó nhập các bản ghi Q&A thành dữ liệu tùy chỉnh cục bộ. Metadata root (ví dụ `legalSources` và `suggestedQuestions`) vẫn lấy từ JSON đang đóng gói trong ứng dụng; muốn thay đổi chúng, hãy cập nhật file nguồn trong repository.
+- **Export:** hợp nhất dữ liệu Q&A gốc với kiến thức học và các mục tùy chỉnh. File tải xuống có tên `trafficSafetyData.json`; cấu trúc root, metadata gốc và các trường mở rộng của bản ghi Q&A hiện có được giữ nguyên.
+- Trước khi tải, ứng dụng hiển thị số bản ghi gốc, đã học, mới thêm, trùng, xung đột và tổng sau hợp nhất.
+- Xung đột câu trả lời không bị ghi đè tự động. Người dùng phải chọn giữ bản ghi hiện tại, dùng bản ghi đã học hoặc bỏ qua. Nếu phạm vi pháp lý khác nhau (ví dụ xe máy và ô tô), lựa chọn bản ghi đã học sẽ giữ thành mục riêng thay vì ghi đè câu trả lời rộng hơn.
+
+### Đưa dữ liệu đã học lên GitHub
+
+1. Export JSON và kiểm tra lại nội dung, đặc biệt là mức phạt và ngày hiệu lực.
+2. Thay nội dung `src/data/trafficSafetyData.json` bằng file đã kiểm tra.
+3. Chạy `npm test`, `npm run typecheck`, `npm run build`.
+4. Commit và push lên nhánh làm việc; mở Pull Request vào `main`.
+5. Chỉ merge sau khi review và GitHub Actions đều xanh.
+
+Học bằng `/learn` chỉ ghi dữ liệu vào trình duyệt; nó không tự sửa repository hoặc triển khai website.
+
+## Dữ liệu pháp lý
+
+Kho dữ liệu có tham chiếu Nghị định 168/2024/NĐ-CP, Luật 36/2024/QH15, Luật 118/2025/QH15 và Nghị định 238/2026/NĐ-CP. Các nguồn được liệt kê trong trường `legalSources` của JSON. Văn bản có thể được sửa đổi tiếp; cần kiểm tra ngày hiệu lực và văn bản mới nhất trước khi sử dụng thông tin xử phạt.
 
 ## Triển khai GitHub Pages
 
-Workflow tại `.github/workflows/deploy-pages.yml` sẽ kiểm tra và build ứng dụng, sau đó triển khai khi có push lên nhánh `main` hoặc chạy thủ công.
+Workflow nằm tại `.github/workflows/main.yml`. Pull Request chạy kiểm thử, kiểm tra kiểu và build; triển khai chỉ chạy theo điều kiện workflow trên nhánh `main` hoặc thao tác thủ công được cấu hình.
 
-1. Đẩy mã nguồn lên repository GitHub.
-2. Mở **Settings → Pages**.
-3. Trong **Build and deployment**, chọn **GitHub Actions** làm nguồn triển khai.
-4. Chờ workflow **Deploy to GitHub Pages** chạy thành công. Trang sẽ được xuất bản tại URL GitHub Pages của repository.
-
-Vite tự cấu hình đường dẫn tài nguyên theo tên repository khi workflow build trên GitHub Actions, nên vẫn hoạt động với project pages (ví dụ `https://<user>.github.io/<repository>/`) và user/organization pages.
-
-Ứng dụng hiện sử dụng dữ liệu Q&A cục bộ; không cần khóa API hoặc backend. Không đưa khóa bí mật vào mã frontend vì các giá trị được build vào ứng dụng công khai.
+Trong GitHub, vào **Settings → Pages** và chọn **GitHub Actions** làm nguồn triển khai. Không cần API key, backend hoặc dịch vụ AI bên ngoài.

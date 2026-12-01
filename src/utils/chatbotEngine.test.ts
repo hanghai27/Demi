@@ -98,6 +98,8 @@ test('extractKeywords keeps legal negatives and useful Vietnamese phrases', () =
   assert.ok(keys.includes('khong'));
   assert.ok(keys.includes('duoc'));
   assert.ok(keys.includes('chua'));
+  assert.ok(extractKeywords('Giấy phép lái xe hạng A1 và B1').includes('a1'));
+  assert.ok(extractKeywords('Giấy phép lái xe hạng A1 và B1').includes('b1'));
 });
 test('learning command creates and updates approved question records', () => {
   const first = learnFromCommand('Xe máy vượt đèn đỏ bị phạt bao nhiêu? | Trả lời thử', []);
@@ -134,4 +136,105 @@ test('semantic paraphrase updates existing learned answer without duplicating', 
  assert.equal(second.updated,true);
  assert.equal(second.entry.id,first.entry.id);
  assert.equal(second.entry.answer,'B');
+});
+
+
+test('query scope cannot cross vehicle, action or year boundaries', () => {
+  assert.equal(areQuestionsCompatible('Xe máy vượt đèn đỏ năm 2025', 'Ô tô vượt đèn đỏ năm 2025'), false);
+  assert.equal(areQuestionsCompatible('Xe máy vượt đèn đỏ', 'Xe máy vi phạm nồng độ cồn'), false);
+  assert.equal(areQuestionsCompatible('Xe máy vượt đèn đỏ năm 2026', 'Xe máy vượt đèn đỏ năm 2025'), false);
+});
+
+test('vehicle-specific penalty query without a vehicle asks for clarification', () => {
+  const motorcycleOnly = {
+    id: 'motorcycle-redlight',
+    keywords: ['xe máy vượt đèn đỏ'],
+    answer: 'Xe mô tô, xe gắn máy bị xử phạt theo quy định.',
+  };
+  const result = findBestAnswer('Mức phạt vượt đèn đỏ là bao nhiêu?', [motorcycleOnly]);
+  assert.equal(result.status, 'ambiguous');
+  assert.notEqual(result.answer, motorcycleOnly.answer);
+});
+
+test('specific truck scope is not misclassified as an ordinary car scope', () => {
+  assert.equal(areQuestionsCompatible('Ô tô vi phạm vượt đèn đỏ', 'Xe tải vi phạm vượt đèn đỏ'), false);
+  assert.equal(areQuestionsCompatible('Xe tải vi phạm vượt đèn đỏ', 'Ô tô tải vi phạm vượt đèn đỏ'), true);
+});
+
+
+test('Vietnamese question-final không is not treated as a legal negation', () => {
+  assert.equal(areQuestionsCompatible('Có được phép vượt đèn đỏ không?', 'Vượt đèn đỏ'), true);
+  assert.equal(areQuestionsCompatible('Không được vượt đèn đỏ', 'Được vượt đèn đỏ'), false);
+  assert.equal(areQuestionsCompatible('Không đội mũ có bị phạt không?', 'Đội mũ bảo hiểm'), false);
+});
+
+test('current car child-safety question resolves from the updated 2026 dataset', () => {
+  const exact = findBestAnswer('Trẻ em dưới 10 tuổi ô tô', qaData);
+  assert.notEqual(exact.status, 'unknown');
+  assert.match(exact.answer, /15\/08\/2026/);
+
+  const naturalQuestion = findBestAnswer(
+    'Ô tô chở trẻ dưới 10 tuổi có cần thiết bị an toàn không?',
+    qaData,
+  );
+  assert.ok(['matched', 'ambiguous'].includes(naturalQuestion.status));
+});
+
+test('legal dataset contains corrected age, document and child passenger rules', () => {
+  const underage = qaData.find((entry) => entry.id === 'underage');
+  const documents = qaData.find((entry) => entry.id === 'documents');
+  const childFront = qaData.find((entry) => entry.id === 'child-front-seat');
+  const carChild = qaData.find((entry) => entry.id === 'car-child-safety');
+
+  assert.ok(underage && documents && childFront && carChild);
+
+  assert.match(underage.answer, /400\.000–600\.000 đồng/);
+  assert.match(documents.answer, /Căn cước công dân không được liệt kê/);
+  assert.match(childFront.answer, /Chỉ trẻ em dưới 06 tuổi thuộc ngoại lệ được chở ngồi phía trước/);
+  assert.doesNotMatch(childFront.answer, /trẻ em dưới 06 tuổi ngồi phía trước bị phạt/);
+  assert.match(carChild.answer, /15\/08\/2026/);
+  assert.ok(trafficSafetyData.legalSources.some((source) => source.id === 'decree-238-2026'));
+  const alcohol = qaData.find((entry) => entry.id === 'alcohol');
+  const speeding = qaData.find((entry) => entry.id === 'speeding');
+  const wrongWay = qaData.find((entry) => entry.id === 'wrong-way');
+  const reckless = qaData.find((entry) => entry.id === 'reckless-driving');
+  const hitAndRun = qaData.find((entry) => entry.id === 'hit-and-run');
+  const highway = qaData.find((entry) => entry.id === 'highway-stopping');
+  assert.ok(alcohol && speeding && wrongWay && reckless && hitAndRun && highway);
+  assert.match(alcohol.answer, /xe mô tô, xe gắn máy: trên 50 đến 80.*trừ 06 điểm/is);
+  assert.match(speeding.answer, /xe mô tô, xe gắn máy: vượt trên 20 km\/h.*trừ 04 điểm/i);
+  assert.match(speeding.answer, /Không áp dụng hình thức tước GPLX 2–4 tháng/);
+  assert.match(wrongWay.answer, /xe mô tô, xe gắn máy.*trừ 02 điểm/i);
+  assert.match(reckless.answer, /tước GPLX 10–12 tháng và trừ 10 điểm/);
+  assert.match(hitAndRun.answer, /phạt 8\.000\.000–10\.000\.000 đồng và trừ 06 điểm/i);
+  assert.match(highway.answer, /đi vào đường cao tốc: phạt 4\.000\.000–6\.000\.000 đồng và trừ 06 điểm/);
+});
+
+test('prefers a narrow vehicle-specific record when a broader record has the same match score', () => {
+  const broad = {
+    id: 'all-vehicles',
+    keywords: ['xe máy vượt đèn đỏ', 'ô tô vượt đèn đỏ'],
+    answer: 'Câu trả lời tổng quát cho nhiều phương tiện.',
+  };
+  const motorcycle = {
+    id: 'motorcycle-only',
+    keywords: ['xe máy vượt đèn đỏ'],
+    answer: 'Câu trả lời riêng cho xe máy.',
+  };
+  const result = findBestAnswer(
+    'Mức phạt xe máy vượt đèn đỏ?',
+    [broad, motorcycle],
+  );
+  assert.equal(result.entry.id, 'motorcycle-only');
+  assert.equal(result.answer, motorcycle.answer);
+});
+
+test('does not use unapproved learned records as answers', () => {
+  const result = findBestAnswer('Câu hỏi chưa duyệt?', [{
+    id: 'pending',
+    question: 'Câu hỏi chưa duyệt?',
+    answer: 'Câu trả lời chưa duyệt.',
+    status: 'pending',
+  }]);
+  assert.equal(result.status, 'unknown');
 });

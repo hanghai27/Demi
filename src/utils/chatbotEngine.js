@@ -1,78 +1,400 @@
-export const FALLBACK_MESSAGE = 'Xin lỗi, mình chưa có thông tin về câu hỏi này. Bạn có muốn dạy mình không? Hãy gõ: /learn [câu hỏi] | [câu trả lời]';
-export const MEDIUM_MATCH_MESSAGE = 'Mình tìm thấy một chủ đề gần giống, nhưng chưa đủ chắc chắn để trả lời chính xác. Bạn vui lòng diễn đạt rõ hơn loại phương tiện, hành vi và điều kiện áp dụng nhé.';
-const STOPWORDS = new Set(['la','gi','bao','nhieu','the','nao','o','dau','khi','toi','ban','cho','hoi','v','v','va','hay','cua','co','mot','nhung','cac','thi','voi','ve','trong','nay','do','sao','hom']);
-const NEGATIONS = ['khong','chua','duoc','khong duoc','chua duoc'];
-const VEHICLES = ['xe may','mo to','xe gan may','xe dap dien','o to','oto','xe tai','xe khach','xe dap','nguoi di bo'];
-const ACTIONS = ['vuot den do','den tin hieu','khong doi mu','doi mu','nong do con','su dung dien thoai','chay qua toc do','di nguoc chieu','cho qua so nguoi','dung do','gay tai nan'];
-const CONDITIONS = ['gay tai nan','khong gay tai nan','co tai nan','khong co tai nan','duoi 18 tuoi','duoi 16 tuoi','duoi 50cc','tren 50cc'];
+export const FALLBACK_MESSAGE =
+  'Xin lỗi, mình chưa có thông tin về câu hỏi này. Bạn có muốn dạy mình không? Hãy gõ: /learn [câu hỏi] | [câu trả lời]';
+
+export const MEDIUM_MATCH_MESSAGE =
+  'Mình tìm thấy một chủ đề gần giống, nhưng chưa đủ chắc chắn để trả lời chính xác. Bạn vui lòng bổ sung loại phương tiện, hành vi, điều kiện hoặc năm áp dụng nhé.';
+
+const PRESERVED_SHORT_TERMS = new Set(['a1', 'a', 'b1', 'b', 'c1']);
+
+const STOPWORDS = new Set([
+  'la', 'gi', 'bao', 'nhieu', 'the', 'nao', 'o', 'dau', 'khi', 'toi',
+  'ban', 'cho', 'hoi', 'va', 'hay', 'cua', 'co', 'mot', 'nhung', 'cac',
+  'thi', 'voi', 've', 'trong', 'nay', 'do', 'sao', 'hom',
+]);
+
+const VEHICLE_TERMS = [
+  ['motorcycle', ['xe may', 'xe mo to', 'mo to', 'xe gan may', 'xe may dien']],
+  ['car', ['o to', 'xe oto', 'xe o to']],
+  ['truck', ['xe tai', 'o to tai']],
+  ['bus', ['xe khach', 'xe buyt']],
+  ['electric_bicycle', ['xe dap dien']],
+  ['bicycle', ['xe dap']],
+];
+
+const ACTION_TERMS = [
+  ['red_light', ['vuot den do', 'den do', 'khong chap hanh den tin hieu', 'khong chap hanh hieu lenh den tin hieu']],
+  ['alcohol', ['nong do con', 'ruou bia', 'uong ruou', 'uong bia']],
+  ['helmet', ['khong doi mu', 'doi mu', 'mu bao hiem', 'khong cai quai', 'cai quai']],
+  ['phone', ['su dung dien thoai', 'dung dien thoai', 'nhan tin', 'cam dien thoai']],
+  ['speed', ['chay qua toc do', 'vuot toc do', 'qua toc do']],
+  ['wrong_way', ['di nguoc chieu', 'nguoc chieu duong mot chieu']],
+  ['passengers', ['cho qua so nguoi', 'cho qua nguoi']],
+  ['accident', ['tai nan giao thong', 'gay tai nan']],
+  ['parking', ['dung do', 'dung xe', 'do xe']],
+  ['seatbelt', ['day an toan', 'that day an toan']],
+  ['license', ['giay phep lai xe', 'bang lai xe', 'khong co bang lai', 'khong mang bang lai']],
+];
+
+const CONDITION_TERMS = [
+  ['under_16', ['duoi 16 tuoi']],
+  ['under_18', ['duoi 18 tuoi']],
+  ['under_10', ['duoi 10 tuoi']],
+  ['under_6', ['duoi 6 tuoi']],
+  ['under_50cc', ['duoi 50cc', 'duoi 50 cm3']],
+  ['over_50cc', ['tren 50cc', 'tren 50 cm3', 'tu 50cc tro len']],
+  ['accident', ['gay tai nan', 'co tai nan']],
+  ['no_accident', ['khong gay tai nan', 'khong co tai nan']],
+];
+
 const YEAR_RE = /\b(20\d{2})\b/g;
+const PENALTY_TERMS = [
+  'muc phat', 'bi phat', 'xu phat', 'phat bao nhieu', 'bao nhieu tien',
+  'tru diem', 'tuoc giay phep', 'tuoc bang lai',
+];
+
+function hasPhrase(text, phrase) {
+  return ` ${text} `.includes(` ${phrase} `);
+}
+
+function collectTerms(text, groups) {
+  return groups
+    .filter(([, terms]) => terms.some((term) => hasPhrase(text, term)))
+    .map(([id]) => id);
+}
+
 export function normalizeVietnamese(text) {
   if (typeof text !== 'string') return '';
-  return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/[^\p{L}\p{N}\s]/gu,' ').replace(/\s+/g,' ').trim();
+  return text
+    .toLocaleLowerCase('vi')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
+
 export function extractKeywords(text) {
-  const value=normalizeVietnamese(text); if(!value)return [];
-  const phrases=['giay phep lai xe','nong do con','den do','xe may','o to','mu bao hiem','vuot den do','tin hieu den','chua du tuoi','khong doi mu','khong duoc','chua duoc'];
-  const out=phrases.filter(p=>value.includes(p));
-  for(const token of value.split(' ')) if((token.length>2||/^\d+(cc|cm3|mg|ml|kmh)$/.test(token))&&!STOPWORDS.has(token))out.push(token);
-  return [...new Set(out)];
+  const value = normalizeVietnamese(text);
+  if (!value) return [];
+
+  const phrases = [
+    'giay phep lai xe', 'nong do con', 'den do', 'xe may', 'o to',
+    'mu bao hiem', 'vuot den do', 'tin hieu den', 'chua du tuoi',
+    'khong doi mu', 'khong duoc', 'chua duoc', 'xe dap dien',
+    'di nguoc chieu', 'su dung dien thoai', 'chay qua toc do',
+    'khong', 'chua', 'duoc', 'co tai nan', 'khong co tai nan',
+    'gay tai nan', 'khong gay tai nan', 'duoi 18 tuoi', 'duoi 16 tuoi',
+    'duoi 50cc', 'tren 50cc',
+  ];
+  const keywords = phrases.filter((phrase) => hasPhrase(value, phrase));
+
+  for (const token of value.split(' ')) {
+    if (
+      (token.length > 2 || PRESERVED_SHORT_TERMS.has(token) || /^\d+(cc|cm3|mg|ml|kmh)$/.test(token)) &&
+      !STOPWORDS.has(token)
+    ) {
+      keywords.push(token);
+    }
+  }
+
+  return [...new Set(keywords)];
 }
-export function calculateLevenshtein(a,b) {
-  const x=normalizeVietnamese(a),y=normalizeVietnamese(b); if(!x)return y.length;if(!y)return x.length;
-  let prev=Array.from({length:y.length+1},(_,i)=>i);
-  for(let i=1;i<=x.length;i++){const row=[i];for(let j=1;j<=y.length;j++)row[j]=Math.min(row[j-1]+1,prev[j]+1,prev[j-1]+(x[i-1]===y[j-1]?0:1));prev=row;}
-  return prev[y.length];
+
+export function getQuestionDimensions(text) {
+  const value = normalizeVietnamese(text);
+  const underage = hasPhrase(value, 'chua du tuoi');
+  const conditions = collectTerms(value, CONDITION_TERMS);
+  if (underage && !conditions.includes('under_16') && !conditions.includes('under_18')) {
+    conditions.push('underage_unspecified');
+  }
+
+  const vehicles = collectTerms(value, VEHICLE_TERMS);
+  // Keep the most specific vehicle class when a phrase also contains a broader class.
+  if (vehicles.includes('truck') || vehicles.includes('bus')) {
+    const carIndex = vehicles.indexOf('car');
+    if (carIndex >= 0) vehicles.splice(carIndex, 1);
+  }
+  if (vehicles.includes('electric_bicycle')) {
+    const index = vehicles.indexOf('bicycle');
+    if (index >= 0) vehicles.splice(index, 1);
+  }
+
+  return {
+    vehicles,
+    actions: collectTerms(value, ACTION_TERMS),
+    conditions,
+    years: [...new Set([...value.matchAll(YEAR_RE)].map((match) => match[1]))],
+    negated:
+      hasPhrase(value.replace(/\b(?:co|duoc|can|phai|nen)\b.*\bkhong$/, ''), 'khong') ||
+      hasPhrase(value, 'chua'),
+  };
 }
-export function calculateSimilarity(a,b) {
-  const x=normalizeVietnamese(a),y=normalizeVietnamese(b);if(!x||!y)return 0;
-  const edit=1-calculateLevenshtein(x,y)/Math.max(x.length,y.length);
-  const ax=new Set(extractKeywords(x)),by=new Set(extractKeywords(y));
-  const overlap=[...ax].filter(k=>by.has(k)).length/Math.max(1,new Set([...ax,...by]).size);
-  return Math.max(0,Math.min(1,edit*.45+overlap*.55));
-}
-function dimensions(text) {
-  const v=normalizeVietnamese(text);
-  return {vehicles:VEHICLES.filter(x=>v.includes(x)),actions:ACTIONS.filter(x=>v.includes(x)),conditions:CONDITIONS.filter(x=>v.includes(x)),years:[...v.matchAll(YEAR_RE)].map(x=>x[1]),negations:NEGATIONS.filter(x=>new RegExp('(^| )'+x+'( |$)').test(v))};
-}
-export function areQuestionsCompatible(a,b) {
-  const x=dimensions(a),y=dimensions(b);
-  for(const key of ['vehicles','actions','years','conditions'])if(x[key].length&&y[key].length&&(x[key].length!==y[key].length||!x[key].every(v=>y[key].includes(v))))return false;
-  if(x.negations.join('|')!==y.negations.join('|')&&(x.negations.length||y.negations.length))return false;
+
+export function areQuestionsCompatible(left, right) {
+  const a = getQuestionDimensions(left);
+  const b = getQuestionDimensions(right);
+
+  // The query is the left-hand side: every explicit query dimension must
+  // be represented by the candidate. A broader answer may cover a narrower
+  // query, but a narrow candidate must not answer a broader/multi-scope query.
+  for (const key of ['vehicles', 'actions', 'conditions', 'years']) {
+    if (a[key].length && b[key].length &&
+      !a[key].every((value) => b[key].includes(value))) return false;
+  }
+
+  if (a.negated !== b.negated && (a.negated || b.negated)) return false;
   return true;
 }
-export function findBestAnswer(question,entries=[],options={}) {
-  if(typeof question!=='string'||!question.trim()||!Array.isArray(entries))return {status:'unknown',answer:FALLBACK_MESSAGE,question};
-  let best=null,score=0;
-  for(const item of entries){if(!item||typeof item.answer!=='string'||!item.answer.trim())continue;
-    const candidates=[item.question,...(Array.isArray(item.keywords)?item.keywords:[])].filter(Boolean).filter(c=>areQuestionsCompatible(question,c));if(!candidates.length)continue;
-    const normalizedQuestion=normalizeVietnamese(question);
-    let s=0;for(const c of candidates){const normalizedCandidate=normalizeVietnamese(c);s=Math.max(s,calculateSimilarity(question,c),normalizedQuestion===normalizedCandidate?1:0);}
-    const keys=extractKeywords(question),known=(item.keywords||[]).flatMap(extractKeywords),overlap=keys.filter(k=>known.includes(k)).length/Math.max(1,keys.length);
-    const matchingKeys=keys.filter(key=>known.includes(key));
-    if(keys.length&&matchingKeys.length<Math.min(2,keys.length))continue;
-    s=Math.max(s,s*.72+overlap*.28);if(s>score){score=s;best=item;}
+
+export function areQuestionScopesEquivalent(left, right) {
+  const a = getQuestionDimensions(left);
+  const b = getQuestionDimensions(right);
+
+  for (const key of ['vehicles', 'actions', 'conditions', 'years']) {
+    const leftValues = [...a[key]].sort();
+    const rightValues = [...b[key]].sort();
+    if (leftValues.length !== rightValues.length ||
+        leftValues.some((value, index) => value !== rightValues[index])) {
+      return false;
+    }
   }
-  if(best&&score>=(options.highThreshold??.52))return {status:'matched',answer:best.answer,entry:best,score,question};
-  if(best&&score>=(options.mediumThreshold??.34))return {status:'ambiguous',answer:MEDIUM_MATCH_MESSAGE,entry:best,score,question};
-  return {status:'unknown',answer:FALLBACK_MESSAGE,question};
+
+  return a.negated === b.negated;
 }
-export function findBotResponse(input,entries=[]) { return findBestAnswer(input,entries).answer; }
-export function learnFromCommand(payload,existing=[]) {
-  const raw=String(payload??''),i=raw.indexOf('|');if(i<1)return {ok:false,error:'Cú pháp: /learn [câu hỏi] | [câu trả lời]'};
-  const question=raw.slice(0,i).trim(),answer=raw.slice(i+1).trim(),valid=validateLearnedKnowledge({question,answer});if(!valid.valid)return {ok:false,error:valid.error};
-  const duplicate=existing.find(x=>x.question&&areQuestionsCompatible(question,x.question)&&calculateSimilarity(question,x.question)>=0.55),now=new Date().toISOString();
-  const entry=duplicate?{...duplicate,question,answer,keywords:extractKeywords(question),status:'approved',updatedAt:now}:{id:'learn_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,9),question,answer,keywords:extractKeywords(question),status:'approved',source:'user_learning',createdAt:now,updatedAt:now};
-  return {ok:true,updated:Boolean(duplicate),entry};
+
+export function calculateLevenshtein(left, right) {
+  const a = normalizeVietnamese(left);
+  const b = normalizeVietnamese(right);
+  if (!a) return b.length;
+  if (!b) return a.length;
+
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= a.length; row += 1) {
+    const current = [row];
+    for (let column = 1; column <= b.length; column += 1) {
+      current[column] = Math.min(
+        current[column - 1] + 1,
+        previous[column] + 1,
+        previous[column - 1] + (a[row - 1] === b[column - 1] ? 0 : 1),
+      );
+    }
+    previous = current;
+  }
+  return previous[b.length];
 }
+
+export function calculateSimilarity(left, right) {
+  const a = normalizeVietnamese(left);
+  const b = normalizeVietnamese(right);
+  if (!a || !b) return 0;
+
+  const editSimilarity =
+    1 - calculateLevenshtein(a, b) / Math.max(a.length, b.length);
+  const leftTokens = new Set(extractKeywords(a));
+  const rightTokens = new Set(extractKeywords(b));
+  const union = new Set([...leftTokens, ...rightTokens]);
+  const intersection = [...leftTokens].filter((token) => rightTokens.has(token));
+  const keywordSimilarity = intersection.length / Math.max(1, union.size);
+
+  return Math.max(0, Math.min(1, editSimilarity * 0.4 + keywordSimilarity * 0.6));
+}
+
+function isPenaltyQuestion(question) {
+  const normalized = normalizeVietnamese(question);
+  return PENALTY_TERMS.some((term) => hasPhrase(normalized, term));
+}
+
+function getEntryVehicleScope(item) {
+  const keywordText = [
+    item.question || '',
+    ...(Array.isArray(item.keywords) ? item.keywords : []),
+  ].join(' ');
+  const answerText = typeof item.answer === 'string' ? item.answer : '';
+  return [
+    ...new Set([
+      ...getQuestionDimensions(keywordText).vehicles,
+      ...getQuestionDimensions(answerText).vehicles,
+    ]),
+  ];
+}
+
+export function findBestAnswer(question, entries = [], options = {}) {
+  if (typeof question !== 'string' || !question.trim() || !Array.isArray(entries)) {
+    return { status: 'unknown', answer: FALLBACK_MESSAGE, question };
+  }
+
+  const queryDimensions = getQuestionDimensions(question);
+  const penaltyIntent = isPenaltyQuestion(question);
+  let bestMatch = null;
+  let bestScore = 0;
+  let bestNeedsClarification = false;
+  let bestHasSemanticOverlap = false;
+  let bestSpecificity = -1;
+
+  for (const item of entries) {
+    if (!item || (item.status && item.status !== 'approved') || typeof item.answer !== 'string' || !item.answer.trim()) continue;
+
+    const keywords = Array.isArray(item.keywords) ? item.keywords.filter(Boolean) : [];
+    const candidates = [item.question, ...keywords].filter(
+      (candidate) => typeof candidate === 'string' && candidate.trim(),
+    );
+    if (!candidates.length) continue;
+
+    // Compare the query with each phrase independently. Combining all keywords
+    // can accidentally mix "đội mũ" with "không đội mũ" and create a false
+    // negation conflict for the entire record.
+    let bestCandidate = '';
+    let score = 0;
+    for (const candidate of candidates) {
+      if (!areQuestionsCompatible(question, candidate)) continue;
+      const candidateScore = calculateSimilarity(question, candidate);
+      if (candidateScore > score) {
+        score = candidateScore;
+        bestCandidate = candidate;
+      }
+    }
+    if (!bestCandidate) continue;
+
+    const entryVehicles = getEntryVehicleScope(item);
+    if (
+      queryDimensions.vehicles.length &&
+      entryVehicles.length &&
+      !queryDimensions.vehicles.every((vehicle) => entryVehicles.includes(vehicle))
+    ) continue;
+
+    if (queryDimensions.vehicles.length && !entryVehicles.length && penaltyIntent) {
+      continue;
+    }
+
+    const entryDimensions = getQuestionDimensions(bestCandidate);
+    const needsClarification =
+      (penaltyIntent && !queryDimensions.vehicles.length && entryVehicles.length === 1) ||
+      (queryDimensions.years.length !== entryDimensions.years.length) ||
+      (queryDimensions.conditions.length > 0 && entryDimensions.conditions.length === 0) ||
+      (queryDimensions.actions.length > 0 && entryDimensions.actions.length === 0);
+
+    const queryKeywords = extractKeywords(question);
+    const entryKeywords = [...new Set(keywords.flatMap(extractKeywords))];
+    const matchingKeywords = queryKeywords.filter((keyword) => entryKeywords.includes(keyword));
+    const keywordCoverage = matchingKeywords.length / Math.max(1, queryKeywords.length);
+    score = Math.max(score, score * 0.7 + keywordCoverage * 0.3);
+    const hasSemanticOverlap =
+      matchingKeywords.length > 0 ||
+      queryDimensions.actions.some((value) => entryDimensions.actions.includes(value)) ||
+      queryDimensions.vehicles.some((value) => entryVehicles.includes(value));
+
+    const specificity = queryDimensions.vehicles.length && entryVehicles.length
+      ? queryDimensions.vehicles.length / entryVehicles.length
+      : 0;
+    const isBetterMatch =
+      score > bestScore ||
+      (Math.abs(score - bestScore) < 0.000001 && specificity > bestSpecificity);
+
+    if (isBetterMatch) {
+      bestScore = score;
+      bestMatch = item;
+      bestNeedsClarification = needsClarification;
+      bestHasSemanticOverlap = hasSemanticOverlap;
+      bestSpecificity = specificity;
+    }
+  }
+
+  const highThreshold = options.highThreshold ?? 0.62;
+  const mediumThreshold = options.mediumThreshold ?? 0.38;
+
+  if (bestMatch && bestScore >= highThreshold && !bestNeedsClarification) {
+    return {
+      status: 'matched',
+      answer: bestMatch.answer,
+      entry: bestMatch,
+      score: bestScore,
+      question,
+    };
+  }
+
+  if (bestMatch && bestScore >= mediumThreshold && bestHasSemanticOverlap) {
+    return {
+      status: 'ambiguous',
+      answer: MEDIUM_MATCH_MESSAGE,
+      entry: bestMatch,
+      score: bestScore,
+      question,
+    };
+  }
+
+  return { status: 'unknown', answer: FALLBACK_MESSAGE, question };
+}
+
+export function findBotResponse(input, entries = []) {
+  return findBestAnswer(input, entries).answer;
+}
+
+export function learnFromCommand(payload, existing = []) {
+  const raw = String(payload ?? '');
+  const separatorIndex = raw.indexOf('|');
+  if (separatorIndex < 1) {
+    return { ok: false, error: 'Cú pháp: /learn [câu hỏi] | [câu trả lời]' };
+  }
+
+  const question = raw.slice(0, separatorIndex).trim();
+  const answer = raw.slice(separatorIndex + 1).trim();
+  const validation = validateLearnedKnowledge({ question, answer });
+  if (!validation.valid) return { ok: false, error: validation.error };
+
+  const duplicate = existing.find((item) =>
+    item?.question &&
+    areQuestionScopesEquivalent(question, item.question) &&
+    calculateSimilarity(question, item.question) >= 0.58
+  );
+  const now = new Date().toISOString();
+
+  const entry = duplicate
+    ? {
+        ...duplicate,
+        question,
+        answer,
+        keywords: extractKeywords(question),
+        status: 'approved',
+        updatedAt: now,
+      }
+    : {
+        id: `learn_${globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`}`,
+        question,
+        answer,
+        keywords: extractKeywords(question),
+        status: 'approved',
+        source: 'user_learning',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+  return { ok: true, updated: Boolean(duplicate), entry };
+}
+
 export function validateLearnedKnowledge(entry) {
-  if(!entry||typeof entry.question!=='string'||!entry.question.trim())return {valid:false,error:'Câu hỏi không được để trống.'};
-  if(entry.question.trim().length>500)return {valid:false,error:'Câu hỏi tối đa 500 ký tự.'};
-  if(typeof entry.answer!=='string'||!entry.answer.trim())return {valid:false,error:'Câu trả lời không được để trống.'};
-  if(entry.answer.trim().length>10000)return {valid:false,error:'Câu trả lời tối đa 10.000 ký tự.'};
-  return {valid:true};
+  if (!entry || typeof entry.question !== 'string' || !entry.question.trim()) {
+    return { valid: false, error: 'Câu hỏi không được để trống.' };
+  }
+  if (entry.question.trim().length > 500) {
+    return { valid: false, error: 'Câu hỏi tối đa 500 ký tự.' };
+  }
+  if (typeof entry.answer !== 'string' || !entry.answer.trim()) {
+    return { valid: false, error: 'Câu trả lời không được để trống.' };
+  }
+  if (entry.answer.trim().length > 10000) {
+    return { valid: false, error: 'Câu trả lời tối đa 10.000 ký tự.' };
+  }
+  return { valid: true };
 }
-export function formatMessageTime(date=new Date()) {
-  const d=date instanceof Date?date:new Date(date);if(Number.isNaN(d.getTime()))return '00:00';
-  return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+
+export function formatMessageTime(date = new Date()) {
+  const value = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(value.getTime())) return '00:00';
+  return `${String(value.getHours()).padStart(2, '0')}:${String(value.getMinutes()).padStart(2, '0')}`;
 }
-export function getNextStreamIndex(total,current,step=3) {if(typeof total!=='number'||total<=0)return 0;return Math.min(total,Math.max(0,current||0)+Math.max(1,step||1));}
+
+export function getNextStreamIndex(total, current, step = 3) {
+  if (typeof total !== 'number' || total <= 0) return 0;
+  return Math.min(total, Math.max(0, current || 0) + Math.max(1, step || 1));
+}

@@ -3,10 +3,12 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ChatInput from './ChatInput';
 import MessageBubble from './MessageBubble';
 import LearningManager from './LearningManager';
+import App from '../App';
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('chat learning interactions', () => {
@@ -61,6 +63,25 @@ describe('chat learning interactions', () => {
   });
 });
 
+
+describe('offline application startup', () => {
+  it('uses the bundled traffic data without making a network request', () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true });
+
+    render(<App />);
+
+    expect(screen.getByText('Trợ lý AI An Toàn Giao Thông - Demi')).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+
 describe('learning manager interactions', () => {
   const learned = [{
     id: 'learn-1',
@@ -89,7 +110,7 @@ describe('learning manager interactions', () => {
     );
 
     fireEvent.change(screen.getByPlaceholderText('Tìm câu hỏi, câu trả lời, từ khóa...'), {
-      target: { value: 'vượt đèn đỏ' },
+      target: { value: 'vuot den do' },
     });
     expect(screen.getByText('Xe máy vượt đèn đỏ?')).toBeTruthy();
 
@@ -191,6 +212,52 @@ describe('learning manager interactions', () => {
     expect(onDelete).toHaveBeenCalledWith('learn-1');
     fireEvent.click(screen.getByText('Xóa toàn bộ'));
     expect(onClearAll).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the editor open when the parent rejects a duplicate or invalid edit', () => {
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[]}
+        originalCount={20}
+        onEdit={vi.fn(() => false)}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByTitle('Sửa'));
+    fireEvent.change(screen.getByLabelText('Câu trả lời'), {
+      target: { value: 'Câu trả lời đã chỉnh sửa' },
+    });
+    fireEvent.click(screen.getByText('Lưu thay đổi'));
+    expect(screen.getByLabelText('Câu hỏi')).toBeTruthy();
+    expect(screen.getByLabelText('Câu trả lời').value).toBe('Câu trả lời đã chỉnh sửa');
+  });
+
+  it('displays the persisted lifetime learning count', () => {
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[]}
+        learningCount={42}
+        originalCount={20}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Tổng lượt học')).toBeTruthy();
+    expect(screen.getByText('42')).toBeTruthy();
   });
 
 });
