@@ -226,17 +226,20 @@ export default function App() {
     }
 
     setLearnedKnowledge(next);
-    recordLearningHistory({
+    const historySaved = recordLearningHistory({
       action: result.updated ? 'update' : 'learn',
       id: result.entry.id,
       question: result.entry.question,
       before,
     });
     setLearningHistory(loadLearningHistory());
+    const successMessage = result.updated
+      ? 'Đã cập nhật kiến thức đã học thành công.'
+      : 'Đã học câu hỏi mới thành công! Kiến thức được sử dụng ngay.';
     appendBotReply(
-      result.updated
-        ? 'Đã cập nhật kiến thức đã học thành công.'
-        : 'Đã học câu hỏi mới thành công! Kiến thức được sử dụng ngay.'
+      historySaved
+        ? successMessage
+        : `${successMessage} Lưu ý: trình duyệt không lưu được lịch sử thao tác.`
     );
   };
 
@@ -400,8 +403,9 @@ export default function App() {
       return false;
     }
     setLearnedKnowledge(next);
-    recordLearningHistory({ action: 'edit', id, question, before });
+    const historySaved = recordLearningHistory({ action: 'edit', id, question, before });
     setLearningHistory(loadLearningHistory());
+    if (!historySaved) appendBotReply('Đã lưu kiến thức nhưng không ghi được lịch sử thao tác.');
     return true;
   };
 
@@ -415,13 +419,14 @@ export default function App() {
     }
 
     setLearnedKnowledge(loadLearnedKnowledge());
-    recordLearningHistory({
+    const historySaved = recordLearningHistory({
       action: 'delete',
       id,
       question: item?.question,
       before,
     });
     setLearningHistory(loadLearningHistory());
+    if (!historySaved) appendBotReply('Đã xóa kiến thức nhưng không ghi được lịch sử thao tác.');
   };
 
   const handleClearLearned = () => {
@@ -433,14 +438,18 @@ export default function App() {
 
     setLearnedKnowledge([]);
     setUnknownQuestions([]);
-    recordLearningHistory({
+    const historySaved = recordLearningHistory({
       action: 'clear',
       question: 'Xóa toàn bộ dữ liệu học',
       before,
     });
     setLearningHistory(loadLearningHistory());
     setExportReview(null);
-    appendBotReply('Đã xóa toàn bộ dữ liệu học trên trình duyệt.');
+    appendBotReply(
+      historySaved
+        ? 'Đã xóa toàn bộ dữ liệu học trên trình duyệt.'
+        : 'Đã xóa dữ liệu học nhưng không lưu được lịch sử thao tác.'
+    );
   };
 
   const handleImportButtonClick = () => {
