@@ -28,7 +28,7 @@ try {
   browser = await chromium.launch({ headless: true, args: ['--enable-precise-memory-info'] });
   const page = await browser.newPage();
   page.setDefaultTimeout(30 * 60 * 1000);
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
 
   const result = await page.evaluate(async ({ total }) => {
     const db = await import('/src/storage/knowledgeDatabase.js');
