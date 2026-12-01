@@ -272,7 +272,7 @@ export default function App() {
     ]);
   };
 
-  const handleLearnCommand = (payload) => {
+  const handleLearnCommand = async (payload) => {
     const before = createLearningSnapshot();
     const result = learnFromCommand(payload, learnedKnowledge);
 
@@ -287,15 +287,18 @@ export default function App() {
         )
       : [result.entry, ...learnedKnowledge];
 
-    if (!saveLearnedKnowledge(next)) {
+    try {
+      await saveLearnedKnowledgeRecord(result.entry);
+    } catch (error) {
       appendBotReply(
-        'Không lưu được kiến thức. Hãy kiểm tra dữ liệu localStorage và dung lượng trình duyệt.'
+        'Không lưu được kiến thức vào IndexedDB: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.')
       );
       return;
     }
 
+    const legacyMirrorSaved = saveLearnedKnowledge(next);
     setLearnedKnowledge(next);
-    void syncKnowledgeSource('learned', next);
     const currentLearningCount = Number(loadLearningSettings().learningCount);
     const nextLearningCount = Number.isSafeInteger(currentLearningCount) && currentLearningCount >= 0
       ? currentLearningCount + 1
@@ -316,6 +319,7 @@ export default function App() {
       ? 'Đã cập nhật kiến thức đã học thành công.'
       : 'Đã học câu hỏi mới thành công! Kiến thức được sử dụng ngay.';
     const persistenceWarnings = [];
+    if (!legacyMirrorSaved) persistenceWarnings.push('bản sao tương thích localStorage chưa được cập nhật');
     if (!historySaved) persistenceWarnings.push('không lưu được lịch sử thao tác');
     if (!countSaved) persistenceWarnings.push('không lưu được bộ đếm lượt học');
     appendBotReply(
