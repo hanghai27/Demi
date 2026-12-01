@@ -239,4 +239,25 @@ describe('learning manager interactions', () => {
     expect(screen.getByLabelText('Câu trả lời').value).toBe('Câu trả lời đã chỉnh sửa');
   });
 
+  it('displays the persisted lifetime learning count', () => {
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[]}
+        learningCount={42}
+        originalCount={20}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Tổng lượt học')).toBeTruthy();
+    expect(screen.getByText('42')).toBeTruthy();
+  });
+
 });
