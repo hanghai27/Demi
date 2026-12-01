@@ -918,6 +918,31 @@ export async function listKnowledgeRecords({
   }
 
   const normalizedQuery = normalizeVietnamese(query);
+  if (normalizedQuery) {
+    let afterId = null;
+    let skipped = 0;
+    const results = [];
+    while (results.length < limit) {
+      const page = await getKnowledgePage({
+        source,
+        afterId,
+        limit: 200,
+        query: normalizedQuery,
+      });
+      for (const record of page.records) {
+        if (skipped < offset) {
+          skipped += 1;
+          continue;
+        }
+        results.push(record);
+        if (results.length >= limit) break;
+      }
+      if (!page.hasMore || !page.nextCursor || results.length >= limit) break;
+      afterId = page.nextCursor;
+    }
+    return results;
+  }
+
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
   const completed = transactionResult(transaction);
