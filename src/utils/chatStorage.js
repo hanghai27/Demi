@@ -209,7 +209,8 @@ export function mergeKnowledgeEntries(currentEntries, incomingEntries) {
   );
 
   for (const entry of validateKnowledgeEntries(incomingEntries)) {
-    merged.set(entry.id, entry);
+    const existing = merged.get(entry.id);
+    merged.set(entry.id, existing ? { ...existing, ...entry } : entry);
   }
 
   return [...merged.values()];
