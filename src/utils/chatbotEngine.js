@@ -123,7 +123,7 @@ export function getQuestionDimensions(text) {
     conditions,
     years: [...new Set([...value.matchAll(YEAR_RE)].map((match) => match[1]))],
     negated:
-      hasPhrase(value.replace(/\\b(?:co|duoc|can|phai|nen)\\b.*\\bkhong$/, ''), 'khong') ||
+      hasPhrase(value.replace(/\b(?:co|duoc|can|phai|nen)\b.*\bkhong$/, ''), 'khong') ||
       hasPhrase(value, 'chua'),
   };
 }
