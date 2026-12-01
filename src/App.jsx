@@ -206,14 +206,38 @@ export default function App() {
   const handleLearnCommand = (payload) => {
     const before = createLearningSnapshot();
     const result = learnFromCommand(payload, learnedKnowledge);
-    if (!result.ok) { appendBotReply(result.error); return; }
-    const next = result.updated ? learnedKnowledge.map(item => item.id === result.entry.id ? result.entry : item) : [result.entry, ...learnedKnowledge];
-    if (!saveLearnedKnowledge(next)) { appendBotReply('Không lưu được kiến thức. Hãy kiểm tra dung lượng localStorage.'); return; }
+
+    if (!result.ok) {
+      appendBotReply(result.error);
+      return;
+    }
+
+    const next = result.updated
+      ? learnedKnowledge.map((item) =>
+          item.id === result.entry.id ? result.entry : item
+        )
+      : [result.entry, ...learnedKnowledge];
+
+    if (!saveLearnedKnowledge(next)) {
+      appendBotReply(
+        'Không lưu được kiến thức. Hãy kiểm tra dữ liệu localStorage và dung lượng trình duyệt.'
+      );
+      return;
+    }
+
     setLearnedKnowledge(next);
-    recordLearningHistory({action: result.updated ? 'update' : 'learn', id: result.entry.id, question: result.entry.question, before});
+    recordLearningHistory({
+      action: result.updated ? 'update' : 'learn',
+      id: result.entry.id,
+      question: result.entry.question,
+      before,
+    });
     setLearningHistory(loadLearningHistory());
-    appendBotReply(result.updated ? 'Đã cập nhật kiến thức đã học thành công.' : 'Đã học câu hỏi mới thành công! Kiến thức được sử dụng ngay.');
-    return;
+    appendBotReply(
+      result.updated
+        ? 'Đã cập nhật kiến thức đã học thành công.'
+        : 'Đã học câu hỏi mới thành công! Kiến thức được sử dụng ngay.'
+    );
   };
 
   const handleKnowledgeImport = async (event) => {
@@ -267,28 +291,87 @@ export default function App() {
     window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
   };
 
-  const getExportEntries = () => [...learnedKnowledge, ...customKnowledge.map(item => ({id:item.id, question:(item.keywords || []).join(' '), keywords:item.keywords || [], answer:item.answer}))];
+  const getExportEntries = () => [
+    ...learnedKnowledge,
+    ...customKnowledge.map((item) => ({
+      id: item.id,
+      question: (item.keywords || []).join(' '),
+      keywords: item.keywords || [],
+      answer: item.answer,
+    })),
+  ];
+
   const exportKnowledge = () => {
-    const report = createKnowledgeExportReport(knowledgeData, getExportEntries());
-    if (report.conflicts.length) { setExportReview(report); setShowLearningManager(true); return false; }
-    const { original, learned, added, duplicates, conflicts, total } = report.stats;
-    if (!window.confirm(`Thống kê Export\\n- Bản ghi gốc: ${original}\\n- Bản ghi đã học: ${learned}\\n- Bản ghi mới: ${added}\\n- Bản ghi trùng đã xử lý: ${duplicates}\\n- Xung đột: ${conflicts}\\n- Tổng sau hợp nhất: ${total}\\n\\nBạn muốn tiếp tục tải JSON?`)) return false;
+    const report = createKnowledgeExportReport(
+      knowledgeData,
+      getExportEntries()
+    );
+
+    if (report.conflicts.length > 0) {
+      setExportReview(report);
+      setShowLearningManager(true);
+      return false;
+    }
+
+    const {
+      original,
+      learned,
+      added,
+      duplicates,
+      conflicts,
+      total,
+    } = report.stats;
+
+    const confirmed = window.confirm(
+      `Thống kê Export\n- Bản ghi gốc: ${original}\n- Bản ghi đã học: ${learned}\n- Bản ghi mới: ${added}\n- Bản ghi trùng đã xử lý: ${duplicates}\n- Xung đột: ${conflicts}\n- Tổng sau hợp nhất: ${total}\n\nBạn muốn tiếp tục tải JSON?`
+    );
+    if (!confirmed) return false;
+
     downloadKnowledgeFile(report.data);
     return true;
   };
+
   const resolveExport = (choices) => {
-    const report = resolveKnowledgeExportConflicts(knowledgeData, getExportEntries(), choices);
-    if (report.conflicts.length) { setExportReview(report); return; }
-    const stats=report.stats;
-    if (!window.confirm(`Đã xử lý xung đột.\\nBản ghi gốc: ${stats.original} · Đã học: ${stats.learned} · Mới: ${stats.added} · Trùng: ${stats.duplicates} · Tổng: ${stats.total}\\nTải trafficSafetyData.json?`)) return;
-    downloadKnowledgeFile(report.data); setExportReview(null); setShowLearningManager(false);
+    const report = resolveKnowledgeExportConflicts(
+      knowledgeData,
+      getExportEntries(),
+      choices
+    );
+
+    if (report.conflicts.length > 0) {
+      setExportReview(report);
+      return;
+    }
+
+    const { original, learned, added, duplicates, total } = report.stats;
+    const confirmed = window.confirm(
+      `Đã xử lý xung đột.\nBản ghi gốc: ${original} · Đã học: ${learned} · Mới: ${added} · Trùng: ${duplicates} · Tổng: ${total}\nTải trafficSafetyData.json?`
+    );
+    if (!confirmed) return;
+
+    downloadKnowledgeFile(report.data);
+    setExportReview(null);
+    setShowLearningManager(false);
   };
+
   const handleRestoreLearning = (snapshot) => {
-    const before=createLearningSnapshot();
-    if(!restoreLearningSnapshot(snapshot)){appendBotReply('Không thể khôi phục dữ liệu học.');return;}
-    setLearnedKnowledge(loadLearnedKnowledge());setUnknownQuestions(loadUnknownQuestions());setLearningHistory(loadLearningHistory());
-    recordLearningHistory({action:'restore',question:'Khôi phục bản sao lưu học tập',before});setLearningHistory(loadLearningHistory());
+    const before = createLearningSnapshot();
+    if (!restoreLearningSnapshot(snapshot)) {
+      appendBotReply('Không thể khôi phục dữ liệu học.');
+      return;
+    }
+
+    setLearnedKnowledge(loadLearnedKnowledge());
+    setUnknownQuestions(loadUnknownQuestions());
+    setLearningHistory(loadLearningHistory());
+    recordLearningHistory({
+      action: 'restore',
+      question: 'Khôi phục bản sao lưu học tập',
+      before,
+    });
+    setLearningHistory(loadLearningHistory());
   };
+
   const handleEditLearned = (id, patch) => {
     const question = typeof patch?.question === 'string' ? patch.question.trim() : '';
     const answer = typeof patch?.answer === 'string' ? patch.answer.trim() : '';
@@ -323,13 +406,41 @@ export default function App() {
   };
 
   const handleDeleteLearned = (id) => {
-    const item=learnedKnowledge.find(x=>x.id===id); const before=createLearningSnapshot();
-    if(!deleteLearnedKnowledge(id)){appendBotReply('Không thể xóa kiến thức.');return;}
-    setLearnedKnowledge(loadLearnedKnowledge()); recordLearningHistory({action:'delete',id,question:item?.question,before}); setLearningHistory(loadLearningHistory());
+    const item = learnedKnowledge.find((entry) => entry.id === id);
+    const before = createLearningSnapshot();
+
+    if (!deleteLearnedKnowledge(id)) {
+      appendBotReply('Không thể xóa kiến thức.');
+      return;
+    }
+
+    setLearnedKnowledge(loadLearnedKnowledge());
+    recordLearningHistory({
+      action: 'delete',
+      id,
+      question: item?.question,
+      before,
+    });
+    setLearningHistory(loadLearningHistory());
   };
+
   const handleClearLearned = () => {
-    const before=createLearningSnapshot(); if(!clearLearnedKnowledge()){appendBotReply('Không thể xóa dữ liệu học.');return;}
-    setLearnedKnowledge([]);setUnknownQuestions([]);recordLearningHistory({action:'clear',question:'Xóa toàn bộ dữ liệu học',before});setLearningHistory(loadLearningHistory());setExportReview(null); appendBotReply('Đã xóa toàn bộ dữ liệu học trên trình duyệt.');
+    const before = createLearningSnapshot();
+    if (!clearLearnedKnowledge()) {
+      appendBotReply('Không thể xóa dữ liệu học.');
+      return;
+    }
+
+    setLearnedKnowledge([]);
+    setUnknownQuestions([]);
+    recordLearningHistory({
+      action: 'clear',
+      question: 'Xóa toàn bộ dữ liệu học',
+      before,
+    });
+    setLearningHistory(loadLearningHistory());
+    setExportReview(null);
+    appendBotReply('Đã xóa toàn bộ dữ liệu học trên trình duyệt.');
   };
 
   const handleImportButtonClick = () => {
