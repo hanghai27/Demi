@@ -395,6 +395,18 @@ test('rejects malformed legal source URLs and effective dates on JSON import', (
   assert.throws(() => parseKnowledgeFile(JSON.stringify(badDate)), /ngày hiệu lực/);
 });
 
+
+test('learning settings persist the lifetime learning counter and protect malformed data', () => {
+  const storage = createMemoryStorage();
+  assert.equal(saveLearningSettings({ learningCount: 7 }, storage), true);
+  assert.deepEqual(loadLearningSettings(storage), { learningCount: 7 });
+
+  storage.setItem(LEARNING_SETTINGS_KEY, 'not json');
+  assert.deepEqual(loadLearningSettings(storage), {});
+  assert.equal(saveLearningSettings({ learningCount: 8 }, storage), false);
+  assert.equal(storage.getItem(LEARNING_SETTINGS_KEY), 'not json');
+});
+
 test('source JSON root, QA extensions and original record fields survive parsing and export', () => {
   const source = {
     ...trafficSafetyData,
