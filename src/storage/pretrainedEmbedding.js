@@ -50,7 +50,12 @@ export async function embedTextsPretrained(texts, { allowDownload = false, onPro
   if (!texts.length) return [];
   const extractor = await getExtractor({ allowDownload, onProgress });
   if (!extractor) return null;
-  const output = await extractor(texts, { pooling: 'cls', normalize: true });
+  const output = await extractor(texts, {
+    pooling: 'cls',
+    normalize: true,
+    truncation: true,
+    max_length: 512,
+  });
   const data = output?.data;
   const dims = output?.dims;
   if (!data || !dims?.length) throw new Error('Không đọc được tensor embedding.');
