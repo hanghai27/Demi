@@ -66,6 +66,9 @@ export function openKnowledgeDatabase() {
       if (!store.indexNames.contains('categoryId')) {
         store.createIndex('categoryId', 'categoryId', { unique: false });
       }
+      if (!store.indexNames.contains('packId')) {
+        store.createIndex('packId', 'packId', { unique: false });
+      }
       if (!store.indexNames.contains('status')) {
         store.createIndex('status', 'status', { unique: false });
       }
@@ -150,6 +153,7 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     ...record,
     id,
     source,
+    packId: source === 'pack' && typeof record.packId === 'string' ? record.packId : null,
     question,
     answer,
     keywords: uniqueStrings(record.keywords || aliases, 100),
@@ -219,6 +223,56 @@ export async function replaceKnowledgeSource(source, records) {
 
   await completed;
   return { written: normalized.length };
+}
+
+export async function replaceKnowledgePack(packId, records) {
+  if (typeof packId !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,100}$/i.test(packId)) {
+    throw new Error('Mã gói kiến thức không hợp lệ.');
+  }
+  if (!Array.isArray(records)) {
+    throw new TypeError('Danh sách bản ghi trong gói phải là một mảng.');
+  }
+
+  const normalized = records.map((record) =>
+    normalizeKnowledgeRecord({ ...record, packId }, 'pack')
+  );
+  const ids = new Set();
+  for (const record of normalized) {
+    if (ids.has(record.id)) throw new Error(`ID bị trùng trong gói kiến thức: ${record.id}.`);
+    ids.add(record.id);
+  }
+
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+  const completed = transactionResult(transaction);
+  const store = transaction.objectStore(KNOWLEDGE_STORE);
+  const keysRequest = store.index('packId').getAllKeys(IDBKeyRange.only(packId));
+
+  keysRequest.onsuccess = () => {
+    for (const key of keysRequest.result) store.delete(key);
+    for (const record of normalized) store.put(record);
+  };
+  keysRequest.onerror = () => transaction.abort();
+
+  await completed;
+  return { packId, written: normalized.length };
+}
+
+export async function removeKnowledgePack(packId) {
+  if (typeof packId !== 'string' || !packId.trim()) return false;
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+  const completed = transactionResult(transaction);
+  const store = transaction.objectStore(KNOWLEDGE_STORE);
+  const keysRequest = store.index('packId').getAllKeys(IDBKeyRange.only(packId));
+
+  keysRequest.onsuccess = () => {
+    for (const key of keysRequest.result) store.delete(key);
+  };
+  keysRequest.onerror = () => transaction.abort();
+
+  await completed;
+  return true;
 }
 
 export async function searchKnowledgeCandidates(query, {
