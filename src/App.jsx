@@ -86,6 +86,7 @@ export default function App() {
   const [unknownQuestions, setUnknownQuestions] = useState(() => loadUnknownQuestions());
   const [learningHistory, setLearningHistory] = useState(() => loadLearningHistory());
   const [learningCount, setLearningCount] = useState(0);
+  const [embeddingState, setEmbeddingState] = useState({ status: 'not-installed', progress: null, error: '' });
   const [exportReview, setExportReview] = useState(null);
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [isTyping, setIsTyping] = useState(false);
@@ -892,6 +893,31 @@ export default function App() {
     }, 550);
   };
 
+  const handleInstallEmbeddingModel = async () => {
+    if (!searchClientRef.current || embeddingState.status === 'downloading' || embeddingState.status === 'indexing') return;
+    setEmbeddingState({ status: 'downloading', progress: null, error: '' });
+    try {
+      const result = await searchClientRef.current.installEmbeddingModel((progress) => {
+        setEmbeddingState({
+          status: progress.stage === 'index' ? 'indexing' : 'downloading',
+          progress,
+          error: '',
+        });
+      });
+      setEmbeddingState({
+        status: 'ready',
+        progress: { stage: 'complete', processed: result.index.processed, total: result.index.total },
+        error: '',
+      });
+    } catch (error) {
+      setEmbeddingState({
+        status: 'error',
+        progress: null,
+        error: error instanceof Error ? error.message : 'Không thể cài đặt mô hình embedding.',
+      });
+    }
+  };
+
   const handleClearHistory = () => {
     clearAllTimers();
     activeBotIdRef.current = null;
@@ -933,7 +959,7 @@ export default function App() {
         }
         isDataLoading={isDataLoading}
       />
-      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onExportStreamingBackup={handleStreamingBackupExport} onImportStreamingBackup={handleStreamingBackupImportButtonClick} onLoadPage={getLearnedKnowledgePage} learnedTotal={learnedTotal} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
+      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onExportStreamingBackup={handleStreamingBackupExport} onImportStreamingBackup={handleStreamingBackupImportButtonClick} onLoadPage={getLearnedKnowledgePage} learnedTotal={learnedTotal} onInstallEmbeddingModel={handleInstallEmbeddingModel} embeddingState={embeddingState} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
       <input ref={backupImportInputRef} type="file" accept=".json,application/json" aria-label="Nhập backup Demi" className="hidden" onChange={handleBackupImport} />
       <input ref={streamBackupInputRef} type="file" accept=".ndjson,application/x-ndjson" aria-label="Nhập backup kiến thức streaming" className="hidden" onChange={handleStreamingBackupImport} />
       <input ref={knowledgePackInputRef} type="file" multiple accept=".json,.jsonl,application/json,application/x-ndjson" aria-label="Nhập gói kiến thức Demi" className="hidden" onChange={handleKnowledgePackImport} />
