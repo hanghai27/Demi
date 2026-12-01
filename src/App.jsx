@@ -26,12 +26,14 @@ import {
   saveChatHistory,
   loadLearnedKnowledge,
   saveLearnedKnowledge,
+  saveLearningSettings,
   recordUnknownQuestion,
   recordLearningHistory,
   createKnowledgeExportReport,
   resolveKnowledgeExportConflicts,
   loadUnknownQuestions,
   loadLearningHistory,
+  loadLearningSettings,
   deleteLearnedKnowledge,
   clearLearnedKnowledge,
   createLearningSnapshot,
@@ -87,6 +89,7 @@ export default function App() {
     setLearnedKnowledge(loadLearnedKnowledge());
     setUnknownQuestions(loadUnknownQuestions());
     setLearningHistory(loadLearningHistory());
+    setLearningCount(Number(loadLearningSettings().learningCount) || 0);
     setCustomKnowledge(
       loadCustomKnowledge(undefined, BASE_DATA_SIGNATURE, trafficSafetyData.qaData)
     );
@@ -226,6 +229,12 @@ export default function App() {
     }
 
     setLearnedKnowledge(next);
+    const nextLearningCount = Math.max(0, Number(loadLearningSettings().learningCount) || 0) + 1;
+    const countSaved = saveLearningSettings({
+      ...loadLearningSettings(),
+      learningCount: nextLearningCount,
+    });
+    if (countSaved) setLearningCount(nextLearningCount);
     const historySaved = recordLearningHistory({
       action: result.updated ? 'update' : 'learn',
       id: result.entry.id,
