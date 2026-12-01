@@ -89,6 +89,42 @@ Học bằng `/learn` chỉ ghi dữ liệu vào trình duyệt; nó không tự
 
 Kho dữ liệu có tham chiếu Nghị định 168/2024/NĐ-CP, Luật 36/2024/QH15, Luật 118/2025/QH15 và Nghị định 238/2026/NĐ-CP. Các nguồn được liệt kê trong trường `legalSources` của JSON. Văn bản có thể được sửa đổi tiếp; cần kiểm tra ngày hiệu lực và văn bản mới nhất trước khi sử dụng thông tin xử phạt.
 
+## Kho kiến thức cục bộ mở rộng
+
+Demi không dùng backend. Chỉ mục tìm kiếm mới được lưu trong IndexedDB và truy vấn bằng Web Worker; ứng dụng vẫn có phương án dự phòng bằng engine hiện tại nếu IndexedDB hoặc Worker không khả dụng.
+
+### Cài gói kiến thức offline
+
+Một gói gồm hai tệp:
+- `<pack-id>.manifest.json`: schema version, pack ID, locale, category, số bản ghi và SHA-256.
+- `<pack-id>.jsonl`: mỗi dòng là một bản ghi JSON độc lập.
+
+Trong giao diện, chọn **Gói kiến thức** và chọn đồng thời hai tệp. Demi xác minh checksum, số bản ghi, trạng thái xuất bản, mức tin cậy, nguồn gốc và giấy phép trước khi cài. Mỗi pack được namespace ID theo pack ID và có thể thay thế riêng mà không xóa các pack khác.
+
+### Tạo gói từ dữ liệu đã biên tập
+
+Yêu cầu Node.js 22:
+
+```bash
+npm run knowledge:pack -- ./knowledge-source.json communication.vi vi communication ./public/knowledge-packs
+```
+
+Tệp đầu vào là mảng JSON hoặc object có thuộc tính `records`. Mỗi bản ghi phải có:
+- `id`, `title` hoặc `question`, `content` hoặc `answer`.
+- `status: "published"` sau kiểm duyệt.
+- `trustLevel: "curated"` hoặc `"source_verified"`.
+- `provenance.type`, `provenance.reference`, `provenance.license`.
+
+Builder từ chối ID trùng, nội dung trùng sau chuẩn hóa và bản ghi thiếu provenance/giấy phép. Một pack hỗ trợ tối đa 20.000 bản ghi và được xác minh bằng SHA-256.
+
+### Giới hạn hiện tại cần biết
+
+- Chỉ mục IndexedDB và tìm kiếm Worker đã được tích hợp; đây chưa phải triển khai hoàn tất cho một triệu bản ghi.
+- Kho learned/custom và giao diện quản lý hiện tại vẫn còn dùng localStorage cùng giới hạn cũ. Chuyển hoàn toàn phần này sang IndexedDB và phân trang UI là bước tiếp theo.
+- Tìm kiếm hiện là indexed lexical retrieval; chưa tích hợp mô hình embedding hoặc Vector Search chạy cục bộ.
+- Pack hiện được cài thủ công từ file; manifest phân phối tự động và streaming import chưa có.
+- Chưa có corpus hơn một triệu bản ghi. Không được coi mục tiêu quy mô hoàn thành cho tới khi dữ liệu thật được biên tập, kiểm chứng, cài đặt và benchmark trên thiết bị mục tiêu.
+
 ## Triển khai GitHub Pages
 
 Workflow nằm tại `.github/workflows/main.yml`. Pull Request chạy kiểm thử, kiểm tra kiểu và build; triển khai chỉ chạy theo điều kiện workflow trên nhánh `main` hoặc thao tác thủ công được cấu hình.
