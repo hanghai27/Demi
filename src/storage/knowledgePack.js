@@ -75,7 +75,7 @@ export function parseKnowledgePackJsonl(text, manifest) {
       throw new Error(`Bản ghi dòng ${index + 1} thiếu ID/tiêu đề/nội dung hoặc có ID trùng.`);
     }
 
-    const fingerprint = `${normalizeVietnamese(title)}\\n${normalizeVietnamese(content)}`;
+    const fingerprint = `${normalizeVietnamese(title)}\n${normalizeVietnamese(content)}`;
     if (fingerprints.has(fingerprint)) {
       throw new Error(`Bản ghi dòng ${index + 1} trùng nội dung đã chuẩn hóa.`);
     }
