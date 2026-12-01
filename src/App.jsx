@@ -365,10 +365,10 @@ export default function App() {
       setKnowledgeSnapshot({ data: backup.bundledKnowledge, signature });
       const restoredCustom = loadCustomKnowledge(undefined, signature, backup.bundledKnowledge.qaData);
       const restoredLearned = loadLearnedKnowledge();
+      await replaceAllLearnedKnowledge(restoredLearned);
       setCustomKnowledge(restoredCustom);
       void syncKnowledgeSource('bundled', backup.bundledKnowledge.qaData);
       void syncKnowledgeSource('custom', restoredCustom);
-      void syncKnowledgeSource('learned', restoredLearned);
       setMessages(loadChatHistory());
       setLearnedKnowledge(restoredLearned);
       setUnknownQuestions(loadUnknownQuestions());
