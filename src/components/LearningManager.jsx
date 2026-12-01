@@ -25,6 +25,7 @@ const EXPORT_STAT_LABELS = [
   ['Mới thêm', 'added'],
   ['Trùng xử lý', 'duplicates'],
   ['Xung đột', 'conflicts'],
+  ['Bỏ qua', 'skipped'],
   ['Tổng hợp nhất', 'total'],
 ];
 
@@ -421,7 +422,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
           <div key={key} className="rounded-lg bg-white p-2">
             <span className="block text-slate-500">{label}</span>
             <strong className="text-base text-slate-900">
-              {review.stats[key]}
+              {review.stats[key] ?? 0}
             </strong>
           </div>
         ))}
