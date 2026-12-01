@@ -119,7 +119,7 @@ async function putStagedBatch(database, restoreId, startIndex, records) {
   await done;
 }
 
-async function readLines(file) {
+async function* readLines(file) {
   if (file?.stream && typeof file.stream === 'function') {
     const reader = file.stream().getReader();
     const decoder = new TextDecoder();
