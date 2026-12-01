@@ -989,6 +989,7 @@ export async function deleteKnowledgeDatabase() {
     }
     databasePromise = undefined;
   }
+  pretrainedEmbeddingMetadataPromise = undefined;
   ensureIndexedDb();
   await new Promise((resolve, reject) => {
     const request = indexedDB.deleteDatabase(KNOWLEDGE_DB_NAME);
