@@ -94,26 +94,9 @@ export function openKnowledgeDatabase() {
         store.createIndex('status', 'status', { unique: false });
       }
 
-      // Rebuild the multi-entry token index in-place so searches can match
-      // answer text as well as questions and aliases without a full-store scan.
+      // Rebuild all derived search fields in one cursor pass. A single cursor
+      // prevents parallel migrations from overwriting each other's updates.
       if (event.oldVersion < 7) {
-        const vectorMigration = store.openCursor();
-        vectorMigration.onsuccess = () => {
-          const cursor = vectorMigration.result;
-          if (!cursor) return;
-          const record = cursor.value;
-          record.vectorKeys = getOfflineVectorKeys([
-            record.question || '',
-            record.answer || '',
-            ...(Array.isArray(record.aliases) ? record.aliases : []),
-            ...(Array.isArray(record.keywords) ? record.keywords : []),
-          ].join(' '));
-          cursor.update(record);
-          cursor.continue();
-        };
-      }
-
-      if (event.oldVersion < 5) {
         const migration = store.openCursor();
         migration.onsuccess = () => {
           const cursor = migration.result;
@@ -128,6 +111,12 @@ export function openKnowledgeDatabase() {
             ...(Array.isArray(record.tags) ? record.tags : []),
           ].join(' '));
           record.tokens = uniqueStrings(tokenText.split(' ').filter((token) => token.length > 1), 500);
+          record.vectorKeys = getOfflineVectorKeys([
+            record.question || '',
+            record.answer || '',
+            ...(Array.isArray(record.aliases) ? record.aliases : []),
+            ...(Array.isArray(record.keywords) ? record.keywords : []),
+          ].join(' '));
           cursor.update(record);
           cursor.continue();
         };
