@@ -341,9 +341,16 @@ export default function App() {
     );
   };
 
-  const handleBackupExport = () => {
+  const handleBackupExport = async () => {
     try {
-      const backup = createFullBackup(knowledgeData);
+      const [customEntries, learnedEntries] = await Promise.all([
+        getAllCustomKnowledge(),
+        getAllLearnedKnowledge(),
+      ]);
+      const backup = createFullBackup(knowledgeData, undefined, {
+        [CUSTOM_KNOWLEDGE_KEY]: customEntries,
+        [LEARNED_KEY]: learnedEntries,
+      });
       const file = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
       const fileUrl = URL.createObjectURL(file);
       const link = document.createElement('a');
