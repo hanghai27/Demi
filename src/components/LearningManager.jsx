@@ -68,6 +68,8 @@ export default function LearningManager({
   onResolveExport,
   onCancelExport,
   onRestore,
+  onDeleteHistoryEntry,
+  onClearHistory,
 }) {
   const [tab, setTab] = useState('knowledge');
   const [query, setQuery] = useState('');
@@ -338,15 +340,46 @@ export default function LearningManager({
 
           {tab === 'history' && (
             <div className="space-y-3">
+              {history.length > 0 && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm('Xóa toàn bộ lịch sử học? Kiến thức đã học và câu hỏi chưa biết sẽ không bị ảnh hưởng.')) {
+                        onClearHistory?.();
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                  >
+                    <Trash2 size={14} />
+                    Xóa toàn bộ lịch sử
+                  </button>
+                </div>
+              )}
               {history.length ? (
                 history.map((item, index) => (
                   <article
                     key={`${item.at || item.id || 'history'}-${index}`}
                     className="rounded-xl border bg-white p-4"
                   >
-                    <div className="flex items-center gap-2 text-xs font-semibold text-blue-800">
-                      <Clock3 size={14} />
-                      {historyActionLabel(item.action)}
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-blue-800">
+                        <Clock3 size={14} />
+                        {historyActionLabel(item.action)}
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Xóa lịch sử: ${item.question || item.id || index + 1}`}
+                        onClick={() => {
+                          if (window.confirm('Xóa mục lịch sử này? Dữ liệu kiến thức hiện tại không bị ảnh hưởng.')) {
+                            onDeleteHistoryEntry?.(index);
+                          }
+                        }}
+                        className="rounded-lg p-1.5 text-rose-700 hover:bg-rose-50"
+                        title="Xóa mục lịch sử"
+                      >
+                        <Trash2 size={15} />
+                      </button>
                     </div>
                     <p className="mt-1 text-sm text-slate-800">
                       {item.question || item.id || 'Thay đổi dữ liệu'}
@@ -371,7 +404,7 @@ export default function LearningManager({
                   </article>
                 ))
               ) : (
-                <EmptyState>Chưa có lịch sử học.</EmptyState>
+                <EmptyState>Lịch sử học đã được xóa hoặc chưa có thao tác nào.</EmptyState>
               )}
             </div>
           )}
