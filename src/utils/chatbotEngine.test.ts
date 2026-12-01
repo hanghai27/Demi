@@ -273,3 +273,15 @@ test('accent and punctuation variants still match exact short learned questions'
   assert.equal(result.status, 'matched');
   assert.equal(result.answer, 'tôi là Demi');
 });
+
+
+test('learned stopword-only questions are answered by exact normalized match', () => {
+  const learned = learnFromCommand('bạn là ai | Mình là Demi.', []);
+  assert.equal(learned.ok, true);
+  assert.deepEqual(learned.entry.keywords, []);
+
+  const result = findBestAnswer('bạn là ai', [learned.entry]);
+  assert.equal(result.status, 'matched');
+  assert.equal(result.answer, 'Mình là Demi.');
+  assert.equal(result.score, 1);
+});
