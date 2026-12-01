@@ -57,6 +57,7 @@ export default function App() {
   const [showLearningManager, setShowLearningManager] = useState(false);
   const [unknownQuestions, setUnknownQuestions] = useState(() => loadUnknownQuestions());
   const [learningHistory, setLearningHistory] = useState(() => loadLearningHistory());
+  const [learningCount, setLearningCount] = useState(0);
   const [exportReview, setExportReview] = useState(null);
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [isTyping, setIsTyping] = useState(false);
