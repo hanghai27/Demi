@@ -58,7 +58,7 @@ export function findBotResponse(input,entries=[]) { return findBestAnswer(input,
 export function learnFromCommand(payload,existing=[]) {
   const raw=String(payload??''),i=raw.indexOf('|');if(i<1)return {ok:false,error:'Cú pháp: /learn [câu hỏi] | [câu trả lời]'};
   const question=raw.slice(0,i).trim(),answer=raw.slice(i+1).trim(),valid=validateLearnedKnowledge({question,answer});if(!valid.valid)return {ok:false,error:valid.error};
-  const duplicate=existing.find(x=>x.question&&areQuestionsCompatible(question,x.question)&&calculateSimilarity(question,x.question)>=0.78),now=new Date().toISOString();
+  const duplicate=existing.find(x=>x.question&&areQuestionsCompatible(question,x.question)&&calculateSimilarity(question,x.question)>=0.55),now=new Date().toISOString();
   const entry=duplicate?{...duplicate,question,answer,keywords:extractKeywords(question),status:'approved',updatedAt:now}:{id:'learn_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,9),question,answer,keywords:extractKeywords(question),status:'approved',source:'user_learning',createdAt:now,updatedAt:now};
   return {ok:true,updated:Boolean(duplicate),entry};
 }
