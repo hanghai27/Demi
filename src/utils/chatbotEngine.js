@@ -43,9 +43,9 @@ export function findBestAnswer(question,entries=[],options={}) {
   if(typeof question!=='string'||!question.trim()||!Array.isArray(entries))return {status:'unknown',answer:FALLBACK_MESSAGE,question};
   let best=null,score=0;
   for(const item of entries){if(!item||typeof item.answer!=='string'||!item.answer.trim())continue;
-    const candidates=[item.question,...(Array.isArray(item.keywords)?item.keywords:[])].filter(Boolean);if(!candidates.length)continue;
-    if(candidates.some(c=>incompatible(question,c)))continue;
-    let s=0;for(const c of candidates)s=Math.max(s,calculateSimilarity(question,c));
+    const candidates=[item.question,...(Array.isArray(item.keywords)?item.keywords:[])].filter(Boolean).filter(c=>!incompatible(question,c));if(!candidates.length)continue;
+    const normalizedQuestion=normalizeVietnamese(question);
+    let s=0;for(const c of candidates){const normalizedCandidate=normalizeVietnamese(c);s=Math.max(s,calculateSimilarity(question,c),normalizedQuestion.includes(normalizedCandidate)||normalizedCandidate.includes(normalizedQuestion)?0.82:0);}
     const keys=extractKeywords(question),known=(item.keywords||[]).flatMap(extractKeywords),overlap=keys.filter(k=>known.includes(k)).length/Math.max(1,keys.length);
     s=Math.max(s,s*.72+overlap*.28);if(s>score){score=s;best=item;}
   }
