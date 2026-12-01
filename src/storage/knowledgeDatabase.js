@@ -587,7 +587,7 @@ export async function searchKnowledgeCandidates(query, {
 /**
  * @param {{ source?: 'bundled' | 'custom' | 'learned' | 'pack' | null, limit?: number, candidateLimit?: number, minScore?: number }} options
  */
-async function searchPretrainedKnowledgeVectors(query, {
+export async function searchPretrainedKnowledgeVectors(query, {
   source,
   limit,
   candidateLimit,
