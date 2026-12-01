@@ -472,7 +472,7 @@ export default function App() {
     clearAllTimers();
     thinkingTimerRef.current = setTimeout(() => {
       const result = findBestAnswer(cleanText, [...learnedKnowledge, ...customKnowledge, ...knowledgeData.qaData]);
-      if (result.status === 'unknown') recordUnknownQuestion(cleanText);
+      if (result.status === 'unknown') { recordUnknownQuestion(cleanText); setUnknownQuestions(loadUnknownQuestions()); }
       startTypewriterReply(result.answer, result.status === 'unknown' ? { unknownQuestion: cleanText } : {});
     }, 550);
   };
