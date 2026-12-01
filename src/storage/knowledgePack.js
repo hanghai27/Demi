@@ -71,7 +71,8 @@ export function parseKnowledgePackJsonl(text, manifest) {
       (typeof record.question === 'string' ? record.question.trim() : '');
     const content = typeof record.content === 'string' ? record.content.trim() :
       (typeof record.answer === 'string' ? record.answer.trim() : '');
-    if (!id || id.length > 160 || ids.has(id) || !title || !content) {
+    const maxRawIdLength = 159 - manifest.packId.length;
+    if (!id || id.length > maxRawIdLength || ids.has(id) || !title || !content) {
       throw new Error(`Bản ghi dòng ${index + 1} thiếu ID/tiêu đề/nội dung hoặc có ID trùng.`);
     }
 
