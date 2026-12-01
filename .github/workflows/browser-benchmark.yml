@@ -1,0 +1,39 @@
+name: Browser knowledge benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      records:
+        description: Number of synthetic records (default 1,000,000)
+        required: false
+        default: '1000000'
+
+permissions:
+  contents: read
+
+jobs:
+  chromium-indexeddb-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --legacy-peer-deps
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run real-browser IndexedDB benchmark
+        env:
+          DEMI_BENCHMARK_RECORDS: ${{ inputs.records }}
+        run: npm run benchmark:knowledge:browser
+      - name: Upload benchmark report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: demi-browser-knowledge-benchmark
+          path: browser-knowledge-benchmark.json
+          if-no-files-found: ignore
