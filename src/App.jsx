@@ -485,7 +485,9 @@ export default function App() {
       return;
     }
 
-    setLearnedKnowledge(loadLearnedKnowledge());
+    const restoredLearned = loadLearnedKnowledge();
+    setLearnedKnowledge(restoredLearned);
+    replaceKnowledgeSource('learned', restoredLearned).catch((error) => console.warn('Không đồng bộ được chỉ mục sau khôi phục.', error));
     setUnknownQuestions(loadUnknownQuestions());
     setLearningHistory(loadLearningHistory());
     recordLearningHistory({
