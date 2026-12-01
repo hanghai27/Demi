@@ -534,35 +534,95 @@ export function createKnowledgeExportReport(baseData, learnedEntries) {
 export function resolveKnowledgeExportConflicts(baseData, learnedEntries, resolutions) {
   const report = createKnowledgeExportReport(baseData, learnedEntries);
   if (!report.conflicts.length) return report;
-  if (!Array.isArray(resolutions) || resolutions.length !== report.conflicts.length ||
-    resolutions.some((choice) => !['keep_existing', 'keep_learned', 'skip'].includes(choice))) return report;
 
-  const qaData = [...baseData.qaData], additions = [];
+  if (!Array.isArray(resolutions) || resolutions.length !== report.conflicts.length ||
+    resolutions.some((choice) => !['keep_existing', 'keep_learned', 'skip'].includes(choice))) {
+    return report;
+  }
+
+  const choiceByLearnedIndex = new Map(
+    report.conflicts.map((conflict, index) => [conflict.learnedIndex, resolutions[index]]),
+  );
+  const qaData = [...baseData.qaData];
   const ids = new Set(qaData.map((item) => item?.id).filter(Boolean));
-  report.conflicts.forEach((conflict, conflictIndex) => {
-    if (resolutions[conflictIndex] !== 'keep_learned') return;
-    const entry = conflict.entry;
-    if (!validateExportCandidate(entry)) return;
-    let id = typeof entry.id === 'string' ? entry.id.trim() : '';
-    if (!id || ids.has(id)) {
-      let suffix = 1;
-      id = `learned-${conflict.learnedIndex}-${suffix}`;
-      while (ids.has(id)) id = `learned-${conflict.learnedIndex}-${++suffix}`;
+  let added = 0;
+  let skipped = 0;
+
+  learnedEntries.forEach((entry, learnedIndex) => {
+    if (!validateExportCandidate(entry)) {
+      const choice = choiceByLearnedIndex.get(learnedIndex);
+      if (choice === 'keep_learned') return;
+      skipped += 1;
+      return;
     }
-    ids.add(id);
-    additions.push({
-      id,
-      keywords: [...new Set([entry.question.trim(), ...(entry.keywords || [])])],
+
+    const candidate = {
+      question: entry.question.trim(),
       answer: entry.answer.trim(),
+    };
+    const match = findSemanticMatch(candidate, qaData);
+    const choice = choiceByLearnedIndex.get(learnedIndex);
+
+    if (match) {
+      if (match.existing.answer === candidate.answer) return;
+      if (choice !== 'keep_learned') {
+        skipped += 1;
+        return;
+      }
+
+      // Explicitly selected replacement: preserve every existing field and schema key.
+      const existing = qaData[match.index];
+      qaData[match.index] = {
+        ...existing,
+        keywords: [...new Set([
+          ...(Array.isArray(existing.keywords) ? existing.keywords : []),
+          entry.question.trim(),
+          ...(entry.keywords || []),
+        ])],
+        answer: candidate.answer,
+      };
+      return;
+    }
+
+    const requestedId = typeof entry.id === 'string' ? entry.id.trim() : '';
+    if (!requestedId || ids.has(requestedId)) {
+      if (choice !== 'keep_learned') {
+        skipped += 1;
+        return;
+      }
+      let suffix = 1;
+      let generatedId = `learned-${learnedIndex}-${suffix}`;
+      while (ids.has(generatedId)) generatedId = `learned-${learnedIndex}-${++suffix}`;
+      ids.add(generatedId);
+      qaData.push({
+        id: generatedId,
+        keywords: [...new Set([entry.question.trim(), ...(entry.keywords || [])])],
+        answer: candidate.answer,
+      });
+      added += 1;
+      return;
+    }
+
+    ids.add(requestedId);
+    qaData.push({
+      id: requestedId,
+      keywords: [...new Set([entry.question.trim(), ...(entry.keywords || [])])],
+      answer: candidate.answer,
     });
+    added += 1;
   });
-  const data = { ...baseData, qaData: [...qaData, ...additions] };
+
+  const data = { ...baseData, qaData };
   return {
-    data, conflicts: [], duplicates: report.duplicates,
+    data,
+    conflicts: [],
+    duplicates: report.duplicates,
     stats: {
-      ...report.stats, added: report.stats.added + additions.length,
-      duplicates: report.stats.duplicates + resolutions.filter((choice) => choice === 'keep_existing').length,
-      conflicts: 0, total: data.qaData.length,
+      ...report.stats,
+      added,
+      conflicts: 0,
+      total: qaData.length,
+      skipped,
     },
   };
 }
