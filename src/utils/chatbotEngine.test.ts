@@ -158,3 +158,33 @@ test('specific truck scope is not misclassified as an ordinary car scope', () =>
   assert.equal(areQuestionsCompatible('Ô tô vi phạm vượt đèn đỏ', 'Xe tải vi phạm vượt đèn đỏ'), false);
   assert.equal(areQuestionsCompatible('Xe tải vi phạm vượt đèn đỏ', 'Ô tô tải vi phạm vượt đèn đỏ'), true);
 });
+
+
+test('Vietnamese question-final không is not treated as a legal negation', () => {
+  assert.equal(areQuestionsCompatible('Có được phép vượt đèn đỏ không?', 'Vượt đèn đỏ'), true);
+  assert.equal(areQuestionsCompatible('Không được vượt đèn đỏ', 'Được vượt đèn đỏ'), false);
+  assert.equal(areQuestionsCompatible('Không đội mũ có bị phạt không?', 'Đội mũ bảo hiểm'), false);
+});
+
+test('current car child-safety question resolves from the updated 2026 dataset', () => {
+  const result = findBestAnswer(
+    'Ô tô chở trẻ dưới 10 tuổi có cần thiết bị an toàn không?',
+    qaData,
+  );
+  assert.notEqual(result.status, 'unknown');
+  assert.match(result.answer, /15\/08\/2026/);
+});
+
+test('legal dataset contains corrected age, document and child passenger rules', () => {
+  const underage = qaData.find((entry) => entry.id === 'underage');
+  const documents = qaData.find((entry) => entry.id === 'documents');
+  const childFront = qaData.find((entry) => entry.id === 'child-front-seat');
+  const carChild = qaData.find((entry) => entry.id === 'car-child-safety');
+
+  assert.match(underage.answer, /400\.000–600\.000 đồng/);
+  assert.match(documents.answer, /Căn cước công dân không được liệt kê/);
+  assert.match(childFront.answer, /trẻ em dưới 06 tuổi thuộc trường hợp được chở ngồi phía trước/);
+  assert.doesNotMatch(childFront.answer, /trẻ em dưới 06 tuổi ngồi phía trước bị phạt/);
+  assert.match(carChild.answer, /15\/08\/2026/);
+  assert.ok(trafficSafetyData.legalSources.some((source) => source.id === 'decree-238-2026'));
+});
