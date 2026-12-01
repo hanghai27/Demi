@@ -380,11 +380,11 @@ export default function App() {
 
   const handleStreamingBackupExport = async () => {
     try {
-      const picker = /** @type {any} */ (window).showSaveFilePicker;
-      if (typeof picker !== 'function') {
+      const filePicker = /** @type {any} */ (window);
+      if (typeof filePicker.showSaveFilePicker !== 'function') {
         throw new Error('Trình duyệt chưa hỗ trợ ghi tệp streaming trực tiếp. Hãy dùng Chrome hoặc Edge bản mới.');
       }
-      const handle = await picker({
+      const handle = await filePicker.showSaveFilePicker({
         suggestedName: 'demi-knowledge-backup.ndjson',
         types: [{ description: 'Demi streaming backup', accept: { 'application/x-ndjson': ['.ndjson'] } }],
       });
