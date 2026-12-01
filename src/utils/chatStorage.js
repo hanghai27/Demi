@@ -136,8 +136,14 @@ export function saveCustomKnowledge(entries, customStorage, baseSignature) {
     entries,
     KNOWLEDGE_LIMITS.maxCustomEntries
   );
-  const previousKnowledge = storage.getItem(CUSTOM_KNOWLEDGE_KEY);
-  const previousSignature = storage.getItem(CUSTOM_KNOWLEDGE_BASE_KEY);
+  let previousKnowledge;
+  let previousSignature;
+  try {
+    previousKnowledge = storage.getItem(CUSTOM_KNOWLEDGE_KEY);
+    previousSignature = storage.getItem(CUSTOM_KNOWLEDGE_BASE_KEY);
+  } catch {
+    return false;
+  }
 
   try {
     storage.setItem(CUSTOM_KNOWLEDGE_KEY, JSON.stringify(validated));
