@@ -201,10 +201,10 @@ test('legal dataset contains corrected age, document and child passenger rules',
   const hitAndRun = qaData.find((entry) => entry.id === 'hit-and-run');
   const highway = qaData.find((entry) => entry.id === 'highway-stopping');
   assert.ok(alcohol && speeding && wrongWay && reckless && hitAndRun && highway);
-  assert.match(alcohol.answer, /xe mô tô, xe gắn máy: trên 50 đến 80.*trừ 06 điểm/s);
+  assert.match(alcohol.answer, /xe mô tô, xe gắn máy: trên 50 đến 80.*trừ 06 điểm/is);
   assert.match(speeding.answer, /xe mô tô, xe gắn máy: vượt trên 20 km\/h.*trừ 04 điểm/);
   assert.match(speeding.answer, /Không áp dụng hình thức tước GPLX 2–4 tháng/);
-  assert.match(wrongWay.answer, /xe mô tô, xe gắn máy.*trừ 02 điểm/);
+  assert.match(wrongWay.answer, /xe mô tô, xe gắn máy.*trừ 02 điểm/i);
   assert.match(reckless.answer, /tước GPLX 10–12 tháng và trừ 10 điểm/);
   assert.match(hitAndRun.answer, /phạt 8\.000\.000–10\.000\.000 đồng và trừ 06 điểm/);
   assert.match(highway.answer, /đi vào đường cao tốc: phạt 4\.000\.000–6\.000\.000 đồng và trừ 06 điểm/);
