@@ -633,12 +633,11 @@ test('full backup uses authoritative IndexedDB overrides instead of stale or mal
     custom_learned: learned,
   });
 
-  assert.deepEqual(backup.storage[CUSTOM_KNOWLEDGE_KEY], custom);
-  assert.deepEqual(backup.storage.custom_learned, learned);
-  assert.deepEqual(
-    parseFullBackup(JSON.stringify(backup)).storage.custom_learned,
-    learned
-  );
+  const backupStorage = backup.storage as Record<string, unknown>;
+  assert.deepEqual(backupStorage[CUSTOM_KNOWLEDGE_KEY], custom);
+  assert.deepEqual(backupStorage.custom_learned, learned);
+  const parsedStorage = parseFullBackup(JSON.stringify(backup)).storage as Record<string, unknown>;
+  assert.deepEqual(parsedStorage.custom_learned, learned);
 });
 
 test('full backup rejects unknown schema versions and malformed storage without writing', () => {
