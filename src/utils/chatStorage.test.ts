@@ -340,6 +340,15 @@ test('choosing a narrower learned legal scope never overwrites a broader multi-v
   const report = createKnowledgeExportReport(base, learned);
   assert.equal(report.conflicts.length, 1);
 
+  const keepExisting = resolveKnowledgeExportConflicts(base, learned, ['keep_existing']);
+  assert.equal(keepExisting.conflicts.length, 0);
+  assert.equal(keepExisting.data.qaData[0].answer, base.qaData[0].answer);
+  assert.equal(keepExisting.stats.skipped, 1);
+
+  const skip = resolveKnowledgeExportConflicts(base, learned, ['skip']);
+  assert.equal(skip.data.qaData[0].answer, base.qaData[0].answer);
+  assert.equal(skip.stats.skipped, 1);
+
   const resolved = resolveKnowledgeExportConflicts(base, learned, ['keep_learned']);
   assert.equal(resolved.conflicts.length, 0);
   assert.equal(resolved.data.qaData.length, 2);
