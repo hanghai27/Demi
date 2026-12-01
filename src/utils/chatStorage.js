@@ -207,6 +207,16 @@ export function parseKnowledgeFile(jsonText) {
     'Nguồn pháp lý'
   );
 
+  for (const [index, source] of parsed.legalSources.entries()) {
+    if (!/^https?:\\/\\//i.test(source.url)) {
+      throw new Error(`Nguồn pháp lý mục ${index + 1} cần URL HTTP(S) hợp lệ.`);
+    }
+    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(source.effectiveDate) ||
+      Number.isNaN(Date.parse(source.effectiveDate))) {
+      throw new Error(`Nguồn pháp lý mục ${index + 1} có ngày hiệu lực không hợp lệ.`);
+    }
+  }
+
   return {
     ...parsed,
     qaData: validateKnowledgeEntries(parsed.qaData),
