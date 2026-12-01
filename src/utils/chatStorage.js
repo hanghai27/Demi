@@ -335,6 +335,7 @@ export const LEARNING_SETTINGS_KEY = 'custom_learning_settings';
 
 const MAX_UNKNOWN_QUESTIONS = 1000;
 const MAX_LEARNING_HISTORY = 100;
+const MAX_RESTORABLE_SNAPSHOTS = 10;
 const MAX_LEARNED_ENTRIES = 1000;
 
 function safeRead(storage, key, fallback) {
@@ -396,9 +397,19 @@ export function loadLearningHistory(customStorage) {
 export function recordLearningHistory(event, customStorage) {
   const storage = resolveStorage(customStorage);
   if (!storage || !event || typeof event.action !== 'string') return false;
-  return safeWrite(storage, LEARNING_HISTORY_KEY, [
-    { ...event, at: new Date().toISOString() }, ...loadLearningHistory(storage),
-  ].slice(0, MAX_LEARNING_HISTORY));
+  const history = [
+    { ...event, at: new Date().toISOString() },
+    ...loadLearningHistory(storage),
+  ].slice(0, MAX_LEARNING_HISTORY);
+  let snapshotsKept = 0;
+  const boundedHistory = history.map((item) => {
+    if (!item.before) return item;
+    snapshotsKept += 1;
+    if (snapshotsKept <= MAX_RESTORABLE_SNAPSHOTS) return item;
+    const { before, ...withoutSnapshot } = item;
+    return withoutSnapshot;
+  });
+  return safeWrite(storage, LEARNING_HISTORY_KEY, boundedHistory);
 }
 export function deleteLearnedKnowledge(id, customStorage) {
   const items = loadLearnedKnowledge(customStorage);
@@ -409,10 +420,13 @@ export function clearLearnedKnowledge(customStorage) {
   const storage = resolveStorage(customStorage);
   if (!storage) return false;
   const keys = [LEARNED_KEY, UNKNOWN_QUESTIONS_KEY];
-  const previous = new Map(keys.map((key) => [key, storage.getItem(key)]));
-  try { keys.forEach((key) => storage.removeItem(key)); return true; }
-  catch {
-    try { previous.forEach((value, key) => value === null ? storage.removeItem(key) : storage.setItem(key, value)); }
+  let previous;
+  try {
+    previous = new Map(keys.map((key) => [key, storage.getItem(key)]));
+    keys.forEach((key) => storage.removeItem(key));
+    return true;
+  } catch {
+    try { previous?.forEach((value, key) => value === null ? storage.removeItem(key) : storage.setItem(key, value)); }
     catch { /* best-effort rollback */ }
     return false;
   }
@@ -447,10 +461,13 @@ export function restoreLearningSnapshot(snapshot, customStorage) {
     [UNKNOWN_QUESTIONS_KEY, JSON.stringify(snapshot.unknown)],
     [LEARNING_HISTORY_KEY, JSON.stringify(snapshot.history)],
   ]);
-  const previous = new Map([...values.keys()].map((key) => [key, storage.getItem(key)]));
-  try { values.forEach((value, key) => storage.setItem(key, value)); return true; }
-  catch {
-    try { previous.forEach((value, key) => value === null ? storage.removeItem(key) : storage.setItem(key, value)); }
+  let previous;
+  try {
+    previous = new Map([...values.keys()].map((key) => [key, storage.getItem(key)]));
+    values.forEach((value, key) => storage.setItem(key, value));
+    return true;
+  } catch {
+    try { previous?.forEach((value, key) => value === null ? storage.removeItem(key) : storage.setItem(key, value)); }
     catch { /* best-effort rollback */ }
     return false;
   }
