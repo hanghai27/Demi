@@ -1,0 +1,170 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import ChatInput from './ChatInput';
+import MessageBubble from './MessageBubble';
+import LearningManager from './LearningManager';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('chat learning interactions', () => {
+  it('prefills /learn and sends only after the user submits the completed command', () => {
+    const onSendMessage = vi.fn();
+    const onDraftChange = vi.fn();
+    render(
+      <ChatInput
+        onSendMessage={onSendMessage}
+        onDraftChange={onDraftChange}
+        draft="/learn Xe máy vượt đèn đỏ? |"
+        onStopGenerating={vi.fn()}
+        isStreaming={false}
+        disabled={false}
+      />
+    );
+
+    const input = screen.getByLabelText('Nhập câu hỏi cho trợ lý AI Demi');
+    expect(input.value).toBe('/learn Xe máy vượt đèn đỏ? |');
+    expect(onSendMessage).not.toHaveBeenCalled();
+
+    fireEvent.change(input, {
+      target: { value: '/learn Xe máy vượt đèn đỏ? | Câu trả lời đã nhập' },
+    });
+    fireEvent.submit(input.closest('form'));
+
+    expect(onSendMessage).toHaveBeenCalledWith(
+      '/learn Xe máy vượt đèn đỏ? | Câu trả lời đã nhập'
+    );
+    expect(onDraftChange).toHaveBeenLastCalledWith('');
+  });
+
+  it('passes the original unknown question metadata to the teach action', () => {
+    const onTeachQuestion = vi.fn();
+    const original = 'Xe máy vượt đèn đỏ trong trường hợp đặc biệt?';
+    render(
+      <MessageBubble
+        message={{
+          id: 'unknown-1',
+          sender: 'bot',
+          text: 'Xin lỗi, mình chưa có thông tin.',
+          time: '08:30',
+          unknownQuestion: original,
+          isStreaming: false,
+        }}
+        onTeachQuestion={onTeachQuestion}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dạy bot câu này' }));
+    expect(onTeachQuestion).toHaveBeenCalledWith(original);
+  });
+});
+
+describe('learning manager interactions', () => {
+  const learned = [{
+    id: 'learn-1',
+    question: 'Xe máy vượt đèn đỏ?',
+    answer: 'Câu trả lời cũ',
+    keywords: ['xe máy', 'vượt đèn đỏ'],
+    status: 'approved',
+  }];
+
+  it('searches and edits a learned question and answer', () => {
+    const onEdit = vi.fn();
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[]}
+        originalCount={20}
+        onEdit={onEdit}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('Tìm câu hỏi, câu trả lời, từ khóa...'), {
+      target: { value: 'vượt đèn đỏ' },
+    });
+    expect(screen.getByText('Xe máy vượt đèn đỏ?')).toBeTruthy();
+
+    fireEvent.click(screen.getByTitle('Sửa'));
+    fireEvent.change(screen.getByLabelText('Câu hỏi'), {
+      target: { value: 'Xe máy đi vào đường cấm?' },
+    });
+    fireEvent.change(screen.getByLabelText('Câu trả lời'), {
+      target: { value: 'Không được đi vào đường cấm.' },
+    });
+    fireEvent.click(screen.getByText('Lưu thay đổi'));
+
+    expect(onEdit).toHaveBeenCalledWith('learn-1', {
+      question: 'Xe máy đi vào đường cấm?',
+      answer: 'Không được đi vào đường cấm.',
+    });
+  });
+
+  it('shows unknown questions and restores a learning-history snapshot', () => {
+    const onRestore = vi.fn();
+    const snapshot = { learned, unknown: [], history: [] };
+    render(
+      <LearningManager
+        learned={[]}
+        unknown={[{ question: 'Câu hỏi chưa biết?', createdAt: '2026-12-01T00:00:00.000Z' }]}
+        history={[{ action: 'delete', question: 'Đã xóa một mục', at: '2026-12-01T00:00:00.000Z', before: snapshot }]}
+        originalCount={20}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={onRestore}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Chưa biết/ }));
+    expect(screen.getByText('Câu hỏi chưa biết?')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Lịch sử/ }));
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    fireEvent.click(screen.getByText('Khôi phục trước thay đổi'));
+    expect(onRestore).toHaveBeenCalledWith(snapshot);
+  });
+
+  it('lets the user choose which answer to keep during export conflict review', () => {
+    const onResolveExport = vi.fn();
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[]}
+        originalCount={20}
+        exportReview={{
+          conflicts: [{
+            entry: learned[0],
+            existing: { id: 'redlight', answer: 'Câu trả lời trong dữ liệu gốc' },
+            reason: 'Câu hỏi có ngữ nghĩa gần giống nhưng câu trả lời khác',
+          }],
+          stats: { original: 20, learned: 1, added: 0, duplicates: 0, conflicts: 1, total: 20 },
+        }}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={onResolveExport}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+
+    const choice = document.querySelector('[data-conflict-index="0"]');
+    fireEvent.change(choice, { target: { value: 'keep_learned' } });
+    fireEvent.click(screen.getByText('Áp dụng và tải JSON'));
+    expect(onResolveExport).toHaveBeenCalledWith(['keep_learned']);
+  });
+});
