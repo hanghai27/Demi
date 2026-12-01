@@ -83,63 +83,15 @@ export default function App() {
   }, [clearAllTimers]);
 
   useEffect(() => {
-    let cancelled = false;
-
-    const loadLatestKnowledge = async () => {
-      try {
-        const response = await fetch(
-          `${import.meta.env.BASE_URL}trafficSafetyData.json?v=${Date.now()}`,
-          { cache: 'no-store' }
-        );
-        if (!response.ok) {
-          throw new Error(`Tải dữ liệu thất bại (${response.status}).`);
-        }
-
-        const latestData = parseKnowledgeFile(await response.text());
-        const latestSignature = JSON.stringify(latestData);
-
-        if (cancelled) {
-          return;
-        }
-
-        setKnowledgeSnapshot({
-          data: latestData,
-          signature: latestSignature,
-        });
-        setLearnedKnowledge(loadLearnedKnowledge());
-        setUnknownQuestions(loadUnknownQuestions());
-        setLearningHistory(loadLearningHistory());
-        setCustomKnowledge(
-          loadCustomKnowledge(
-            undefined,
-            latestSignature,
-            latestData.qaData
-          )
-        );
-      } catch (error) {
-        if (!cancelled) {
-          setCustomKnowledge(
-            loadCustomKnowledge(
-              undefined,
-              BASE_DATA_SIGNATURE,
-              trafficSafetyData.qaData
-            )
-          );
-          setDataLoadError(
-            error instanceof Error ? error.message : 'Lỗi không xác định.'
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setIsDataLoading(false);
-        }
-      }
-    };
-
-    void loadLatestKnowledge();
-    return () => {
-      cancelled = true;
-    };
+    // The bundled JSON is the authoritative offline source. Do not fetch a
+    // non-existent public JSON endpoint or require a network connection.
+    setLearnedKnowledge(loadLearnedKnowledge());
+    setUnknownQuestions(loadUnknownQuestions());
+    setLearningHistory(loadLearningHistory());
+    setCustomKnowledge(
+      loadCustomKnowledge(undefined, BASE_DATA_SIGNATURE, trafficSafetyData.qaData)
+    );
+    setIsDataLoading(false);
   }, []);
 
   // Tránh ghi localStorage ở mỗi nhịp đánh máy; lưu sau khi phản hồi hoàn tất.
