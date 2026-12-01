@@ -13,13 +13,12 @@ const MIGRATION_KEY = 'legacy-learned-migration-v1';
 const PAGE_SIZE = 200;
 let initializationPromise;
 
-export async function initializeLearnedKnowledgeRepository() {
+export async function initializeLearnedKnowledgeRepository({ legacyEntries = loadLearnedKnowledge() } = {}) {
   if (initializationPromise) return initializationPromise;
 
   initializationPromise = (async () => {
     const migration = await getKnowledgeMetadata(MIGRATION_KEY);
     if (!migration?.completed) {
-      const legacyEntries = loadLearnedKnowledge();
       const existingCount = await countKnowledgeRecords('learned');
 
       if (existingCount === 0 && legacyEntries.length > 0) {
@@ -34,9 +33,8 @@ export async function initializeLearnedKnowledgeRepository() {
     }
 
     return getLearnedKnowledgeCount();
-  })().catch((error) => {
+  })().finally(() => {
     initializationPromise = undefined;
-    throw error;
   });
 
   return initializationPromise;
