@@ -61,7 +61,7 @@ test('upgrades an existing version-one index without losing knowledge', async ()
   });
 
   const database = await openKnowledgeDatabase();
-  assert.equal(database.version, 9);
+  assert.equal(database.version, 10);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
     .indexNames.contains('normalizedQuestionSource'), true);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
@@ -124,6 +124,36 @@ test('keeps draft, rejected, and archived knowledge out of published search', as
   assert.equal(draft.some((record) => record.id === 'draft'), false);
   assert.equal(rejected.some((record) => record.id === 'rejected'), false);
   assert.equal(published.some((record) => record.id === 'published'), true);
+});
+
+test('filters text with source-scoped keyset postings and returns stable pages', async () => {
+  await putKnowledgeRecords(Array.from({ length: 620 }, (_, index) => ({
+    id: `page-${String(index).padStart(4, '0')}`,
+    question: `Nội dung chung về an toàn giao thông số ${index}`,
+    answer: index % 3 === 0
+      ? 'Quy tắc ưu tiên người đi bộ tại nơi sang đường.'
+      : 'Nội dung kiểm thử không chứa cụm từ mục tiêu.',
+  })), { source: 'learned', batchSize: 100 });
+
+  const first = await getKnowledgePage({
+    source: 'learned',
+    query: 'ưu tiên người đi bộ',
+    limit: 10,
+  });
+  assert.equal(first.records.length, 10);
+  assert.equal(first.hasMore, true);
+  assert.ok(first.nextCursor);
+
+  const second = await getKnowledgePage({
+    source: 'learned',
+    query: 'ưu tiên người đi bộ',
+    limit: 10,
+    afterId: first.nextCursor,
+  });
+  assert.equal(second.records.length, 10);
+  assert.notEqual(second.records[0].id, first.records[0].id);
+  assert.ok(second.records.every((record) => record.id > first.nextCursor));
+  assert.equal(first.records.some((record) => !record.answer.includes('ưu tiên người đi bộ')), false);
 });
 
 test('stores and retrieves records by exact question, aliases, and indexed tokens', async () => {
