@@ -1,6 +1,6 @@
 export const FALLBACK_MESSAGE = 'Xin lỗi, mình chưa có thông tin về câu hỏi này. Bạn có muốn dạy mình không? Hãy gõ: /learn [câu hỏi] | [câu trả lời]';
 export const MEDIUM_MATCH_MESSAGE = 'Mình tìm thấy một chủ đề gần giống, nhưng chưa đủ chắc chắn để trả lời chính xác. Bạn vui lòng diễn đạt rõ hơn loại phương tiện, hành vi và điều kiện áp dụng nhé.';
-const STOPWORDS = new Set(['la gi','bao nhieu','the nao','o dau','khi nao','toi','ban','cho','hoi','v v','va','hay','cua','co','mot','nhung','cac','thi','voi','ve','trong','nay','do','nao','sao','gi']);
+const STOPWORDS = new Set(['la','gi','bao','nhieu','the','nao','o','dau','khi','toi','ban','cho','hoi','v','v','va','hay','cua','co','mot','nhung','cac','thi','voi','ve','trong','nay','do','sao','hom']);
 const NEGATIONS = ['khong','chua','duoc','khong duoc','chua duoc'];
 const VEHICLES = ['xe may','mo to','xe gan may','xe dap dien','o to','oto','xe tai','xe khach','xe dap','nguoi di bo'];
 const ACTIONS = ['vuot den do','den tin hieu','khong doi mu','doi mu','nong do con','su dung dien thoai','chay qua toc do','di nguoc chieu','cho qua so nguoi','dung do','gay tai nan'];
@@ -34,23 +34,24 @@ function dimensions(text) {
   const v=normalizeVietnamese(text);
   return {vehicles:VEHICLES.filter(x=>v.includes(x)),actions:ACTIONS.filter(x=>v.includes(x)),conditions:CONDITIONS.filter(x=>v.includes(x)),years:[...v.matchAll(YEAR_RE)].map(x=>x[1]),negations:NEGATIONS.filter(x=>new RegExp('(^| )'+x+'( |$)').test(v))};
 }
-function incompatible(a,b) {
+export function areQuestionsCompatible(a,b) {
   const x=dimensions(a),y=dimensions(b);
-  for(const key of ['vehicles','actions','years','conditions'])if(x[key].length&&y[key].length&&!x[key].some(v=>y[key].includes(v)))return true;
-  return x.negations.join('|')!==y.negations.join('|')&&(x.negations.length||y.negations.length);
+  for(const key of ['vehicles','actions','years','conditions'])if(x[key].length&&y[key].length&&(x[key].length!==y[key].length||!x[key].every(v=>y[key].includes(v))))return false;
+  if(x.negations.join('|')!==y.negations.join('|')&&(x.negations.length||y.negations.length))return false;
+  return true;
 }
 export function findBestAnswer(question,entries=[],options={}) {
   if(typeof question!=='string'||!question.trim()||!Array.isArray(entries))return {status:'unknown',answer:FALLBACK_MESSAGE,question};
   let best=null,score=0;
   for(const item of entries){if(!item||typeof item.answer!=='string'||!item.answer.trim())continue;
-    const candidates=[item.question,...(Array.isArray(item.keywords)?item.keywords:[])].filter(Boolean).filter(c=>!incompatible(question,c));if(!candidates.length)continue;
+    const candidates=[item.question,...(Array.isArray(item.keywords)?item.keywords:[])].filter(Boolean).filter(c=>areQuestionsCompatible(question,c));if(!candidates.length)continue;
     const normalizedQuestion=normalizeVietnamese(question);
-    let s=0;for(const c of candidates){const normalizedCandidate=normalizeVietnamese(c);s=Math.max(s,calculateSimilarity(question,c),normalizedQuestion.includes(normalizedCandidate)||normalizedCandidate.includes(normalizedQuestion)?0.82:0);}
+    let s=0;for(const c of candidates){const normalizedCandidate=normalizeVietnamese(c);s=Math.max(s,calculateSimilarity(question,c),normalizedQuestion===normalizedCandidate?1:0);}
     const keys=extractKeywords(question),known=(item.keywords||[]).flatMap(extractKeywords),overlap=keys.filter(k=>known.includes(k)).length/Math.max(1,keys.length);
     s=Math.max(s,s*.72+overlap*.28);if(s>score){score=s;best=item;}
   }
-  if(best&&score>=(options.highThreshold??.48))return {status:'matched',answer:best.answer,entry:best,score,question};
-  if(best&&score>=(options.mediumThreshold??.27))return {status:'ambiguous',answer:MEDIUM_MATCH_MESSAGE,entry:best,score,question};
+  if(best&&score>=(options.highThreshold??.52))return {status:'matched',answer:best.answer,entry:best,score,question};
+  if(best&&score>=(options.mediumThreshold??.34))return {status:'ambiguous',answer:MEDIUM_MATCH_MESSAGE,entry:best,score,question};
   return {status:'unknown',answer:FALLBACK_MESSAGE,question};
 }
 export function findBotResponse(input,entries=[]) { return findBestAnswer(input,entries).answer; }
