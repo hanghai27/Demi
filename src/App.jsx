@@ -23,15 +23,18 @@ import {
   replaceAllLearnedKnowledge,
   saveLearnedKnowledgeRecord,
 } from './storage/learnedKnowledgeRepository.js';
+import {
+  getAllCustomKnowledge,
+  initializeCustomKnowledgeRepository,
+  replaceAllCustomKnowledge,
+} from './storage/customKnowledgeRepository.js';
 import { createKnowledgeSearchClient } from './utils/knowledgeSearchClient.js';
 import { MAX_KNOWLEDGE_PACK_BYTES } from './storage/knowledgePack.js';
 import {
   clearChatHistory,
   getKnowledgeOverrides,
-  loadCustomKnowledge,
   loadChatHistory,
   parseKnowledgeImport,
-  saveCustomKnowledge,
   saveChatHistory,
   loadLearnedKnowledge,
   saveLearnedKnowledge,
@@ -52,6 +55,8 @@ import {
   parseFullBackup,
   restoreFullBackup,
   loadBundledKnowledgeBackup,
+  CUSTOM_KNOWLEDGE_KEY,
+  LEARNED_KEY,
 } from './utils/chatStorage';
 
 const MAX_IMPORT_SIZE_BYTES = 32 * 1024 * 1024;
@@ -64,9 +69,7 @@ export default function App() {
   });
   const { data: knowledgeData, signature: baseDataSignature } =
     knowledgeSnapshot;
-  const [customKnowledge, setCustomKnowledge] = useState(() =>
-    loadCustomKnowledge(undefined, knowledgeSnapshot.signature, knowledgeSnapshot.data.qaData)
-  );
+  const [customKnowledge, setCustomKnowledge] = useState([]);
   const [learnedKnowledge, setLearnedKnowledge] = useState([]);
   const [inputDraft, setInputDraft] = useState('');
   const [showLearningManager, setShowLearningManager] = useState(false);
@@ -116,11 +119,9 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    const custom = loadCustomKnowledge(undefined, baseDataSignature, knowledgeData.qaData);
     const searchClient = createKnowledgeSearchClient();
     searchClientRef.current = searchClient;
 
-    setCustomKnowledge(custom);
     setUnknownQuestions(loadUnknownQuestions());
     setLearningHistory(loadLearningHistory());
 
@@ -140,16 +141,26 @@ export default function App() {
 
     Promise.all([
       replaceKnowledgeSource('bundled', knowledgeData.qaData),
-      replaceKnowledgeSource('custom', custom.map(toRecord)),
+      initializeCustomKnowledgeRepository({
+        baseSignature: baseDataSignature,
+        baseEntries: knowledgeData.qaData,
+      }),
       initializeLearnedKnowledgeRepository(),
     ]).then(async () => {
-      const learned = await getAllLearnedKnowledge();
+      const [custom, learned] = await Promise.all([
+        getAllCustomKnowledge(),
+        getAllLearnedKnowledge(),
+      ]);
       if (cancelled) return;
+      setCustomKnowledge(custom);
       setLearnedKnowledge(learned);
       indexReadyRef.current = true;
     }).catch((error) => {
       console.warn('Demi: IndexedDB chưa sẵn sàng, sẽ dùng tìm kiếm dự phòng.', error);
-      if (!cancelled) setLearnedKnowledge(loadLearnedKnowledge());
+      if (!cancelled) {
+        setCustomKnowledge([]);
+        setLearnedKnowledge(loadLearnedKnowledge());
+      }
     }).finally(() => {
       if (!cancelled) setIsDataLoading(false);
     });
