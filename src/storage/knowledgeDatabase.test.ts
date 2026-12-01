@@ -10,6 +10,8 @@ import {
   openKnowledgeDatabase,
   listKnowledgeRecords,
   normalizeKnowledgeRecord,
+  removeKnowledgePack,
+  replaceKnowledgePack,
   putKnowledgeRecords,
   replaceKnowledgeSource,
   searchKnowledgeCandidates,
@@ -171,6 +173,32 @@ test('retrieves learned exact matches even when bundled records exceed the per-s
       record.answer === 'Lắng nghe, trình bày rõ ý và tôn trọng lượt nói.'),
     true
   );
+});
+
+test('replaces and removes one installed pack without affecting other packs', async () => {
+  await replaceKnowledgePack('communication.vi', [
+    { id: 'greeting', title: 'Chào hỏi', content: 'Chào hỏi phù hợp hoàn cảnh.' },
+  ]);
+  await replaceKnowledgePack('general.vi', [
+    { id: 'gravity', title: 'Trọng lực', content: 'Trọng lực là lực hút giữa các vật có khối lượng.' },
+  ]);
+
+  await replaceKnowledgePack('communication.vi', [
+    { id: 'listening', title: 'Lắng nghe chủ động', content: 'Tập trung vào người nói và xác nhận điều đã hiểu.' },
+  ]);
+
+  const all = await searchKnowledgeCandidates(' ');
+  const communication = await searchKnowledgeCandidates('Lắng nghe chủ động');
+  const oldGreeting = await searchKnowledgeCandidates('Chào hỏi');
+  const general = await searchKnowledgeCandidates('Trọng lực');
+
+  assert.equal(communication.some((record) => record.id === 'communication.vi:listening'), true);
+  assert.equal(oldGreeting.some((record) => record.id === 'communication.vi:greeting'), false);
+  assert.equal(general.some((record) => record.id === 'general.vi:gravity'), true);
+  assert.equal(await removeKnowledgePack('communication.vi'), true);
+  assert.equal((await searchKnowledgeCandidates('Lắng nghe chủ động')).length, 0);
+  assert.equal((await searchKnowledgeCandidates('Trọng lực')).length, 1);
+  assert.equal(all.length >= 0, true);
 });
 
 test('keeps same IDs when question scopes differ across knowledge sources', async () => {
