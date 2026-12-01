@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { normalizeVietnamese } from '../src/utils/chatbotEngine.js';
 
 export const KNOWLEDGE_PACK_SCHEMA_VERSION = 1;
@@ -57,7 +57,7 @@ export function validatePackRecords(records) {
 
     const fingerprint = createHash('sha256')
       .update(normalizeVietnamese(title))
-      .update('\\0')
+      .update('\n')
       .update(normalizeVietnamese(content))
       .digest('hex');
     if (fingerprints.has(fingerprint)) {
@@ -114,7 +114,7 @@ export async function writeKnowledgePack(records, options, outputDirectory) {
     writeFile(path.join(directory, manifest.fileName), jsonl, 'utf8'),
     writeFile(
       path.join(directory, `${manifest.packId}.manifest.json`),
-      `${JSON.stringify(manifest, null, 2)}\\n`,
+      `${JSON.stringify(manifest, null, 2)}\n`,
       'utf8'
     ),
   ]);
@@ -138,13 +138,13 @@ async function main() {
     outputDirectory
   );
   process.stdout.write(
-    `Đã tạo ${result.manifest.recordCount} bản ghi trong ${result.manifest.packId}.jsonl\\nSHA-256: ${result.manifest.sha256}\\nThư mục: ${result.outputDirectory}\\n`
+    `Đã tạo ${result.manifest.recordCount} bản ghi trong ${result.manifest.packId}.jsonl\nSHA-256: ${result.manifest.sha256}\nThư mục: ${result.outputDirectory}\n`
   );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main().catch((error) => {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\\n`);
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;
   });
 }
