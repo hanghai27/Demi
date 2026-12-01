@@ -317,6 +317,34 @@ test('ID-based legacy merge preserves fields not present in an incoming update',
   assert.equal(merged[0].legalNote, original.legalNote);
 });
 
+
+test('choosing a narrower learned legal scope never overwrites a broader multi-vehicle answer', () => {
+  const base = {
+    ...trafficSafetyData,
+    qaData: [{
+      id: 'redlight-all-vehicles',
+      keywords: ['vượt đèn đỏ', 'xe máy vượt đèn đỏ', 'ô tô vượt đèn đỏ'],
+      answer: 'Câu trả lời gốc áp dụng cho nhiều loại phương tiện.',
+      sourceNote: 'Trường gốc phải giữ nguyên.',
+    }],
+  };
+  const learned = [{
+    id: 'learned-motorcycle-redlight',
+    question: 'Mức phạt xe máy vượt đèn đỏ?',
+    keywords: ['xe máy', 'vượt đèn đỏ'],
+    answer: 'Câu trả lời riêng cho xe máy.',
+  }];
+  const report = createKnowledgeExportReport(base, learned);
+  assert.equal(report.conflicts.length, 1);
+
+  const resolved = resolveKnowledgeExportConflicts(base, learned, ['keep_learned']);
+  assert.equal(resolved.conflicts.length, 0);
+  assert.equal(resolved.data.qaData.length, 2);
+  assert.equal(resolved.data.qaData[0].answer, base.qaData[0].answer);
+  assert.equal(resolved.data.qaData[0].sourceNote, base.qaData[0].sourceNote);
+  assert.ok(resolved.data.qaData.some((entry) => entry.answer === learned[0].answer));
+});
+
 test('source JSON root, QA extensions and original record fields survive parsing and export', () => {
   const source = {
     ...trafficSafetyData,
