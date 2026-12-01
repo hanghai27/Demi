@@ -103,6 +103,14 @@ try {
     const searchMs = performance.now() - searchStart;
 
     const quotaAfter = await navigator.storage?.estimate?.();
+    let detailedMemory = null;
+    try {
+      if (typeof performance.measureUserAgentSpecificMemory === 'function') {
+        detailedMemory = await performance.measureUserAgentSpecificMemory();
+      }
+    } catch (error) {
+      detailedMemory = { unavailable: error?.message || String(error) };
+    }
     return {
       benchmark: 'real-browser-indexeddb',
       syntheticDataOnly: true,
@@ -128,7 +136,8 @@ try {
       memory: {
         beforeBytes: memoryBefore,
         afterBytes: memory(),
-        note: 'Chromium performance.memory is non-standard and may be null.',
+        userAgentSpecific: detailedMemory,
+        note: 'Chromium performance.memory is non-standard; measureUserAgentSpecificMemory is included when supported.',
       },
       storage: {
         before: quotaBefore ?? null,
@@ -139,6 +148,7 @@ try {
     };
   }, { total });
 
+  result.nodeProcessMemory = process.memoryUsage();
   await writeFile('browser-knowledge-benchmark.json', JSON.stringify(result, null, 2));
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (result.recordsCounted !== total || result.recordsWritten !== total ||
