@@ -19,7 +19,7 @@ function validateManifest(manifest) {
   if (!Number.isInteger(manifest.recordCount) ||
     manifest.recordCount < 1 ||
     manifest.recordCount > MAX_KNOWLEDGE_PACK_RECORDS) {
-    throw new Error(`Số bản ghi trong gói phải từ 0 đến ${MAX_KNOWLEDGE_PACK_RECORDS}.`);
+    throw new Error(`Số bản ghi trong gói phải từ 1 đến ${MAX_KNOWLEDGE_PACK_RECORDS}.`);
   }
   if (manifest.format !== 'jsonl') {
     throw new Error('Định dạng gói hiện chỉ hỗ trợ JSONL.');
