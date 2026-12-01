@@ -297,6 +297,26 @@ test('malformed localStorage values are handled safely', () => {
 });
 
 
+
+test('ID-based legacy merge preserves fields not present in an incoming update', () => {
+  const original = {
+    ...trafficSafetyData.qaData[0],
+    legalNote: 'Phần mở rộng cần giữ nguyên',
+  };
+  const merged = mergeKnowledgeEntries(
+    [original],
+    [{
+      id: original.id,
+      keywords: ['từ khóa đã cập nhật'],
+      answer: 'Câu trả lời cập nhật',
+    }],
+  );
+
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].answer, 'Câu trả lời cập nhật');
+  assert.equal(merged[0].legalNote, original.legalNote);
+});
+
 test('source JSON root, QA extensions and original record fields survive parsing and export', () => {
   const source = {
     ...trafficSafetyData,
