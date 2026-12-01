@@ -1,7 +1,7 @@
 import { normalizeVietnamese } from '../utils/chatbotEngine.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 4;
+export const KNOWLEDGE_DB_VERSION = 5;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
@@ -38,7 +38,7 @@ export function openKnowledgeDatabase() {
   databasePromise = new Promise((resolve, reject) => {
     const request = indexedDB.open(KNOWLEDGE_DB_NAME, KNOWLEDGE_DB_VERSION);
 
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
       const database = request.result;
       let store;
 
@@ -84,6 +84,28 @@ export function openKnowledgeDatabase() {
       }
       if (!store.indexNames.contains('status')) {
         store.createIndex('status', 'status', { unique: false });
+      }
+
+      // Rebuild the multi-entry token index in-place so searches can match
+      // answer text as well as questions and aliases without a full-store scan.
+      if (event.oldVersion < 5) {
+        const migration = store.openCursor();
+        migration.onsuccess = () => {
+          const cursor = migration.result;
+          if (!cursor) return;
+          const record = cursor.value;
+          const tokenText = normalizeVietnamese([
+            record.question || '',
+            record.answer || '',
+            ...(Array.isArray(record.aliases) ? record.aliases : []),
+            ...(Array.isArray(record.keywords) ? record.keywords : []),
+            record.title || '',
+            ...(Array.isArray(record.tags) ? record.tags : []),
+          ].join(' '));
+          record.tokens = uniqueStrings(tokenText.split(' ').filter((token) => token.length > 1), 500);
+          cursor.update(record);
+          cursor.continue();
+        };
       }
     };
 
@@ -161,7 +183,7 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     100
   );
   const tokens = uniqueStrings(
-    normalizeVietnamese([question, ...aliases, record.title || '', ...(Array.isArray(record.tags) ? record.tags : [])].join(' '))
+    normalizeVietnamese([question, answer, ...aliases, record.title || '', ...(Array.isArray(record.tags) ? record.tags : [])].join(' '))
       .split(' ')
       .filter((token) => token.length > 1),
     300
