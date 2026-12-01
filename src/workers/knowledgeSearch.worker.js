@@ -1,8 +1,7 @@
 import { findBestAnswer } from '../utils/chatbotEngine.js';
 import { searchKnowledgeHybridCandidates } from '../storage/knowledgeDatabase.js';
 import { installKnowledgePack } from '../storage/knowledgePack.js';
-import { installPretrainedEmbeddingModel } from '../storage/pretrainedEmbedding.js';
-import { rebuildPretrainedEmbeddingIndex } from '../storage/knowledgeDatabase.js';
+import { rebuildPretrainedEmbeddingIndex, setKnowledgeMetadata } from '../storage/knowledgeDatabase.js';
 
 self.addEventListener('message', async (event) => {
   const { requestId, type, query, manifest, buffer } = event.data || {};
@@ -10,6 +9,7 @@ self.addEventListener('message', async (event) => {
 
   try {
     if (type === 'install-embedding-model') {
+      const { installPretrainedEmbeddingModel } = await import('../storage/pretrainedEmbedding.js');
       const model = await installPretrainedEmbeddingModel((progress) => {
         self.postMessage({ requestId, progress: { stage: 'download', ...progress } });
       });
@@ -19,6 +19,14 @@ self.addEventListener('message', async (event) => {
           requestId,
           progress: { stage: 'index', ...progress },
         }),
+      });
+      await setKnowledgeMetadata('pretrained-embedding-v1', {
+        ready: true,
+        model: model.model,
+        dtype: model.dtype,
+        dimensions: model.dimensions,
+        indexed: index.processed,
+        installedAt: new Date().toISOString(),
       });
       self.postMessage({ requestId, result: { model, index } });
       return;
