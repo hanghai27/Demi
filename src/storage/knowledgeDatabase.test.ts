@@ -19,6 +19,7 @@ import {
   replaceKnowledgeSource,
   setKnowledgeMetadata,
   searchKnowledgeCandidates,
+  searchKnowledgeVectors,
 } from './knowledgeDatabase.js';
 
 beforeEach(async () => {
@@ -60,7 +61,7 @@ test('upgrades an existing version-one index without losing knowledge', async ()
   });
 
   const database = await openKnowledgeDatabase();
-  assert.equal(database.version, 6);
+  assert.equal(database.version, 7);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
     .indexNames.contains('normalizedQuestionSource'), true);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
@@ -468,4 +469,21 @@ test('uses the token index for answer-text search and stable filtered pagination
   assert.equal(first.hasMore, true);
   assert.deepEqual(second.records.map((record) => record.id), ['c']);
   assert.equal(second.hasMore, false);
+});
+
+
+test('performs local offline vector similarity retrieval from the indexed vector-key postings', async () => {
+  await putKnowledgeRecords([
+    { id: 'helmet', question: 'Đội mũ bảo hiểm khi đi xe máy', answer: 'Chọn mũ đạt chuẩn và cài quai đúng cách.' },
+    { id: 'weather', question: 'Dự báo thời tiết ngày mai', answer: 'Trời có thể có mưa.' },
+  ], { source: 'learned' });
+
+  const results = await searchKnowledgeVectors('mũ bảo hiểm xe máy', {
+    source: 'learned',
+    limit: 10,
+    minScore: -1,
+  });
+  assert.equal(results.length > 0, true);
+  assert.equal(results[0].record.id, 'helmet');
+  assert.equal(results[0].score > 0, true);
 });
