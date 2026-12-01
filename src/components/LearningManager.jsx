@@ -100,10 +100,10 @@ export default function LearningManager({
     setAnswer(item.answer);
   };
 
-  const saveEdit = () => {
+  const saveEdit = async () => {
     if (!question.trim() || !answer.trim()) return;
 
-    const saved = onEdit(editing, {
+    const saved = await onEdit(editing, {
       question: question.trim(),
       answer: answer.trim(),
     });
@@ -112,13 +112,13 @@ export default function LearningManager({
     setEditing(null);
   };
 
-  const deleteItem = (id) => {
-    if (window.confirm('Xóa kiến thức này?')) onDelete(id);
+  const deleteItem = async (id) => {
+    if (window.confirm('Xóa kiến thức này?')) await onDelete(id);
   };
 
-  const clearAll = () => {
+  const clearAll = async () => {
     if (window.confirm('Xóa toàn bộ kiến thức đã học và câu hỏi chưa biết? Lịch sử học được giữ lại để có thể xem và khôi phục.')) {
-      onClearAll();
+      await onClearAll();
     }
   };
 
