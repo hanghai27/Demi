@@ -19,7 +19,6 @@ import { replaceKnowledgeSource } from './storage/knowledgeDatabase.js';
 import {
   getAllLearnedKnowledge,
   getLearnedKnowledgePage,
-  getLearnedKnowledgeCount,
   initializeLearnedKnowledgeRepository,
   removeLearnedKnowledgeRecord,
   replaceAllLearnedKnowledge,
