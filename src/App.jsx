@@ -70,8 +70,10 @@ export default function App() {
   });
   const { data: knowledgeData, signature: baseDataSignature } =
     knowledgeSnapshot;
-  const [customKnowledge, setCustomKnowledge] = useState([]);
-  const [learnedKnowledge, setLearnedKnowledge] = useState([]);
+  const [customKnowledge, setCustomKnowledge] = useState(() =>
+    loadCustomKnowledge(undefined, knowledgeSnapshot.signature, knowledgeSnapshot.data.qaData)
+  );
+  const [learnedKnowledge, setLearnedKnowledge] = useState(() => loadLearnedKnowledge());
   const [inputDraft, setInputDraft] = useState('');
   const [showLearningManager, setShowLearningManager] = useState(false);
   const [unknownQuestions, setUnknownQuestions] = useState(() => loadUnknownQuestions());
