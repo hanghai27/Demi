@@ -11,6 +11,7 @@ import {
   getNextStreamIndex,
   findBestAnswer,
   learnFromCommand,
+  extractKeywords,
 } from './utils/chatbotEngine';
 import {
   clearChatHistory,
@@ -388,9 +389,14 @@ export default function App() {
     if (!window.confirm(`Đã xử lý xung đột.\\nBản ghi gốc: ${stats.original} · Đã học: ${stats.learned} · Mới: ${stats.added} · Trùng: ${stats.duplicates} · Tổng: ${stats.total}\\nTải trafficSafetyData.json?`)) return;
     downloadKnowledgeFile(report.data); setExportReview(null); setShowLearningManager(false);
   };
+  const handleRestoreLearning = (snapshot) => {
+    if(!restoreLearningSnapshot(snapshot)){appendBotReply('Không thể khôi phục dữ liệu học.');return;}
+    setLearnedKnowledge(loadLearnedKnowledge());setUnknownQuestions(loadUnknownQuestions());setLearningHistory(loadLearningHistory());
+    recordLearningHistory({action:'restore',question:'Khôi phục bản sao lưu học tập'});setLearningHistory(loadLearningHistory());
+  };
   const handleEditLearned = (id, patch) => {
     const before=createLearningSnapshot();
-    const next=learnedKnowledge.map(item=>item.id===id?{...item,...patch,keywords: (item.keywords||[])}:item);
+    const next=learnedKnowledge.map(item=>item.id===id?{...item,...patch,keywords: extractKeywords(patch.question)}:item);
     if(!saveLearnedKnowledge(next)){appendBotReply('Không lưu được thay đổi. Hãy kiểm tra dung lượng trình duyệt.');return;}
     setLearnedKnowledge(next); recordLearningHistory({action:'edit',id,question:patch.question,before}); setLearningHistory(loadLearningHistory());
   };
@@ -512,7 +518,7 @@ export default function App() {
         isDataLoading={isDataLoading}
         dataLoadError={dataLoadError}
       />
-      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
+      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
       <input
         ref={knowledgeImportInputRef}
         type="file"
