@@ -167,4 +167,30 @@ describe('learning manager interactions', () => {
     fireEvent.click(screen.getByText('Áp dụng và tải JSON'));
     expect(onResolveExport).toHaveBeenCalledWith(['keep_learned']);
   });
+  it('confirms individual deletion and clear-all actions', () => {
+    const onDelete = vi.fn();
+    const onClearAll = vi.fn();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[]}
+        originalCount={20}
+        onEdit={vi.fn()}
+        onDelete={onDelete}
+        onClearAll={onClearAll}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByTitle('Xóa'));
+    expect(onDelete).toHaveBeenCalledWith('learn-1');
+    fireEvent.click(screen.getByText('Xóa toàn bộ'));
+    expect(onClearAll).toHaveBeenCalledOnce();
+  });
+
 });
