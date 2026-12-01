@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   deleteKnowledgeDatabase,
   getKnowledgeMetadata,
+  putKnowledgeRecord,
   setKnowledgeMetadata,
 } from './knowledgeDatabase.js';
 import {
@@ -38,6 +39,26 @@ test('migrates legacy learned entries once into IndexedDB', async () => {
     imported: 2,
     completedAt: (await getKnowledgeMetadata('legacy-learned-migration-v1')).completedAt,
   });
+});
+
+test('merges missing legacy IDs without overwriting existing IndexedDB records', async () => {
+  await putKnowledgeRecord({
+    id: 'existing',
+    question: 'Bản ghi đã có',
+    answer: 'Dữ liệu IndexedDB mới hơn.',
+  }, { source: 'learned' });
+
+  await initializeLearnedKnowledgeRepository({
+    legacyEntries: [
+      { id: 'existing', question: 'Bản ghi cũ', answer: 'Không được ghi đè.' },
+      { id: 'missing', question: 'Bản ghi còn thiếu', answer: 'Được nhập bổ sung.' },
+    ],
+  });
+
+  const records = await getAllLearnedKnowledge();
+  assert.equal(records.length, 2);
+  assert.equal(records.find((record) => record.id === 'existing').answer, 'Dữ liệu IndexedDB mới hơn.');
+  assert.equal(records.find((record) => record.id === 'missing').answer, 'Được nhập bổ sung.');
 });
 
 test('supports incremental CRUD without rewriting the full learned source', async () => {
