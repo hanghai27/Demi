@@ -20,9 +20,13 @@ export function createKnowledgeSearchClient() {
     );
 
     worker.addEventListener('message', (event) => {
-      const { requestId, result, error } = event.data || {};
+      const { requestId, result, error, progress } = event.data || {};
       const request = pending.get(requestId);
       if (!request) return;
+      if (progress !== undefined) {
+        request.onProgress?.(progress);
+        return;
+      }
       pending.delete(requestId);
       if (error) request.reject(new Error(error));
       else request.resolve(result);
@@ -66,6 +70,20 @@ export function createKnowledgeSearchClient() {
       } catch (error) {
         return Promise.reject(error);
       }
+    },
+
+    async installEmbeddingModel(onProgress) {
+      const activeWorker = getWorker();
+      const requestId = ++nextRequestId;
+      return new Promise((resolve, reject) => {
+        pending.set(requestId, { resolve, reject, onProgress });
+        try {
+          activeWorker.postMessage({ type: 'install-embedding-model', requestId });
+        } catch (error) {
+          pending.delete(requestId);
+          reject(error);
+        }
+      });
     },
 
     async installPack(manifest, file) {
