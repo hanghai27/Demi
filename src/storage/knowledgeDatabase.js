@@ -399,8 +399,8 @@ export async function getKnowledgePage({
 
   const normalizedQuery = normalizeVietnamese(query);
   const range = afterId === null
-    ? IDBKeyRange.bound([source, ''], [source, '\\uffff'])
-    : IDBKeyRange.bound([source, afterId], [source, '\\uffff'], true, false);
+    ? IDBKeyRange.bound([source, ''], [source, '\uffff'])
+    : IDBKeyRange.bound([source, afterId], [source, '\uffff'], true, false);
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
   const completed = transactionResult(transaction);
