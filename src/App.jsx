@@ -348,7 +348,7 @@ export default function App() {
 
     const { original, learned, added, duplicates, skipped, total } = report.stats;
     const confirmed = window.confirm(
-      `Đã xử lý xung đột.\nBản ghi gốc: ${original} · Đã học: ${learned} · Mới: ${added} · Trùng: ${duplicates} · Tổng: ${total}\nTải trafficSafetyData.json?`
+      `Đã xử lý xung đột.\nBản ghi gốc: ${original} · Đã học: ${learned} · Mới: ${added} · Trùng: ${duplicates} · Bỏ qua: ${skipped} · Tổng: ${total}\nTải trafficSafetyData.json?`
     );
     if (!confirmed) return;
 
