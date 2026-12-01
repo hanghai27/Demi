@@ -703,6 +703,7 @@ test('legacy storage and backup validation no longer truncate learned/custom dat
 
   const backup = createFullBackup(trafficSafetyData, storage);
   const parsed = parseFullBackup(JSON.stringify(backup));
-  assert.equal(parsed.storage.custom_learned.length, 1001);
-  assert.equal(parsed.storage[ CUSTOM_KNOWLEDGE_KEY ].length, 501);
+  const parsedStorage = parsed.storage as Record<string, any>;
+  assert.equal(parsedStorage.custom_learned.length, 1001);
+  assert.equal(parsedStorage[CUSTOM_KNOWLEDGE_KEY].length, 501);
 });
