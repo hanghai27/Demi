@@ -341,6 +341,15 @@ function safeWrite(storage, key, value) {
   try { if (!storage) return false; storage.setItem(key, JSON.stringify(value)); return true; }
   catch { return false; }
 }
+function canReplaceStoredValue(storage, key, validator) {
+  try {
+    const raw = storage?.getItem(key);
+    if (raw === null || raw === undefined) return true;
+    return Boolean(validator(JSON.parse(raw)));
+  } catch {
+    return false;
+  }
+}
 function validateLearnedEntries(entries) {
   if (!Array.isArray(entries) || entries.length > MAX_LEARNED_ENTRIES) return null;
   const ids = new Set();
@@ -369,21 +378,29 @@ function validateLearnedEntries(entries) {
 }
 
 function validateUnknownQuestions(items) {
-  if (!Array.isArray(items)) return null;
-  return items.filter((item) => item && typeof item.question === 'string' &&
-    item.question.trim() && (item.createdAt === undefined || typeof item.createdAt === 'string'))
-    .slice(0, MAX_UNKNOWN_QUESTIONS);
+  if (!Array.isArray(items) || items.length > MAX_UNKNOWN_QUESTIONS) return null;
+  if (items.some((item) => !item || typeof item.question !== 'string' ||
+    !item.question.trim() || (item.createdAt !== undefined && typeof item.createdAt !== 'string'))) return null;
+  return items;
+}
+function validateLearningHistory(items) {
+  if (!Array.isArray(items) || items.length > MAX_LEARNING_HISTORY) return null;
+  if (items.some((item) => !item || typeof item !== 'object' || typeof item.action !== 'string')) return null;
+  return items;
 }
 export function loadLearnedKnowledge(customStorage) {
   return validateLearnedEntries(safeRead(resolveStorage(customStorage), LEARNED_KEY, [])) || [];
 }
 export function saveLearnedKnowledge(entries, customStorage) {
   const storage = resolveStorage(customStorage), valid = validateLearnedEntries(entries);
-  return Boolean(storage && valid && safeWrite(storage, LEARNED_KEY, valid));
+  return Boolean(storage && valid &&
+    canReplaceStoredValue(storage, LEARNED_KEY, validateLearnedEntries) &&
+    safeWrite(storage, LEARNED_KEY, valid));
 }
 export function recordUnknownQuestion(question, customStorage) {
   const storage = resolveStorage(customStorage);
-  if (!storage || typeof question !== 'string' || !question.trim()) return false;
+  if (!storage || typeof question !== 'string' || !question.trim() ||
+    !canReplaceStoredValue(storage, UNKNOWN_QUESTIONS_KEY, validateUnknownQuestions)) return false;
   const items = validateUnknownQuestions(safeRead(storage, UNKNOWN_QUESTIONS_KEY, []));
   if (!items) return false;
   const normalized = normalizeVietnamese(question);
@@ -397,12 +414,12 @@ export function loadUnknownQuestions(customStorage) {
 }
 export function loadLearningHistory(customStorage) {
   const value = safeRead(resolveStorage(customStorage), LEARNING_HISTORY_KEY, []);
-  return Array.isArray(value) ? value.filter((item) => item && typeof item === 'object' &&
-    typeof item.action === 'string').slice(0, MAX_LEARNING_HISTORY) : [];
+  return validateLearningHistory(value) || [];
 }
 export function recordLearningHistory(event, customStorage) {
   const storage = resolveStorage(customStorage);
-  if (!storage || !event || typeof event.action !== 'string') return false;
+  if (!storage || !event || typeof event.action !== 'string' ||
+    !canReplaceStoredValue(storage, LEARNING_HISTORY_KEY, validateLearningHistory)) return false;
   const history = [
     { ...event, at: new Date().toISOString() },
     ...loadLearningHistory(storage),
@@ -449,8 +466,11 @@ export function loadLearningSettings(customStorage) {
 }
 export function saveLearningSettings(settings, customStorage) {
   const storage = resolveStorage(customStorage);
+  const validExisting = (value) => value && typeof value === 'object' && !Array.isArray(value);
   return Boolean(storage && settings && typeof settings === 'object' &&
-    !Array.isArray(settings) && safeWrite(storage, LEARNING_SETTINGS_KEY, settings));
+    !Array.isArray(settings) &&
+    canReplaceStoredValue(storage, LEARNING_SETTINGS_KEY, validExisting) &&
+    safeWrite(storage, LEARNING_SETTINGS_KEY, settings));
 }
 export function createLearningSnapshot(customStorage) {
   const history = loadLearningHistory(customStorage).map(({ before, ...event }) => event);
