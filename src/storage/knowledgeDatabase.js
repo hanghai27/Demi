@@ -282,35 +282,57 @@ export async function removeKnowledgePack(packId) {
 export async function searchKnowledgeCandidates(query, {
   limitPerTerm = MAX_SEARCH_CANDIDATES_PER_TERM,
   maxCandidates = 1200,
+  maxIndexedTerms = 6,
 } = {}) {
   const normalizedQuery = normalizeVietnamese(query);
   if (!normalizedQuery) return [];
 
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
-  const completed = transactionResult(transaction);
-  const store = transaction.objectStore(KNOWLEDGE_STORE);
-  const index = store.index('normalizedQuestion');
-  const requests = [
-    requestResult(index.getAll(IDBKeyRange.only(normalizedQuery), limitPerTerm)),
-  ];
-
+  const queryTokens = uniqueStrings(
+    normalizedQuery.split(' ').filter((token) => token.length > 1),
+    12
+  );
+  const readTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const readCompleted = transactionResult(readTransaction);
+  const store = readTransaction.objectStore(KNOWLEDGE_STORE);
+  const exactIndex = store.index('normalizedQuestion');
   const aliasIndex = store.index('normalizedAliases');
-  requests.push(requestResult(aliasIndex.getAll(IDBKeyRange.only(normalizedQuery), limitPerTerm)));
-
-  const queryTokens = uniqueStrings(normalizedQuery.split(' ').filter((token) => token.length > 1), 12);
   const tokenIndex = store.index('tokens');
-  for (const token of queryTokens) {
-    requests.push(requestResult(tokenIndex.getAll(IDBKeyRange.only(token), limitPerTerm)));
-  }
 
-  const groups = await Promise.all(requests);
-  await completed;
+  const exactRequests = [
+    requestResult(exactIndex.getAll(IDBKeyRange.only(normalizedQuery), limitPerTerm)),
+    requestResult(aliasIndex.getAll(IDBKeyRange.only(normalizedQuery), limitPerTerm)),
+  ];
+  const tokenCountRequests = queryTokens.map((token) =>
+    requestResult(tokenIndex.count(IDBKeyRange.only(token))).then((count) => ({ token, count }))
+  );
+
+  const [exactGroups, tokenCounts] = await Promise.all([
+    Promise.all(exactRequests),
+    Promise.all(tokenCountRequests),
+  ]);
+  await readCompleted;
+
+  const rarestTokens = tokenCounts
+    .filter(({ count }) => count > 0)
+    .sort((left, right) => left.count - right.count || left.token.localeCompare(right.token))
+    .slice(0, maxIndexedTerms);
+
+  let tokenGroups = [];
+  if (rarestTokens.length) {
+    const tokenTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const tokenCompleted = transactionResult(tokenTransaction);
+    const index = tokenTransaction.objectStore(KNOWLEDGE_STORE).index('tokens');
+    tokenGroups = await Promise.all(rarestTokens.map(({ token }) =>
+      requestResult(index.getAll(IDBKeyRange.only(token), limitPerTerm))
+    ));
+    await tokenCompleted;
+  }
 
   const byId = new Map();
   const priority = { learned: 3, custom: 2, bundled: 1, pack: 0 };
 
-  for (const record of groups.flat()) {
+  for (const record of [...exactGroups, ...tokenGroups].flat()) {
     if (!record || record.status !== 'approved') continue;
     const existing = byId.get(record.id);
     if (!existing || priority[record.source] > priority[existing.source]) {
