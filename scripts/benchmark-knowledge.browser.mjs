@@ -6,6 +6,17 @@ import { writeFile } from 'node:fs/promises';
 const total = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '1000000', 10);
 const port = Number.parseInt(process.env.DEMI_BENCHMARK_PORT || '4174', 10);
 const url = `http://127.0.0.1:${port}`;
+
+async function stopServer(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGTERM');
+  const stopped = await Promise.race([exited.then(() => true), delay(5000).then(() => false)]);
+  if (!stopped) {
+    child.kill('SIGKILL');
+    await exited;
+  }
+}
 if (!Number.isSafeInteger(total) || total < 1) throw new RangeError('DEMI_BENCHMARK_RECORDS must be positive.');
 
 const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
@@ -158,5 +169,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser?.close();
-  server.kill('SIGTERM');
+  await stopServer(server);
 }
