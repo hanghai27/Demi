@@ -291,7 +291,9 @@ test('malformed localStorage values are handled safely', () => {
  storage.setItem('custom_unknown_questions','{}');
  assert.deepEqual(loadLearnedKnowledge(storage),[]);
  assert.deepEqual(loadUnknownQuestions(storage),[]);
- assert.equal(saveLearnedKnowledge([{id:'ok',question:'Q?',answer:'A'}],storage),true);
+ assert.equal(saveLearnedKnowledge([{id:'ok',question:'Q?',answer:'A'}],storage),false);
+ assert.equal(storage.getItem('custom_learned'),'not json');
+ assert.equal(storage.getItem('custom_unknown_questions'),'{}');
 });
 
 
