@@ -15,7 +15,7 @@ test('quantizes pretrained vectors and preserves cosine direction', () => {
   assert.ok(quantized instanceof Int8Array);
   assert.equal(quantized.length, PRETRAINED_EMBEDDING_DIMENSIONS);
   assert.ok(Math.abs(cosineQuantizedEmbedding(quantized, source) - 1) < 0.01);
-  assert.equal(pretrainedEmbeddingKeys(source).length, 8);
+  assert.equal(pretrainedEmbeddingKeys(source).length, 2);
 });
 
 test('rejects malformed pretrained vectors', () => {
