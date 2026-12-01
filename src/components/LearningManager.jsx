@@ -261,11 +261,11 @@ export default function LearningManager({
                   <button
                     type="button"
                     onClick={onInstallEmbeddingModel}
-                    disabled={!onInstallEmbeddingModel || ['downloading', 'indexing'].includes(embeddingState.status) || embeddingState.status === 'ready'}
+                    disabled={!onInstallEmbeddingModel || ['downloading', 'indexing'].includes(embeddingState.status)}
                     className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {embeddingState.status === 'ready'
-                      ? 'Mô hình đã cài'
+                      ? 'Cập nhật / lập lại chỉ mục'
                       : embeddingState.status === 'downloading'
                         ? 'Đang tải mô hình…'
                         : embeddingState.status === 'indexing'
