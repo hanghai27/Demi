@@ -372,6 +372,29 @@ test('rejects learned entries that are not approved', () => {
   assert.deepEqual(loadLearnedKnowledge(storage), []);
 });
 
+
+test('rejects malformed legal source URLs and effective dates on JSON import', () => {
+  const badUrl = {
+    ...trafficSafetyData,
+    legalSources: [{
+      ...trafficSafetyData.legalSources[0],
+      id: 'bad-url',
+      url: 'file:///local-law.pdf',
+    }],
+  };
+  assert.throws(() => parseKnowledgeFile(JSON.stringify(badUrl)), /URL HTTP\(S\)/);
+
+  const badDate = {
+    ...trafficSafetyData,
+    legalSources: [{
+      ...trafficSafetyData.legalSources[0],
+      id: 'bad-date',
+      effectiveDate: '15-08-2026',
+    }],
+  };
+  assert.throws(() => parseKnowledgeFile(JSON.stringify(badDate)), /ngày hiệu lực/);
+});
+
 test('source JSON root, QA extensions and original record fields survive parsing and export', () => {
   const source = {
     ...trafficSafetyData,
