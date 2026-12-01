@@ -10,6 +10,7 @@ export const KNOWLEDGE_BATCH_SIZE = 250;
 export const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
 
 let databasePromise;
+let pretrainedEmbeddingMetadataPromise;
 
 function requestResult(request) {
   return new Promise((resolve, reject) => {
@@ -272,7 +273,7 @@ async function addCachedPretrainedEmbeddings(records, knownMetadata = null) {
 }
 
 async function addCachedPretrainedEmbeddingsInBatches(records, batchSize = 16) {
-  const metadata = await getKnowledgeMetadata('pretrained-embedding-v1');
+  const metadata = await getPretrainedEmbeddingMetadata();
   if (!metadata?.ready) return;
   for (let offset = 0; offset < records.length; offset += batchSize) {
     await addCachedPretrainedEmbeddings(records.slice(offset, offset + batchSize), metadata);
@@ -300,7 +301,7 @@ export async function putKnowledgeRecords(records, {
   }
 
   const database = await openKnowledgeDatabase();
-  const pretrainedMetadata = await getKnowledgeMetadata('pretrained-embedding-v1');
+  const pretrainedMetadata = await getPretrainedEmbeddingMetadata();
   let written = 0;
 
   for (let offset = 0; offset < normalized.length; offset += batchSize) {
@@ -348,6 +349,11 @@ export async function getKnowledgeMetadata(key) {
   const value = await requestResult(request);
   await completed;
   return value?.value;
+}
+
+async function getPretrainedEmbeddingMetadata() {
+  pretrainedEmbeddingMetadataPromise ??= getKnowledgeMetadata('pretrained-embedding-v1').catch(() => null);
+  return pretrainedEmbeddingMetadataPromise;
 }
 
 export async function setKnowledgeMetadata(key, value) {
@@ -587,7 +593,7 @@ async function searchPretrainedKnowledgeVectors(query, {
   minScore,
 }) {
   try {
-    const metadata = await getKnowledgeMetadata('pretrained-embedding-v1');
+    const metadata = await getPretrainedEmbeddingMetadata();
     if (!metadata?.ready) return null;
     const embedding = await import('./pretrainedEmbedding.js');
     const [queryVector] = await embedding.embedTextsPretrained([query]);
