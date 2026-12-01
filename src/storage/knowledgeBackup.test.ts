@@ -56,20 +56,19 @@ test('rejects a corrupted chunk checksum without changing active knowledge', asy
     { id: 'keep', question: 'Dữ liệu đang dùng', answer: 'Không được mất.' },
   ], { source: 'learned' });
   const backup = await backupText();
-  const corrupted = backup.replace('Trả lời', 'Nội dung bị sửa');
+  const corrupted = backup.replace('Không được mất.', 'Nội dung bị sửa.');
   await assert.rejects(stageKnowledgeRestore(new Blob([corrupted])), /Checksum|Manifest/);
   assert.equal(await countKnowledgeRecords('learned'), 1);
   assert.equal((await searchKnowledgeCandidates('Dữ liệu đang dùng')).length, 1);
 });
 
 test('restores an empty snapshot without leaving old records', async () => {
+  const emptyBackup = await backupText();
   await putKnowledgeRecords([
     { id: 'old', question: 'Kiến thức cũ', answer: 'Cũ.' },
   ], { source: 'learned' });
-  const emptyBackup = await backupText();
   const staged = await stageKnowledgeRestore(new Blob([emptyBackup]));
-  assert.equal(staged.records, 1);
-  // The backup contains the existing record; it is a valid full snapshot.
+  assert.equal(staged.records, 0);
   await commitStagedKnowledgeRestore(staged.restoreId);
-  assert.equal(await countKnowledgeRecords('learned'), 1);
+  assert.equal(await countKnowledgeRecords(), 0);
 });
