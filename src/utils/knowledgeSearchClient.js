@@ -56,6 +56,28 @@ export function createKnowledgeSearchClient() {
       }
     },
 
+    async installPack(manifest, file) {
+      if (!file || typeof file.arrayBuffer !== 'function') {
+        throw new TypeError('Tệp gói kiến thức không hợp lệ.');
+      }
+      const activeWorker = getWorker();
+      const requestId = ++nextRequestId;
+      const buffer = await file.arrayBuffer();
+
+      return new Promise((resolve, reject) => {
+        pending.set(requestId, { resolve, reject });
+        try {
+          activeWorker.postMessage(
+            { type: 'install-pack', requestId, manifest, buffer },
+            [buffer]
+          );
+        } catch (error) {
+          pending.delete(requestId);
+          reject(error);
+        }
+      });
+    },
+
     dispose() {
       worker?.terminate();
       worker = null;
