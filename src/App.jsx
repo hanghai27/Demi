@@ -149,6 +149,7 @@ export default function App() {
       indexReadyRef.current = true;
     }).catch((error) => {
       console.warn('Demi: IndexedDB chưa sẵn sàng, sẽ dùng tìm kiếm dự phòng.', error);
+      if (!cancelled) setLearnedKnowledge(loadLearnedKnowledge());
     }).finally(() => {
       if (!cancelled) setIsDataLoading(false);
     });
