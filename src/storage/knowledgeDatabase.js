@@ -525,6 +525,9 @@ export async function searchKnowledgeCandidates(query, {
 }
 
 
+/**
+ * @param {{ source?: 'bundled' | 'custom' | 'learned' | 'pack' | null, limit?: number, candidateLimit?: number, minScore?: number }} options
+ */
 export async function searchKnowledgeVectors(query, {
   source = null,
   limit = 20,
