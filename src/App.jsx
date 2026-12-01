@@ -596,7 +596,7 @@ export default function App() {
       return false;
     }
     setLearnedKnowledge(next);
-    replaceKnowledgeSource('learned', next).catch((error) => console.warn('Không đồng bộ được chỉ mục kiến thức đã học.', error));
+    void syncKnowledgeSource('learned', next);
     const historySaved = recordLearningHistory({ action: 'edit', id, question, before });
     setLearningHistory(loadLearningHistory());
     if (!historySaved) appendBotReply('Đã lưu kiến thức nhưng không ghi được lịch sử thao tác.');
