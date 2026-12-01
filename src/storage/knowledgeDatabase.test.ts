@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import {
   countKnowledgeRecords,
   deleteKnowledgeDatabase,
+  KNOWLEDGE_DB_NAME,
+  KNOWLEDGE_STORE,
+  openKnowledgeDatabase,
   listKnowledgeRecords,
   normalizeKnowledgeRecord,
   putKnowledgeRecords,
@@ -13,6 +16,51 @@ import {
 
 beforeEach(async () => {
   await deleteKnowledgeDatabase();
+});
+
+test('upgrades an existing version-one index without losing knowledge', async () => {
+  await new Promise((resolve, reject) => {
+    const request = indexedDB.open(KNOWLEDGE_DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      const store = request.result.createObjectStore(KNOWLEDGE_STORE, {
+        keyPath: ['source', 'id'],
+      });
+      store.createIndex('source', 'source', { unique: false });
+      store.createIndex('normalizedQuestion', 'normalizedQuestion', { unique: false });
+      store.createIndex('normalizedAliases', 'normalizedAliases', { unique: false, multiEntry: true });
+      store.createIndex('tokens', 'tokens', { unique: false, multiEntry: true });
+      store.createIndex('categoryId', 'categoryId', { unique: false });
+      store.createIndex('packId', 'packId', { unique: false });
+      store.createIndex('status', 'status', { unique: false });
+      store.put({
+        id: 'legacy-indexed',
+        source: 'learned',
+        question: 'Kiến thức đã có từ phiên bản cũ',
+        answer: 'Không bị mất sau khi nâng cấp.',
+        normalizedQuestion: 'kien thuc da co tu phien ban cu',
+        normalizedAliases: [],
+        tokens: ['kien', 'thuc', 'phien', 'ban', 'cu'],
+        categoryId: 'general',
+        packId: null,
+        status: 'approved',
+      });
+    };
+    request.onsuccess = () => {
+      request.result.close();
+      resolve();
+    };
+    request.onerror = () => reject(request.error);
+  });
+
+  const database = await openKnowledgeDatabase();
+  assert.equal(database.version, 2);
+  assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
+    .indexNames.contains('normalizedQuestionSource'), true);
+  assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
+    .indexNames.contains('normalizedQuestion'), false);
+
+  const results = await searchKnowledgeCandidates('Kiến thức đã có từ phiên bản cũ');
+  assert.equal(results.some((record) => record.id === 'legacy-indexed'), true);
 });
 
 test('normalizes a knowledge record without requiring extracted keywords', () => {
