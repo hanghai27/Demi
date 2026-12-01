@@ -525,21 +525,25 @@ export default function App() {
     window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
   };
 
-  const getExportEntries = () => [
-    ...learnedKnowledge,
-    ...customKnowledge.map((item) => ({
-      id: item.id,
-      question: (item.keywords || []).join(' '),
-      keywords: item.keywords || [],
-      answer: item.answer,
-    })),
-  ];
+  const getExportEntries = async () => {
+    const [learnedEntries, customEntries] = await Promise.all([
+      getAllLearnedKnowledge(),
+      getAllCustomKnowledge(),
+    ]);
+    return [
+      ...learnedEntries,
+      ...customEntries.map((item) => ({
+        id: item.id,
+        question: (item.keywords || []).join(' '),
+        keywords: item.keywords || [],
+        answer: item.answer,
+      })),
+    ];
+  };
 
-  const exportKnowledge = () => {
-    const report = createKnowledgeExportReport(
-      knowledgeData,
-      getExportEntries()
-    );
+  const exportKnowledge = async () => {
+    const entries = await getExportEntries();
+    const report = createKnowledgeExportReport(knowledgeData, entries);
 
     if (report.conflicts.length > 0) {
       setExportReview(report);
@@ -565,12 +569,9 @@ export default function App() {
     return true;
   };
 
-  const resolveExport = (choices) => {
-    const report = resolveKnowledgeExportConflicts(
-      knowledgeData,
-      getExportEntries(),
-      choices
-    );
+  const resolveExport = async (choices) => {
+    const entries = await getExportEntries();
+    const report = resolveKnowledgeExportConflicts(knowledgeData, entries, choices);
 
     if (report.conflicts.length > 0) {
       setExportReview(report);
@@ -745,9 +746,9 @@ export default function App() {
     knowledgeImportInputRef.current?.click();
   };
 
-  const handleExportButtonClick = () => {
+  const handleExportButtonClick = async () => {
     try {
-      if (exportKnowledge()) {
+      if (await exportKnowledge()) {
         appendBotReply(
           'Đã xuất tệp trafficSafetyData.json. Hãy kiểm tra nội dung trước khi cập nhật dự án.'
         );
