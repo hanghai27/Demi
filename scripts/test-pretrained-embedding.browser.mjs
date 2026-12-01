@@ -61,6 +61,38 @@ try {
       'Cây xanh cần được tưới nước đều đặn vào buổi sáng để phát triển.',
     ];
     const vectors = await model.embedTextsPretrained(texts);
+    const database = await import('/src/storage/knowledgeDatabase.js');
+    await database.deleteKnowledgeDatabase();
+    await database.setKnowledgeMetadata('pretrained-embedding-v1', {
+      ready: true,
+      model: installed.model,
+      dtype: installed.dtype,
+      dimensions: installed.dimensions,
+    });
+    await database.putKnowledgeRecords([
+      {
+        id: 'helmet-rule-1',
+        question: 'Quy định đội mũ bảo hiểm xe máy',
+        answer: texts[0],
+      },
+      {
+        id: 'helmet-rule-2',
+        question: 'Bắt buộc đội mũ bảo hiểm khi đi xe máy',
+        answer: texts[1],
+      },
+      {
+        id: 'tree-care',
+        question: 'Cách chăm sóc cây xanh',
+        answer: texts[2],
+      },
+    ], { source: 'learned' });
+    const vectorResults = await database.searchKnowledgeVectors(texts[0], {
+      source: 'learned',
+      limit: 5,
+      candidateLimit: 100,
+      minScore: -1,
+    });
+    const vectorSearchIds = vectorResults.map((item) => item.record.id);
     const cosine = (left, right) => left.reduce((sum, value, index) => sum + value * right[index], 0);
     const relatedCosine = cosine(vectors[0], vectors[1]);
     const unrelatedCosine = cosine(vectors[0], vectors[2]);
@@ -70,6 +102,7 @@ try {
       dimensions: vectors.map((vector) => vector.length),
       relatedCosine,
       unrelatedCosine,
+      vectorSearchIds,
       storage: await navigator.storage?.estimate?.() ?? null,
       userAgent: navigator.userAgent,
     };
@@ -79,6 +112,8 @@ try {
   assert.ok(Number.isFinite(online.relatedCosine) && Number.isFinite(online.unrelatedCosine));
   assert.ok(online.relatedCosine > online.unrelatedCosine,
     'Vietnamese semantically related sentences should rank above unrelated text');
+  assert.equal(online.vectorSearchIds[0], 'helmet-rule-1',
+    'Indexed pretrained Vector Search should rank the matching safety record first');
 
   await context.route('**/*', async (route) => {
     const requestUrl = route.request().url();
@@ -95,19 +130,28 @@ try {
       'Người đi xe máy phải đội mũ bảo hiểm.',
       'Một câu kiểm tra mô hình đã cache.',
     ]);
+    const database = await import('/src/storage/knowledgeDatabase.js');
+    const vectorResults = await database.searchKnowledgeVectors(
+      'Người điều khiển xe mô tô phải đội mũ bảo hiểm đúng quy chuẩn khi tham gia giao thông.',
+      { source: 'learned', limit: 5, candidateLimit: 100, minScore: -1 }
+    );
     return {
       available: Array.isArray(vectors),
       dimensions: vectors?.map((vector) => vector.length) ?? [],
+      vectorSearchIds: vectorResults.map((item) => item.record.id),
     };
   });
   assert.equal(offline.available, true, 'Cached model must load with all external network requests blocked');
   assert.deepEqual(offline.dimensions, [384, 384]);
+  assert.equal(offline.vectorSearchIds[0], 'helmet-rule-1',
+    'Pretrained vector search must still work with all external requests blocked');
 
   const report = {
     benchmark: 'real-chromium-pretrained-embedding',
     model: online.installed,
     onlineValidation: {
       dimensions: online.dimensions,
+      vectorSearchIds: online.vectorSearchIds,
       relatedCosine: online.relatedCosine,
       unrelatedCosine: online.unrelatedCosine,
       semanticOrderingPassed: online.relatedCosine > online.unrelatedCosine,
@@ -116,6 +160,7 @@ try {
       externalNetworkBlocked: true,
       cachedModelLoaded: offline.available,
       dimensions: offline.dimensions,
+      vectorSearchIds: offline.vectorSearchIds,
     },
     storage: online.storage,
     userAgent: online.userAgent,
