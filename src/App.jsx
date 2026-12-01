@@ -187,7 +187,8 @@ export default function App() {
           sender: 'bot',
           text: fullText.slice(0, cursor),
           time: timestamp,
-          isStreaming: cursor < fullText.length,\n          ...metadata,
+          isStreaming: cursor < fullText.length,
+          ...metadata,
         },
       ]);
 
