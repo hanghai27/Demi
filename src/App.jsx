@@ -234,7 +234,7 @@ export default function App() {
       ...loadLearningSettings(),
       learningCount: nextLearningCount,
     });
-    if (countSaved) setLearningCount(nextLearningCount);
+    setLearningCount(nextLearningCount);
     const historySaved = recordLearningHistory({
       action: result.updated ? 'update' : 'learn',
       id: result.entry.id,
@@ -245,10 +245,13 @@ export default function App() {
     const successMessage = result.updated
       ? 'Đã cập nhật kiến thức đã học thành công.'
       : 'Đã học câu hỏi mới thành công! Kiến thức được sử dụng ngay.';
+    const persistenceWarnings = [];
+    if (!historySaved) persistenceWarnings.push('không lưu được lịch sử thao tác');
+    if (!countSaved) persistenceWarnings.push('không lưu được bộ đếm lượt học');
     appendBotReply(
-      historySaved
-        ? successMessage
-        : `${successMessage} Lưu ý: trình duyệt không lưu được lịch sử thao tác.`
+      persistenceWarnings.length
+        ? `${successMessage} Lưu ý: ${persistenceWarnings.join(' và ')}.`
+        : successMessage
     );
   };
 
