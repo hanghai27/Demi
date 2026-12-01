@@ -104,8 +104,18 @@ export function getQuestionDimensions(text) {
     conditions.push('underage_unspecified');
   }
 
+  const vehicles = collectTerms(value, VEHICLE_TERMS);
+  // Keep the most specific vehicle class when a phrase also contains a broader class.
+  if (vehicles.includes('truck') || vehicles.includes('bus')) {
+    vehicles.splice(vehicles.indexOf('car'), vehicles.includes('car') ? 1 : 0);
+  }
+  if (vehicles.includes('electric_bicycle')) {
+    const index = vehicles.indexOf('bicycle');
+    if (index >= 0) vehicles.splice(index, 1);
+  }
+
   return {
-    vehicles: collectTerms(value, VEHICLE_TERMS),
+    vehicles,
     actions: collectTerms(value, ACTION_TERMS),
     conditions,
     years: [...new Set([...value.matchAll(YEAR_RE)].map((match) => match[1]))],
