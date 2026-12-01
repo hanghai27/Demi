@@ -14,12 +14,11 @@ const PAGE_SIZE = 200;
 let initializationPromise;
 
 /**
- * @param {{ legacyEntries?: Array<{ id: string, [key: string]: unknown }>, baseSignature?: string, baseEntries?: Array<Record<string, unknown>> }} [options]
+ * @param {{ legacyEntries?: Array<{ id: string, [key: string]: unknown }>, baseSignature?: string }} [options]
  */
 export async function initializeCustomKnowledgeRepository({
   legacyEntries,
   baseSignature,
-  baseEntries = [],
 } = {}) {
   if (initializationPromise) return initializationPromise;
 
@@ -27,7 +26,7 @@ export async function initializeCustomKnowledgeRepository({
     const migration = await getKnowledgeMetadata(MIGRATION_KEY);
     if (!migration?.completed) {
       const entriesToMigrate = legacyEntries
-        ?? loadCustomKnowledge(undefined, baseSignature, baseEntries);
+        ?? loadCustomKnowledge(undefined, baseSignature);
       const existing = entriesToMigrate.length
         ? await getKnowledgeRecordsByIds(
           entriesToMigrate.map((entry) => entry.id),

@@ -1,13 +1,31 @@
 import { findBestAnswer } from '../utils/chatbotEngine.js';
 import { searchKnowledgeHybridCandidates } from '../storage/knowledgeDatabase.js';
 import { installKnowledgePack } from '../storage/knowledgePack.js';
-import { rebuildPretrainedEmbeddingIndex, setKnowledgeMetadata } from '../storage/knowledgeDatabase.js';
+import {
+  clearPretrainedEmbeddingIndex,
+  rebuildPretrainedEmbeddingIndex,
+  setKnowledgeMetadata,
+} from '../storage/knowledgeDatabase.js';
 
 self.addEventListener('message', async (event) => {
   const { requestId, type, query, manifest, buffer } = event.data || {};
-  if (type !== 'search' && type !== 'install-pack' && type !== 'install-embedding-model') return;
+  if (type !== 'search' && type !== 'install-pack' &&
+    type !== 'install-embedding-model' && type !== 'remove-embedding-model') return;
 
   try {
+    if (type === 'remove-embedding-model') {
+      const index = await clearPretrainedEmbeddingIndex({
+        onProgress: (progress) => self.postMessage({
+          requestId,
+          progress: { stage: 'remove-index', ...progress },
+        }),
+      });
+      const { removePretrainedEmbeddingModel } = await import('../storage/pretrainedEmbedding.js');
+      const cache = await removePretrainedEmbeddingModel();
+      self.postMessage({ requestId, result: { index, cache } });
+      return;
+    }
+
     if (type === 'install-embedding-model') {
       const { installPretrainedEmbeddingModel } = await import('../storage/pretrainedEmbedding.js');
       const model = await installPretrainedEmbeddingModel((progress) => {

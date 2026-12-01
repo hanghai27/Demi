@@ -86,6 +86,20 @@ export function createKnowledgeSearchClient() {
       });
     },
 
+    async removeEmbeddingModel(onProgress) {
+      const activeWorker = getWorker();
+      const requestId = ++nextRequestId;
+      return new Promise((resolve, reject) => {
+        pending.set(requestId, { resolve, reject, onProgress });
+        try {
+          activeWorker.postMessage({ type: 'remove-embedding-model', requestId });
+        } catch (error) {
+          pending.delete(requestId);
+          reject(error);
+        }
+      });
+    },
+
     async installPack(manifest, file) {
       if (!file || typeof file.arrayBuffer !== 'function') {
         throw new TypeError('Tệp gói kiến thức không hợp lệ.');

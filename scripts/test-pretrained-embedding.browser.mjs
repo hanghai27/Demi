@@ -28,7 +28,9 @@ try {
     try {
       const response = await fetch(url);
       if (response.ok) { ready = true; break; }
-    } catch {}
+    } catch {
+      // The local server may still be starting; retry on the next interval.
+    }
     await delay(500);
   }
   if (!ready) throw new Error('Timed out waiting for Vite model-test server.');

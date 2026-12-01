@@ -44,7 +44,7 @@ export default function ChatSidebar({
             type="button"
             onClick={onCloseMobile}
             aria-label="Đóng thanh bên"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition-colors hover:bg-white/10 hover:text-white md:hidden"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition-colors hover:bg-white/10 hover:text-white lg:hidden"
           >
             <X className="h-4 w-4" />
           </button>
@@ -99,7 +99,7 @@ export default function ChatSidebar({
       {/* Desktop Sidebar */}
       <aside
         aria-label="Thanh điều hướng trợ lý AI"
-        className="hidden w-72 shrink-0 md:block lg:w-80"
+        className="hidden w-72 shrink-0 lg:block xl:w-80"
       >
         {sidebarContent}
       </aside>
@@ -107,7 +107,7 @@ export default function ChatSidebar({
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-50 flex md:hidden"
+          className="fixed inset-0 z-50 flex lg:hidden"
           role="dialog"
           aria-modal="true"
           aria-label="Menu gợi ý câu hỏi"

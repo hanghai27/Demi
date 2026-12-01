@@ -8,11 +8,9 @@ import {
   CUSTOM_KNOWLEDGE_BASE_KEY,
   CUSTOM_KNOWLEDGE_KEY,
   LEARNING_SETTINGS_KEY,
-  BASE_DATA_BACKUP_KEY,
   createFullBackup,
   parseFullBackup,
   restoreFullBackup,
-  loadBundledKnowledgeBackup,
   clearChatHistory,
   createKnowledgeExport,
   getKnowledgeOverrides,
@@ -144,11 +142,11 @@ test('base signature changes preserve existing user overrides and learned entrie
   const savedEntries = [oldOverride, learnedEntry];
 
   assert.equal(saveCustomKnowledge(savedEntries, storage), true);
-  assert.deepEqual(loadCustomKnowledge(storage, 'base-v1', [oldOverride]), savedEntries);
+  assert.deepEqual(loadCustomKnowledge(storage, 'base-v1'), savedEntries);
   assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_BASE_KEY), 'base-v1');
 
-  assert.deepEqual(loadCustomKnowledge(storage, 'base-v2', [oldOverride]), savedEntries);
-  assert.deepEqual(loadCustomKnowledge(storage, 'base-v3', [oldOverride, learnedEntry]), savedEntries);
+  assert.deepEqual(loadCustomKnowledge(storage, 'base-v2'), savedEntries);
+  assert.deepEqual(loadCustomKnowledge(storage, 'base-v3'), savedEntries);
   assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_KEY), JSON.stringify(savedEntries));
   assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_BASE_KEY), 'base-v3');
 });
@@ -607,7 +605,6 @@ test('full backup exports all offline data in one versioned JSON and restores it
   assert.equal(loadUnknownQuestions(storage)[0].question, 'Câu chưa biết?');
   assert.equal(loadLearningHistory(storage)[0].question, 'Câu hỏi được dạy?');
   assert.equal(loadLearningSettings(storage).learningCount, 12);
-  assert.deepEqual(loadBundledKnowledgeBackup(null, storage), trafficSafetyData);
 });
 
 test('full backup uses authoritative IndexedDB overrides instead of stale or malformed localStorage mirrors', () => {
@@ -661,13 +658,25 @@ test('full backup restore rolls back all earlier storage writes on quota failure
   const backing = createMemoryStorage();
   backing.setItem('custom_learned', JSON.stringify([{ id: 'old', question: 'Cũ?', answer: 'Cũ.' }]));
   backing.setItem(CHAT_STORAGE_KEY, JSON.stringify([{ id: 'old-chat', sender: 'user', text: 'Cũ', time: '08:00' }]));
-  const backup = createFullBackup(trafficSafetyData, createMemoryStorage());
+  backing.setItem(CUSTOM_KNOWLEDGE_KEY, JSON.stringify([{
+    id: 'old-custom',
+    keywords: ['dữ liệu cũ'],
+    answer: 'Câu trả lời cũ.',
+  }]));
+  const backupStorage = createMemoryStorage();
+  saveChatHistory([{ id: 'new-chat', sender: 'user', text: 'Mới', time: '09:00' }], backupStorage);
+  saveCustomKnowledge([{
+    id: 'new-custom',
+    keywords: ['dữ liệu mới'],
+    answer: 'Câu trả lời mới.',
+  }], backupStorage);
+  const backup = createFullBackup(trafficSafetyData, backupStorage);
   let failOnce = true;
   const storage = {
     getItem: (key: string) => backing.getItem(key),
     removeItem: (key: string) => backing.removeItem(key),
     setItem: (key: string, value: string) => {
-      if (key === BASE_DATA_BACKUP_KEY && failOnce) {
+      if (key === CUSTOM_KNOWLEDGE_KEY && failOnce) {
         failOnce = false;
         throw new Error('simulated quota error');
       }
@@ -677,7 +686,7 @@ test('full backup restore rolls back all earlier storage writes on quota failure
   assert.equal(restoreFullBackup(backup, storage), false);
   assert.equal(loadLearnedKnowledge(backing)[0].id, 'old');
   assert.equal(loadChatHistory(backing)[0].id, 'old-chat');
-  assert.equal(backing.getItem(BASE_DATA_BACKUP_KEY), null);
+  assert.equal(loadCustomKnowledge(backing)[0].id, 'old-custom');
 });
 
 

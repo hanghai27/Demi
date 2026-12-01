@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import {
   ArrowUpRight,
+  BookOpen,
   Download,
   Menu,
   PackageOpen,
@@ -48,15 +49,15 @@ export default function ChatWindow({
   const hasHistory = messages.length > 0 || isTyping || isStreaming;
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col bg-slate-100">
+    <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-slate-100">
       {/* Header gọn tập trung vào Trợ lý AI */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 sm:px-6">
+      <header className="flex shrink-0 flex-col gap-2 border-b border-slate-200 bg-white px-3 py-2 sm:px-4 xl:h-14 xl:flex-row xl:items-center xl:justify-between xl:gap-3 xl:px-6 xl:py-0">
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
             onClick={onOpenMobileSidebar}
             aria-label="Mở danh sách chủ đề gợi ý"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-700 transition-colors hover:bg-slate-100 md:hidden"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-700 transition-colors hover:bg-slate-100 lg:hidden"
           >
             <Menu className="h-4 w-4" />
           </button>
@@ -72,10 +73,10 @@ export default function ChatWindow({
             onClick={onImportKnowledge}
             disabled={knowledgeActionsDisabled}
             aria-label="Import dữ liệu JSON"
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 sm:px-3"
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 lg:px-3"
           >
             <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Import</span>
+          <span className="hidden xl:inline">Import</span>
           </button>
           {onImportKnowledgePack && (
             <button
@@ -83,39 +84,40 @@ export default function ChatWindow({
               onClick={onImportKnowledgePack}
               disabled={knowledgeActionsDisabled}
               aria-label="Cài gói kiến thức offline"
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 sm:px-3"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 lg:px-3"
             >
               <PackageOpen className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Gói kiến thức</span>
+              <span className="hidden xl:inline">Gói kiến thức</span>
             </button>
           )}
           <button
             type="button"
             onClick={onOpenLearningManager}
             aria-label="Quản lý kiến thức đã học"
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] sm:px-3"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] lg:px-3"
           >
-            <span>Học tập</span>
+            <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden xl:inline">Học tập</span>
           </button>
           <button
             type="button"
             onClick={onExportKnowledge}
             disabled={knowledgeActionsDisabled}
             aria-label="Export dữ liệu JSON"
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 sm:px-3"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 lg:px-3"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Export</span>
+            <span className="hidden xl:inline">Export</span>
           </button>
           <button
             type="button"
             onClick={onClearHistory}
             disabled={!hasHistory}
             aria-label="Xóa hội thoại"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:bg-slate-50 disabled:hover:text-slate-700 sm:px-3"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:bg-slate-50 disabled:hover:text-slate-700 lg:px-3"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Xóa hội thoại</span>
+            <span className="hidden xl:inline">Xóa hội thoại</span>
           </button>
         </div>
       </header>
@@ -143,10 +145,10 @@ export default function ChatWindow({
       <div
         ref={scrollContainerRef}
         data-testid="chat-messages-area"
-        className="chat-scroll flex-1 overflow-y-auto px-4 py-6 sm:px-6"
+        className="chat-scroll min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-6"
       >
         {messages.length === 0 ? (
-          <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center text-center">
+          <div className="mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center py-4 text-center">
             <div
               aria-hidden="true"
               className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0B2545] text-amber-400 shadow-md"

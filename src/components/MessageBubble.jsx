@@ -33,12 +33,12 @@ export default function MessageBubble({ message, onTeachQuestion }) {
       )}
 
       <div
-        className={`flex max-w-[84%] flex-col sm:max-w-[76%] ${
+        className={`flex min-w-0 max-w-[84%] flex-col sm:max-w-[76%] ${
           isUser ? 'items-end' : 'items-start'
         }`}
       >
         <div
-          className={`rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line shadow-xs ${
+          className={`break-words rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line shadow-xs ${
             isUser
               ? 'rounded-br-sm bg-[#1652A8] text-white'
               : 'rounded-bl-sm border border-slate-200 bg-white text-slate-800'

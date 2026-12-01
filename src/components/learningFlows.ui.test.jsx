@@ -9,6 +9,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  window.localStorage.removeItem('demi_bundled_knowledge_backup_v1');
 });
 
 describe('chat learning interactions', () => {
@@ -68,6 +69,15 @@ describe('offline application startup', () => {
   it('uses the bundled traffic data without making a network request', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
+    window.localStorage.setItem('demi_bundled_knowledge_backup_v1', JSON.stringify({
+      suggestedQuestions: [{
+        id: 'stale-suggestion',
+        topic: 'Dữ liệu cũ',
+        question: 'Câu hỏi cũ không được nạp',
+      }],
+      legalSources: [],
+      qaData: [],
+    }));
     Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
       configurable: true,
       value: vi.fn(),
@@ -77,6 +87,8 @@ describe('offline application startup', () => {
     render(<App />);
 
     expect(screen.getByText('Trợ lý AI An Toàn Giao Thông - Demi')).toBeTruthy();
+    expect(screen.queryByText('Câu hỏi cũ không được nạp')).toBeNull();
+    expect(screen.getAllByText('Mức phạt nồng độ cồn?').length).toBeGreaterThan(0);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -90,6 +102,37 @@ describe('learning manager interactions', () => {
     keywords: ['xe máy', 'vượt đèn đỏ'],
     status: 'approved',
   }];
+
+  it('removes the embedding model only after confirmation', () => {
+    const onRemoveEmbeddingModel = vi.fn();
+    vi.spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[]}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+        onInstallEmbeddingModel={vi.fn()}
+        onRemoveEmbeddingModel={onRemoveEmbeddingModel}
+        embeddingState={{ status: 'ready', progress: null, error: '' }}
+      />
+    );
+
+    const removeButton = screen.getByRole('button', { name: 'Gỡ mô hình' });
+    fireEvent.click(removeButton);
+    expect(onRemoveEmbeddingModel).not.toHaveBeenCalled();
+
+    fireEvent.click(removeButton);
+    expect(onRemoveEmbeddingModel).toHaveBeenCalledOnce();
+  });
 
   it('searches and edits a learned question and answer', () => {
     const onEdit = vi.fn();

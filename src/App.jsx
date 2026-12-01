@@ -15,7 +15,12 @@ import {
   areQuestionScopesEquivalent,
   calculateSimilarity,
 } from './utils/chatbotEngine';
-import { getKnowledgeMetadata, replaceKnowledgeSource, searchKnowledgeHybridCandidates } from './storage/knowledgeDatabase.js';
+import {
+  getKnowledgeMetadata,
+  replaceKnowledgeSource,
+  searchKnowledgeCandidates,
+  searchKnowledgeHybridCandidates,
+} from './storage/knowledgeDatabase.js';
 import {
   getAllLearnedKnowledge,
   getLearnedKnowledgeCount,
@@ -64,18 +69,38 @@ import {
   createFullBackup,
   parseFullBackup,
   restoreFullBackup,
-  loadBundledKnowledgeBackup,
   CUSTOM_KNOWLEDGE_KEY,
   LEARNED_KEY,
 } from './utils/chatStorage';
 
 const MAX_IMPORT_SIZE_BYTES = 32 * 1024 * 1024;
 
+async function loadLearnedKnowledgeOverview() {
+  const [page, total] = await Promise.all([
+    getLearnedKnowledgePage({ limit: 50 }),
+    getLearnedKnowledgeCount(),
+  ]);
+  return { records: page.records, total };
+}
+
+function downloadJsonFile(data, fileName) {
+  const file = new Blob([JSON.stringify(data, null, 2)], {
+    type: 'application/json',
+  });
+  const fileUrl = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = fileUrl;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
+}
+
 export default function App() {
   const [messages, setMessages] = useState(() => loadChatHistory());
   const [knowledgeSnapshot, setKnowledgeSnapshot] = useState(() => {
-    const data = loadBundledKnowledgeBackup(trafficSafetyData);
-    return { data, signature: JSON.stringify(data) };
+    return { data: trafficSafetyData, signature: JSON.stringify(trafficSafetyData) };
   });
   const { data: knowledgeData, signature: baseDataSignature } =
     knowledgeSnapshot;
@@ -85,7 +110,12 @@ export default function App() {
   const [showLearningManager, setShowLearningManager] = useState(false);
   const [unknownQuestions, setUnknownQuestions] = useState(() => loadUnknownQuestions());
   const [learningHistory, setLearningHistory] = useState(() => loadLearningHistory());
-  const [learningCount, setLearningCount] = useState(0);
+  const [learningCount, setLearningCount] = useState(() => {
+    const storedLearningCount = Number(loadLearningSettings().learningCount);
+    return Number.isSafeInteger(storedLearningCount) && storedLearningCount >= 0
+      ? storedLearningCount
+      : 0;
+  });
   const [embeddingState, setEmbeddingState] = useState({ status: 'not-installed', progress: null, error: '' });
   const [exportReview, setExportReview] = useState(null);
   const [isDataLoading, setIsDataLoading] = useState(true);
@@ -102,6 +132,13 @@ export default function App() {
   const activeBotIdRef = useRef(null);
   const searchClientRef = useRef(null);
   const indexReadyRef = useRef(false);
+
+  const refreshLearnedKnowledge = async () => {
+    const { records, total } = await loadLearnedKnowledgeOverview();
+    setLearnedKnowledge(records);
+    setLearnedTotal(total);
+    return { records, total };
+  };
 
   const syncKnowledgeSource = useCallback(async (source, records) => {
     try {
@@ -134,21 +171,10 @@ export default function App() {
     const searchClient = createKnowledgeSearchClient();
     searchClientRef.current = searchClient;
 
-    setUnknownQuestions(loadUnknownQuestions());
-    setLearningHistory(loadLearningHistory());
-
-    const storedLearningCount = Number(loadLearningSettings().learningCount);
-    setLearningCount(
-      Number.isSafeInteger(storedLearningCount) && storedLearningCount >= 0
-        ? storedLearningCount
-        : 0
-    );
-
     Promise.all([
       replaceKnowledgeSource('bundled', knowledgeData.qaData),
       initializeCustomKnowledgeRepository({
         baseSignature: baseDataSignature,
-        baseEntries: knowledgeData.qaData,
       }),
       initializeLearnedKnowledgeRepository(),
       cleanupIncompleteKnowledgeRestores().catch((error) => {
@@ -156,13 +182,11 @@ export default function App() {
         return 0;
       }),
     ]).then(async () => {
-      const [learnedPage, learnedCount] = await Promise.all([
-        getLearnedKnowledgePage({ limit: 50 }),
-        getLearnedKnowledgeCount(),
-      ]);
+      const { records: learnedRecords, total: learnedCount } =
+        await loadLearnedKnowledgeOverview();
       const embeddingMetadata = await getKnowledgeMetadata('pretrained-embedding-v1').catch(() => null);
       if (cancelled) return;
-      setLearnedKnowledge(learnedPage.records);
+      setLearnedKnowledge(learnedRecords);
       setLearnedTotal(learnedCount);
       if (embeddingMetadata?.ready) {
         setEmbeddingState({
@@ -188,7 +212,7 @@ export default function App() {
       searchClient.dispose();
       searchClientRef.current = null;
     };
-  }, []);
+  }, [baseDataSignature, knowledgeData.qaData]);
 
   // Tránh ghi localStorage ở mỗi nhịp đánh máy; lưu sau khi phản hồi hoàn tất.
   useEffect(() => {
@@ -326,12 +350,7 @@ export default function App() {
       ? allLearned.map((item) => item.id === result.entry.id ? result.entry : item)
       : [result.entry, ...allLearned];
     const legacyMirrorSaved = saveLearnedKnowledge(nextLearned);
-    const [learnedPage, learnedCount] = await Promise.all([
-      getLearnedKnowledgePage({ limit: 50 }),
-      getLearnedKnowledgeCount(),
-    ]);
-    setLearnedKnowledge(learnedPage.records);
-    setLearnedTotal(learnedCount);
+    await refreshLearnedKnowledge();
     const currentLearningCount = Number(loadLearningSettings().learningCount);
     const nextLearningCount = Number.isSafeInteger(currentLearningCount) && currentLearningCount >= 0
       ? currentLearningCount + 1
@@ -372,15 +391,7 @@ export default function App() {
         [CUSTOM_KNOWLEDGE_KEY]: customEntries,
         [LEARNED_KEY]: learnedEntries,
       });
-      const file = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-      const fileUrl = URL.createObjectURL(file);
-      const link = document.createElement('a');
-      link.href = fileUrl;
-      link.download = 'demi-backup.json';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
+      downloadJsonFile(backup, 'demi-backup.json');
       appendBotReply('Đã tạo backup Demi đầy đủ: dữ liệu gốc, kiến thức đã học, kho tùy chỉnh, hội thoại, câu hỏi chưa biết, lịch sử và cài đặt.');
     } catch (error) {
       appendBotReply(`Không tạo được backup: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`);
@@ -423,12 +434,7 @@ export default function App() {
         return;
       }
       await commitStagedKnowledgeRestore(staged.restoreId);
-      const [learnedPage, learnedCount] = await Promise.all([
-        getLearnedKnowledgePage({ limit: 50 }),
-        getLearnedKnowledgeCount(),
-      ]);
-      setLearnedKnowledge(learnedPage.records);
-      setLearnedTotal(learnedCount);
+      await refreshLearnedKnowledge();
       appendBotReply('Đã khôi phục kho kiến thức từ backup streaming. Dữ liệu được thay thế trong một transaction nguyên tử.');
     } catch (error) {
       if (staged?.restoreId) await discardStagedKnowledgeRestore(staged.restoreId).catch(() => {});
@@ -480,12 +486,7 @@ export default function App() {
       void syncKnowledgeSource('bundled', backup.bundledKnowledge.qaData);
       void syncKnowledgeSource('custom', customRecords);
       setMessages(loadChatHistory());
-      const [learnedPage, learnedCount] = await Promise.all([
-        getLearnedKnowledgePage({ limit: 50 }),
-        getLearnedKnowledgeCount(),
-      ]);
-      setLearnedKnowledge(learnedPage.records);
-      setLearnedTotal(learnedCount);
+      await refreshLearnedKnowledge();
       setUnknownQuestions(loadUnknownQuestions());
       setLearningHistory(loadLearningHistory());
       const count = Number(loadLearningSettings().learningCount);
@@ -579,20 +580,6 @@ export default function App() {
     }
   };
 
-  const downloadKnowledgeFile = (knowledgeFile) => {
-    const file = new Blob([JSON.stringify(knowledgeFile, null, 2)], {
-      type: 'application/json',
-    });
-    const fileUrl = URL.createObjectURL(file);
-    const downloadLink = document.createElement('a');
-    downloadLink.href = fileUrl;
-    downloadLink.download = 'trafficSafetyData.json';
-    document.body.appendChild(downloadLink);
-    downloadLink.click();
-    downloadLink.remove();
-    window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
-  };
-
   const getExportEntries = async () => {
     const [learnedEntries, customEntries] = await Promise.all([
       getAllLearnedKnowledge(),
@@ -633,7 +620,7 @@ export default function App() {
     );
     if (!confirmed) return false;
 
-    downloadKnowledgeFile(report.data);
+    downloadJsonFile(report.data, 'trafficSafetyData.json');
     return true;
   };
 
@@ -652,7 +639,7 @@ export default function App() {
     );
     if (!confirmed) return;
 
-    downloadKnowledgeFile(report.data);
+    downloadJsonFile(report.data, 'trafficSafetyData.json');
     setExportReview(null);
     setShowLearningManager(false);
   };
@@ -672,7 +659,7 @@ export default function App() {
         (error instanceof Error ? error.message : 'Lỗi không xác định.'));
       return;
     }
-    setLearnedKnowledge(restoredLearned);
+    await refreshLearnedKnowledge();
     setUnknownQuestions(loadUnknownQuestions());
     setLearningHistory(loadLearningHistory());
     recordLearningHistory({
@@ -741,12 +728,7 @@ export default function App() {
     }
     const nextLearned = allLearned.map((item) => item.id === id ? nextEntry : item);
     const legacyMirrorSaved = saveLearnedKnowledge(nextLearned);
-    const [learnedPage, learnedCount] = await Promise.all([
-      getLearnedKnowledgePage({ limit: 50 }),
-      getLearnedKnowledgeCount(),
-    ]);
-    setLearnedKnowledge(learnedPage.records);
-    setLearnedTotal(learnedCount);
+    await refreshLearnedKnowledge();
     const historySaved = recordLearningHistory({ action: 'edit', id, question, before });
     setLearningHistory(loadLearningHistory());
     if (!legacyMirrorSaved) appendBotReply('Đã lưu kiến thức trong IndexedDB nhưng bản sao tương thích localStorage chưa cập nhật.');
@@ -768,12 +750,7 @@ export default function App() {
 
     const remainingLearned = (await getAllLearnedKnowledge()).filter((entry) => entry.id !== id);
     const legacyMirrorSaved = saveLearnedKnowledge(remainingLearned);
-    const [learnedPage, learnedCount] = await Promise.all([
-      getLearnedKnowledgePage({ limit: 50 }),
-      getLearnedKnowledgeCount(),
-    ]);
-    setLearnedKnowledge(learnedPage.records);
-    setLearnedTotal(learnedCount);
+    await refreshLearnedKnowledge();
     const historySaved = recordLearningHistory({
       action: 'delete',
       id,
@@ -902,7 +879,7 @@ export default function App() {
   };
 
   const handleInstallEmbeddingModel = async () => {
-    if (!searchClientRef.current || embeddingState.status === 'downloading' || embeddingState.status === 'indexing') return;
+    if (!searchClientRef.current || ['downloading', 'indexing', 'removing'].includes(embeddingState.status)) return;
     setEmbeddingState({ status: 'downloading', progress: null, error: '' });
     try {
       const result = await searchClientRef.current.installEmbeddingModel((progress) => {
@@ -926,6 +903,31 @@ export default function App() {
     }
   };
 
+  const handleRemoveEmbeddingModel = async () => {
+    const searchClient = searchClientRef.current;
+    if (!searchClient || ['downloading', 'indexing', 'removing'].includes(embeddingState.status)) return;
+
+    setEmbeddingState({ status: 'removing', progress: null, error: '' });
+    try {
+      await searchClient.removeEmbeddingModel((progress) => {
+        setEmbeddingState({
+          status: 'removing',
+          progress,
+          error: '',
+        });
+      });
+      setEmbeddingState({ status: 'not-installed', progress: null, error: '' });
+    } catch (error) {
+      setEmbeddingState({
+        status: 'error',
+        progress: null,
+        error: error instanceof Error ? error.message : 'Không thể gỡ mô hình embedding.',
+      });
+    } finally {
+      searchClient.dispose();
+    }
+  };
+
   const handleClearHistory = () => {
     clearAllTimers();
     activeBotIdRef.current = null;
@@ -936,7 +938,7 @@ export default function App() {
   };
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-slate-100 text-slate-900">
+    <div className="flex h-dvh min-h-0 min-w-0 overflow-hidden bg-slate-100 text-slate-900">
       <ChatSidebar
         onSelectQuestion={handleSendMessage}
         onNewChat={handleClearHistory}
@@ -967,7 +969,7 @@ export default function App() {
         }
         isDataLoading={isDataLoading}
       />
-      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onExportStreamingBackup={handleStreamingBackupExport} onImportStreamingBackup={handleStreamingBackupImportButtonClick} onLoadPage={getLearnedKnowledgePage} learnedTotal={learnedTotal} onInstallEmbeddingModel={handleInstallEmbeddingModel} embeddingState={embeddingState} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
+      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} learningCount={learningCount} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onExportStreamingBackup={handleStreamingBackupExport} onImportStreamingBackup={handleStreamingBackupImportButtonClick} onLoadPage={getLearnedKnowledgePage} learnedTotal={learnedTotal} onInstallEmbeddingModel={handleInstallEmbeddingModel} onRemoveEmbeddingModel={handleRemoveEmbeddingModel} embeddingState={embeddingState} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
       <input ref={backupImportInputRef} type="file" accept=".json,application/json" aria-label="Nhập backup Demi" className="hidden" onChange={handleBackupImport} />
       <input ref={streamBackupInputRef} type="file" accept=".ndjson,application/x-ndjson" aria-label="Nhập backup kiến thức streaming" className="hidden" onChange={handleStreamingBackupImport} />
       <input ref={knowledgePackInputRef} type="file" multiple accept=".json,.jsonl,application/json,application/x-ndjson" aria-label="Nhập gói kiến thức Demi" className="hidden" onChange={handleKnowledgePackImport} />

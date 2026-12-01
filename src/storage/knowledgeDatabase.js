@@ -1,5 +1,6 @@
 import { normalizeVietnamese } from '../utils/chatbotEngine.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from './offlineEmbedding.js';
+import { requestResult, transactionResult } from './indexedDbUtils.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
 export const KNOWLEDGE_DB_VERSION = 11;
@@ -11,21 +12,6 @@ export const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
 
 let databasePromise;
 let pretrainedEmbeddingMetadataPromise;
-
-function requestResult(request) {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('IndexedDB request failed.'));
-  });
-}
-
-function transactionResult(transaction) {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error || new Error('IndexedDB transaction aborted.'));
-    transaction.onerror = () => reject(transaction.error || new Error('IndexedDB transaction failed.'));
-  });
-}
 
 function ensureIndexedDb() {
   if (typeof indexedDB === 'undefined') {
@@ -763,6 +749,54 @@ export async function rebuildPretrainedEmbeddingIndex({
   return { processed, total };
 }
 
+export async function clearPretrainedEmbeddingIndex({
+  batchSize = KNOWLEDGE_BATCH_SIZE,
+  onProgress,
+} = {}) {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
+    throw new RangeError('Kích thước lô xóa embedding phải từ 1 đến 1000.');
+  }
+
+  const database = await openKnowledgeDatabase();
+  const total = await countKnowledgeRecords();
+  await setKnowledgeMetadata('pretrained-embedding-v1', { ready: false, indexed: 0 });
+
+  let processed = 0;
+  let afterKey = null;
+  while (true) {
+    const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const completed = transactionResult(transaction);
+    const range = afterKey === null ? undefined : IDBKeyRange.lowerBound(afterKey, true);
+    const records = await requestResult(
+      transaction.objectStore(KNOWLEDGE_STORE).getAll(range, batchSize)
+    );
+    await completed;
+    if (!records.length) break;
+
+    const write = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+    const writeDone = transactionResult(write);
+    const store = write.objectStore(KNOWLEDGE_STORE);
+    for (const record of records) {
+      delete record.pretrainedEmbedding;
+      delete record.pretrainedVectorKeys;
+      delete record.pretrainedEmbeddingVersion;
+      store.put(record);
+    }
+    await writeDone;
+
+    processed += records.length;
+    afterKey = [records[records.length - 1].source, records[records.length - 1].id];
+    if (typeof onProgress === 'function') onProgress({ processed, total });
+  }
+
+  const metadataTransaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
+  const metadataDone = transactionResult(metadataTransaction);
+  metadataTransaction.objectStore(KNOWLEDGE_METADATA_STORE).delete('pretrained-embedding-v1');
+  await metadataDone;
+  pretrainedEmbeddingMetadataPromise = Promise.resolve(undefined);
+  return { processed, total };
+}
+
 export async function searchKnowledgeHybridCandidates(query, options = {}) {
   const maxCandidates = options.maxCandidates || 1200;
   const vectorLimit = Math.min(maxCandidates, 200);
@@ -833,10 +867,9 @@ export async function getKnowledgePage({
 
     const prefix = prefixFor(rarest.token);
     let scanAfterId = afterId;
-    let hasMoreCandidates = true;
     const candidateBatchSize = 256;
 
-    while (records.length <= limit && hasMoreCandidates) {
+    while (records.length <= limit) {
       const lower = scanAfterId === null ? prefix : prefix + encodeURIComponent(scanAfterId);
       const range = IDBKeyRange.bound(lower, prefix + '\uffff', scanAfterId !== null, false);
       const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
@@ -847,7 +880,6 @@ export async function getKnowledgePage({
       );
       await completed;
       if (!candidates.length) {
-        hasMoreCandidates = false;
         break;
       }
 
