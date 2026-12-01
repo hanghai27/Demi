@@ -343,7 +343,7 @@ export default function App() {
   };
 
   const exportKnowledge = () => {
-    const report = createKnowledgeExportReport(knowledgeData, learnedKnowledge);
+    const report = createKnowledgeExportReport(knowledgeData, [...learnedKnowledge, ...customKnowledge.map(item => ({id:item.id, question:(item.keywords || []).join(' '), keywords:item.keywords || [], answer:item.answer}))]);
     if (report.conflicts.length) throw new Error('Có ' + report.conflicts.length + ' xung đột dữ liệu; chưa thể Export.');
     const knowledgeFile = report.data;
     const file = new Blob([JSON.stringify(knowledgeFile, null, 2)], {
