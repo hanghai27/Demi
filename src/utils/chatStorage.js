@@ -597,7 +597,7 @@ export function createKnowledgeExportReport(baseData, learnedEntries) {
     stats: {
       original: baseData.qaData.length, learned: learnedEntries.length,
       added: added.length, duplicates: duplicates.length,
-      conflicts: conflicts.length, total: qaData.length,
+      conflicts: conflicts.length, skipped: 0, total: qaData.length,
     },
   };
 }
