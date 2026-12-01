@@ -153,6 +153,25 @@ test('stores and retrieves records by exact question, aliases, and indexed token
   assert.equal(await countKnowledgeRecords(), 2);
 });
 
+test('ranks exact and high-coverage candidates before unrelated higher-priority sources', async () => {
+  await putKnowledgeRecord({
+    id: 'learned-general',
+    question: 'Giao tiếp hiệu quả',
+    answer: 'Kiến thức học tổng quát.',
+  }, { source: 'learned' });
+  await putKnowledgeRecord({
+    id: 'pack-exact',
+    question: 'Kỹ năng giao tiếp hiệu quả trong công việc',
+    answer: 'Kiến thức đã biên tập phù hợp chính xác.',
+  }, { source: 'pack' });
+
+  const results = await searchKnowledgeCandidates(
+    'Kỹ năng giao tiếp hiệu quả trong công việc'
+  );
+  assert.equal(results[0].id, 'pack-exact');
+  assert.equal(results.some((record) => record.id === 'learned-general'), true);
+});
+
 test('replaces one source atomically and preserves other knowledge sources', async () => {
   await replaceKnowledgeSource('bundled', [
     { id: 'base-1', question: 'Câu hỏi gốc', answer: 'Trả lời gốc' },
