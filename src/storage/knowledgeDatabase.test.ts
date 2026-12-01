@@ -87,7 +87,7 @@ test('builds source-scoped token postings for keyset text filtering', async () =
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
-  assert.ok(record.sourceTokenIds.includes('learned|van|source-token-record'));
+  assert.ok(record.sourceTokenIds.includes('learned|dung|source-token-record'));
 });
 
 test('persists migration metadata independently from knowledge records', async () => {
