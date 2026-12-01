@@ -408,6 +408,7 @@ test('clearing learned data preserves prior history so the clear action can be u
   assert.equal(clearLearnedKnowledge(storage), true);
   assert.deepEqual(loadLearnedKnowledge(storage), []);
   assert.equal(loadLearningHistory(storage).length, 1);
+  assert.equal(restoreLearningSnapshot({ learned: [], unknown: [], history: [null] }, storage), false);
   assert.equal(restoreLearningSnapshot(before, storage), true);
   assert.equal(loadLearnedKnowledge(storage).length, 1);
 });
