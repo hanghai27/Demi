@@ -466,20 +466,15 @@ export async function listKnowledgeRecords({
   const records = [];
   let matched = 0;
 
-  await new Promise((resolve, reject) => {
+  const cursorTask = new Promise((resolve, reject) => {
     request.onerror = () => reject(request.error || new Error('Không thể đọc trang kiến thức.'));
     request.onsuccess = () => {
       const cursor = request.result;
-      if (!cursor) {
-        resolve();
-        return;
-      }
-
+      if (!cursor) { resolve(); return; }
       const record = cursor.value;
       const searchable = normalizedQuery
         ? normalizeVietnamese(`${record.question} ${record.answer} ${(record.keywords || []).join(' ')}`).includes(normalizedQuery)
         : true;
-
       if (record.status === 'approved' && searchable) {
         if (matched >= offset && records.length < limit) records.push(record);
         matched += 1;
@@ -487,7 +482,13 @@ export async function listKnowledgeRecords({
       cursor.continue();
     };
   });
-  await completed;
+  try {
+    await cursorTask;
+    await completed;
+  } catch (error) {
+    await completed.catch(() => {});
+    throw error;
+  };
 
   return {
     records,
