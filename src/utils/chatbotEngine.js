@@ -188,6 +188,9 @@ export function calculateSimilarity(left, right) {
   const a = normalizeVietnamese(left);
   const b = normalizeVietnamese(right);
   if (!a || !b) return 0;
+  // Exact short questions (e.g. “bạn là ai”) may have no extracted keywords
+  // because their words are stopwords. They must still match their own record.
+  if (a === b) return 1;
 
   const editSimilarity =
     1 - calculateLevenshtein(a, b) / Math.max(a.length, b.length);
