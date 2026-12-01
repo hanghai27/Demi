@@ -252,3 +252,24 @@ test('learn command accepts answers without a source and marks them as user-prov
     assert.equal(result.entry.answer, 'Câu trả lời do người dùng dạy.');
   }
 });
+
+
+test('exact short learned questions match even when all words are stopwords', () => {
+  const learned = learnFromCommand('bạn là ai | tôi là Demi', []);
+  assert.equal(learned.ok, true);
+  if (!learned.ok) return;
+  assert.deepEqual(extractKeywords(learned.entry.question), []);
+  const result = findBestAnswer('bạn là ai', [learned.entry]);
+  assert.equal(result.status, 'matched');
+  assert.equal(result.answer, 'tôi là Demi');
+  assert.equal(result.entry?.source, 'user_learning');
+});
+
+test('accent and punctuation variants still match exact short learned questions', () => {
+  const learned = learnFromCommand('bạn là ai | tôi là Demi', []);
+  assert.equal(learned.ok, true);
+  if (!learned.ok) return;
+  const result = findBestAnswer('BAN LA AI?', [learned.entry]);
+  assert.equal(result.status, 'matched');
+  assert.equal(result.answer, 'tôi là Demi');
+});
