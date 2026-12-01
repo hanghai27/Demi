@@ -223,6 +223,32 @@ export async function putKnowledgeRecords(records, {
   return { written, batches: Math.ceil(written / batchSize) };
 }
 
+export async function putKnowledgeRecord(record, { source = 'learned' } = {}) {
+  const normalized = normalizeKnowledgeRecord(record, source);
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+  const completed = transactionResult(transaction);
+  transaction.objectStore(KNOWLEDGE_STORE).put(normalized);
+  await completed;
+  return normalized;
+}
+
+export async function deleteKnowledgeRecord(id, { source = 'learned' } = {}) {
+  if (typeof id !== 'string' || !id.trim()) {
+    throw new TypeError('ID kiến thức cần xóa không hợp lệ.');
+  }
+  if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+    throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
+  }
+
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+  const completed = transactionResult(transaction);
+  transaction.objectStore(KNOWLEDGE_STORE).delete([source, id]);
+  await completed;
+  return true;
+}
+
 export async function replaceKnowledgeSource(source, records) {
   if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
     throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
