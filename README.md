@@ -117,6 +117,14 @@ Tệp đầu vào là mảng JSON hoặc object có thuộc tính `records`. M�
 
 Builder từ chối ID trùng, nội dung trùng sau chuẩn hóa và bản ghi thiếu provenance/giấy phép. Một pack hỗ trợ tối đa 20.000 bản ghi và được xác minh bằng SHA-256.
 
+### API phân trang kho kiến thức
+
+Lớp IndexedDB cung cấp `getKnowledgePage({ source, afterId, limit, query })` để đọc theo keyset cursor:
+- Mỗi trang tối đa 200 bản ghi; mặc định 50.
+- `nextCursor` là ID cuối trang; truyền lại làm `afterId` để đọc trang kế tiếp.
+- Không cần tải toàn bộ nguồn dữ liệu vào bộ nhớ để duyệt tuần tự.
+- `listKnowledgeRecords` vẫn hỗ trợ offset cho tác vụ nhỏ/kiểm thử; với kho lớn nên dùng `getKnowledgePage`.
+
 ### Giới hạn hiện tại cần biết
 
 - Chỉ mục IndexedDB và tìm kiếm Worker đã được tích hợp; đây chưa phải triển khai hoàn tất cho một triệu bản ghi.
