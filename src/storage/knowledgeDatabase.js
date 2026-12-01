@@ -381,6 +381,68 @@ export async function searchKnowledgeCandidates(query, {
     .slice(0, maxCandidates);
 }
 
+export async function getKnowledgePage({
+  source = 'learned',
+  afterId = null,
+  limit = 50,
+  query = '',
+} = {}) {
+  if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+    throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
+  }
+  if (afterId !== null && (typeof afterId !== 'string' || !afterId.trim())) {
+    throw new TypeError('Con trỏ phân trang không hợp lệ.');
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    throw new RangeError('Kích thước trang phải từ 1 đến 200.');
+  }
+
+  const normalizedQuery = normalizeVietnamese(query);
+  const range = afterId === null
+    ? IDBKeyRange.bound([source, ''], [source, '\\uffff'])
+    : IDBKeyRange.bound([source, afterId], [source, '\\uffff'], true, false);
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const request = transaction.objectStore(KNOWLEDGE_STORE).openCursor(range);
+  const records = [];
+
+  await new Promise((resolve, reject) => {
+    request.onerror = () => reject(request.error || new Error('Không thể đọc trang kiến thức.'));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) {
+        resolve();
+        return;
+      }
+
+      const record = cursor.value;
+      const searchable = !normalizedQuery ||
+        normalizeVietnamese(`${record.question} ${record.answer} ${(record.keywords || []).join(' ')}`)
+          .includes(normalizedQuery);
+
+      if (record.status === 'approved' && searchable) {
+        records.push(record);
+        if (records.length > limit) {
+          resolve();
+          return;
+        }
+      }
+      cursor.continue();
+    };
+  });
+  await completed;
+
+  const hasMore = records.length > limit;
+  const pageRecords = hasMore ? records.slice(0, limit) : records;
+  return {
+    records: pageRecords,
+    nextCursor: hasMore ? pageRecords.at(-1)?.id ?? null : null,
+    hasMore,
+    limit,
+  };
+}
+
 export async function listKnowledgeRecords({
   source = 'learned',
   offset = 0,
