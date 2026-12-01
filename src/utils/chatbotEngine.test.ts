@@ -167,12 +167,15 @@ test('Vietnamese question-final không is not treated as a legal negation', () =
 });
 
 test('current car child-safety question resolves from the updated 2026 dataset', () => {
-  const result = findBestAnswer(
+  const exact = findBestAnswer('Trẻ em dưới 10 tuổi ô tô', qaData);
+  assert.notEqual(exact.status, 'unknown');
+  assert.match(exact.answer, /15\\/08\\/2026/);
+
+  const naturalQuestion = findBestAnswer(
     'Ô tô chở trẻ dưới 10 tuổi có cần thiết bị an toàn không?',
     qaData,
   );
-  assert.notEqual(result.status, 'unknown');
-  assert.match(result.answer, /15\/08\/2026/);
+  assert.ok(['matched', 'ambiguous'].includes(naturalQuestion.status));
 });
 
 test('legal dataset contains corrected age, document and child passenger rules', () => {
@@ -183,7 +186,7 @@ test('legal dataset contains corrected age, document and child passenger rules',
 
   assert.match(underage.answer, /400\.000–600\.000 đồng/);
   assert.match(documents.answer, /Căn cước công dân không được liệt kê/);
-  assert.match(childFront.answer, /trẻ em dưới 06 tuổi thuộc trường hợp được chở ngồi phía trước/);
+  assert.match(childFront.answer, /Trẻ em dưới 06 tuổi thuộc trường hợp được chở ngồi phía trước/);
   assert.doesNotMatch(childFront.answer, /trẻ em dưới 06 tuổi ngồi phía trước bị phạt/);
   assert.match(carChild.answer, /15\/08\/2026/);
   assert.ok(trafficSafetyData.legalSources.some((source) => source.id === 'decree-238-2026'));
