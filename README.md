@@ -39,7 +39,7 @@ Ví dụ:
 ```
 
 - Bot tự trích xuất keywords tiếng Việt từ câu hỏi.
-- Kiến thức được lưu trong localStorage của trình duyệt hiện tại với trạng thái `approved`; không cần URL, nguồn hay điều khoản để học.
+- Kiến thức người dùng dạy được ghi chính vào IndexedDB của trình duyệt hiện tại với trạng thái `approved`; localStorage chỉ còn là bản sao tương thích và phương án dự phòng trong giai đoạn chuyển đổi.
 - Kiến thức người dùng dạy được sử dụng ngay và được gắn nhãn riêng khi trả lời, không bị trình bày như nguồn pháp luật đã xác minh.
 - Nếu câu hỏi tương đương đã có, bot cập nhật câu trả lời thay vì tạo bản ghi trùng.
 - Khi bot chưa biết câu trả lời, nhấn **Dạy bot câu này** để điền sẵn câu hỏi gốc và lệnh `/learn`; câu trả lời vẫn để trống để người dùng tự nhập.
@@ -47,9 +47,9 @@ Ví dụ:
 
 ### Backup và khôi phục toàn bộ
 
-- **Export Backup** tạo một tệp `demi-backup.json` duy nhất gồm dữ liệu Q&A gốc đang dùng, kiến thức đã học, kho tùy chỉnh, hội thoại, câu hỏi chưa biết, lịch sử học và cài đặt.
+- **Export Backup** tạo một tệp `demi-backup.json` duy nhất gồm dữ liệu Q&A gốc đang dùng, kiến thức đã học và kho tùy chỉnh đọc trực tiếp từ IndexedDB, hội thoại, câu hỏi chưa biết, lịch sử học và cài đặt.
 - Backup có `format` và `schemaVersion`; khi import, Demi kiểm tra cấu trúc và phiên bản trước khi hiển thị xác nhận.
-- Khôi phục thay thế dữ liệu hiện tại bằng backup đã chọn. Các thao tác ghi được rollback nếu trình duyệt báo lỗi trong quá trình lưu.
+- Khôi phục thay thế dữ liệu hiện tại bằng backup đã chọn. Demi cập nhật IndexedDB trước, sau đó ghi phần dữ liệu tương thích vào localStorage; nếu một bước lưu thất bại, ứng dụng cố gắng khôi phục dữ liệu IndexedDB trước đó.
 - Backup được xử lý hoàn toàn trong trình duyệt, không tải lên máy chủ.
 
 ### Quản lý kiến thức
@@ -117,13 +117,15 @@ Tệp đầu vào là mảng JSON hoặc object có thuộc tính `records`. M�
 
 Builder từ chối ID trùng, nội dung trùng sau chuẩn hóa và bản ghi thiếu provenance/giấy phép. Một pack hỗ trợ tối đa 20.000 bản ghi và được xác minh bằng SHA-256.
 
-### Kho kiến thức đã học trên IndexedDB
+### Kho kiến thức learned và custom trên IndexedDB
 
-`src/storage/learnedKnowledgeRepository.js` quản lý dữ liệu học của người dùng trên IndexedDB:
-- Tự động di trú dữ liệu `custom_learned` cũ từ localStorage một lần; trạng thái di trú được lưu trong object store metadata.
-- Có API đọc trang, duyệt toàn bộ khi xuất backup, thêm/cập nhật từng bản ghi, xóa từng bản ghi và thay thế nguồn khi khôi phục.
-- IndexedDB là nơi ghi chính cho thao tác học, sửa, xóa và xóa toàn bộ; localStorage chỉ còn là bản sao tương thích trong giai đoạn chuyển đổi.
-- Nếu IndexedDB không khả dụng khi khởi động, ứng dụng nạp bản sao localStorage để giữ khả năng trả lời dự phòng.
+Hai repository `src/storage/learnedKnowledgeRepository.js` và `src/storage/customKnowledgeRepository.js` quản lý dữ liệu cá nhân trên IndexedDB:
+- Tự động di trú `custom_learned` và `demi_atgt_custom_knowledge_v1` cũ từ localStorage một lần; trạng thái di trú được lưu riêng trong object store metadata.
+- Quá trình di trú chỉ bổ sung ID còn thiếu, không ghi đè bản ghi IndexedDB đã có.
+- Có API đọc theo trang, duyệt toàn bộ khi xuất backup, thay thế nguồn khi import/restore và đếm số bản ghi theo nguồn.
+- Learned tiếp tục hỗ trợ thêm, sửa, xóa từng bản ghi; custom được thay thế theo lô khi nhập dữ liệu.
+- IndexedDB là nơi lưu chính; localStorage còn là bản sao tương thích và phương án dự phòng khi khởi động.
+- Backup đọc learned/custom trực tiếp từ IndexedDB thay vì phụ thuộc bản sao localStorage.
 
 ### API phân trang kho kiến thức
 
@@ -136,7 +138,7 @@ Lớp IndexedDB cung cấp `getKnowledgePage({ source, afterId, limit, query })`
 ### Giới hạn hiện tại cần biết
 
 - Chỉ mục IndexedDB và tìm kiếm Worker đã được tích hợp; đây chưa phải triển khai hoàn tất cho một triệu bản ghi.
-- Kho learned/custom và giao diện quản lý hiện tại vẫn còn dùng localStorage cùng giới hạn cũ. Chuyển hoàn toàn phần này sang IndexedDB và phân trang UI là bước tiếp theo.
+- Learned/custom đã chuyển sang IndexedDB, nhưng giao diện quản lý vẫn nhận danh sách đã tải vào bộ nhớ thay vì truy vấn phân trang trực tiếp. Backup schema và các thao tác tương thích localStorage vẫn còn giới hạn kích thước cần nâng cấp riêng.
 - Tìm kiếm hiện là indexed lexical retrieval; chưa tích hợp mô hình embedding hoặc Vector Search chạy cục bộ.
 - Pack hiện được cài thủ công từ file; manifest phân phối tự động và streaming import chưa có.
 - Chưa có corpus hơn một triệu bản ghi. Không được coi mục tiêu quy mô hoàn thành cho tới khi dữ liệu thật được biên tập, kiểm chứng, cài đặt và benchmark trên thiết bị mục tiêu.
