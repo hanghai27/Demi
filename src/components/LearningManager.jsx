@@ -76,6 +76,8 @@ export default function LearningManager({
   onImportStreamingBackup,
   onLoadPage,
   learnedTotal,
+  onInstallEmbeddingModel,
+  embeddingState = { status: 'not-installed', progress: null, error: '' },
 }) {
   const [tab, setTab] = useState('knowledge');
   const [query, setQuery] = useState('');
@@ -248,6 +250,55 @@ export default function LearningManager({
         <div className="flex-1 overflow-y-auto p-4 sm:p-5">
           {tab === 'knowledge' && (
             <>
+              <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-slate-800">Tìm kiếm ngữ nghĩa ngoại tuyến</h3>
+                    <p className="mt-1 text-xs text-slate-600">
+                      Granite Multilingual R2 · ONNX INT8 · 384 chiều · tải khoảng 98 MB
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onInstallEmbeddingModel}
+                    disabled={!onInstallEmbeddingModel || ['downloading', 'indexing'].includes(embeddingState.status) || embeddingState.status === 'ready'}
+                    className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {embeddingState.status === 'ready'
+                      ? 'Mô hình đã cài'
+                      : embeddingState.status === 'downloading'
+                        ? 'Đang tải mô hình…'
+                        : embeddingState.status === 'indexing'
+                          ? 'Đang tạo chỉ mục…'
+                          : 'Tải và cài mô hình'}
+                  </button>
+                </div>
+                {embeddingState.progress?.stage === 'download' && Number.isFinite(embeddingState.progress.progress) && (
+                  <div className="mt-3">
+                    <div className="mb-1 flex justify-between text-xs text-slate-600">
+                      <span>Đang tải tài nguyên mô hình</span>
+                      <span>{Math.round(embeddingState.progress.progress)}%</span>
+                    </div>
+                    <div className="h-2 overflow-hidden rounded-full bg-blue-100">
+                      <div className="h-full rounded-full bg-blue-700" style={{ width: Math.max(0, Math.min(100, embeddingState.progress.progress)) + '%' }} />
+                    </div>
+                  </div>
+                )}
+                {embeddingState.progress?.stage === 'index' && (
+                  <p className="mt-2 text-xs text-slate-600">
+                    Đã lập chỉ mục {embeddingState.progress.processed.toLocaleString('vi-VN')} / {embeddingState.progress.total.toLocaleString('vi-VN')} bản ghi
+                  </p>
+                )}
+                {embeddingState.status === 'ready' && (
+                  <p className="mt-2 text-xs text-emerald-700">
+                    Đã lưu mô hình trong cache trình duyệt và lập chỉ mục vector pretrained.
+                  </p>
+                )}
+                {embeddingState.error && (
+                  <p role="alert" className="mt-2 text-xs text-red-700">{embeddingState.error}</p>
+                )}
+              </div>
+
               <div className="mb-4 grid grid-cols-2 gap-3">
                 <StatCard label="Kiến thức gốc" value={originalCount} />
                 <StatCard label="Đã học" value={learnedTotal ?? learned.length} />
