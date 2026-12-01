@@ -86,13 +86,14 @@ try {
         answer: texts[2],
       },
     ], { source: 'learned' });
-    const vectorResults = await database.searchKnowledgeVectors(texts[0], {
+    const vectorResults = await database.searchPretrainedKnowledgeVectors(texts[0], {
       source: 'learned',
       limit: 5,
       candidateLimit: 100,
       minScore: -1,
     });
     const vectorSearchIds = vectorResults.map((item) => item.record.id);
+    const vectorSearchScores = vectorResults.map((item) => item.score);
     const cosine = (left, right) => left.reduce((sum, value, index) => sum + value * right[index], 0);
     const relatedCosine = cosine(vectors[0], vectors[1]);
     const unrelatedCosine = cosine(vectors[0], vectors[2]);
@@ -103,6 +104,7 @@ try {
       relatedCosine,
       unrelatedCosine,
       vectorSearchIds,
+      vectorSearchScores,
       storage: await navigator.storage?.estimate?.() ?? null,
       userAgent: navigator.userAgent,
     };
@@ -131,7 +133,7 @@ try {
       'Một câu kiểm tra mô hình đã cache.',
     ]);
     const database = await import('/src/storage/knowledgeDatabase.js');
-    const vectorResults = await database.searchKnowledgeVectors(
+    const vectorResults = await database.searchPretrainedKnowledgeVectors(
       'Người điều khiển xe mô tô phải đội mũ bảo hiểm đúng quy chuẩn khi tham gia giao thông.',
       { source: 'learned', limit: 5, candidateLimit: 100, minScore: -1 }
     );
@@ -139,6 +141,7 @@ try {
       available: Array.isArray(vectors),
       dimensions: vectors?.map((vector) => vector.length) ?? [],
       vectorSearchIds: vectorResults.map((item) => item.record.id),
+      vectorSearchScores: vectorResults.map((item) => item.score),
     };
   });
   assert.equal(offline.available, true, 'Cached model must load with all external network requests blocked');
@@ -152,6 +155,7 @@ try {
     onlineValidation: {
       dimensions: online.dimensions,
       vectorSearchIds: online.vectorSearchIds,
+      vectorSearchScores: online.vectorSearchScores,
       relatedCosine: online.relatedCosine,
       unrelatedCosine: online.unrelatedCosine,
       semanticOrderingPassed: online.relatedCosine > online.unrelatedCosine,
@@ -161,6 +165,7 @@ try {
       cachedModelLoaded: offline.available,
       dimensions: offline.dimensions,
       vectorSearchIds: offline.vectorSearchIds,
+      vectorSearchScores: offline.vectorSearchScores,
     },
     storage: online.storage,
     userAgent: online.userAgent,
