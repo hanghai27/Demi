@@ -28,7 +28,13 @@ try {
   browser = await chromium.launch({ headless: true, args: ['--enable-precise-memory-info'] });
   const page = await browser.newPage();
   page.setDefaultTimeout(30 * 60 * 1000);
+  page.on('console', (message) => process.stdout.write('[browser] ' + message.text() + '\\n'));
+  page.on('pageerror', (error) => process.stderr.write('[browser error] ' + error.message + '\\n'));
   await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
+  const moduleResponse = await page.request.get(url + '/src/storage/knowledgeDatabase.js');
+  if (!moduleResponse.ok()) {
+    throw new Error('Vite module response ' + moduleResponse.status() + ': ' + (await moduleResponse.text()).slice(0, 4000));
+  }
 
   const result = await page.evaluate(async ({ total }) => {
     const db = await import('/src/storage/knowledgeDatabase.js');
