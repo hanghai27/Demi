@@ -16,6 +16,13 @@ import {
   calculateSimilarity,
 } from './utils/chatbotEngine';
 import { replaceKnowledgeSource } from './storage/knowledgeDatabase.js';
+import {
+  getAllLearnedKnowledge,
+  initializeLearnedKnowledgeRepository,
+  removeLearnedKnowledgeRecord,
+  replaceAllLearnedKnowledge,
+  saveLearnedKnowledgeRecord,
+} from './storage/learnedKnowledgeRepository.js';
 import { createKnowledgeSearchClient } from './utils/knowledgeSearchClient.js';
 import { MAX_KNOWLEDGE_PACK_BYTES } from './storage/knowledgePack.js';
 import {
@@ -61,7 +68,7 @@ export default function App() {
   const [customKnowledge, setCustomKnowledge] = useState(() =>
     loadCustomKnowledge(undefined, knowledgeSnapshot.signature, knowledgeSnapshot.data.qaData)
   );
-  const [learnedKnowledge, setLearnedKnowledge] = useState(() => loadLearnedKnowledge());
+  const [learnedKnowledge, setLearnedKnowledge] = useState([]);
   const [inputDraft, setInputDraft] = useState('');
   const [showLearningManager, setShowLearningManager] = useState(false);
   const [unknownQuestions, setUnknownQuestions] = useState(() => loadUnknownQuestions());
@@ -110,12 +117,10 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    const learned = loadLearnedKnowledge();
     const custom = loadCustomKnowledge(undefined, baseDataSignature, knowledgeData.qaData);
     const searchClient = createKnowledgeSearchClient();
     searchClientRef.current = searchClient;
 
-    setLearnedKnowledge(learned);
     setCustomKnowledge(custom);
     setUnknownQuestions(loadUnknownQuestions());
     setLearningHistory(loadLearningHistory());
@@ -137,9 +142,12 @@ export default function App() {
     Promise.all([
       replaceKnowledgeSource('bundled', knowledgeData.qaData),
       replaceKnowledgeSource('custom', custom.map(toRecord)),
-      replaceKnowledgeSource('learned', learned.map(toRecord)),
-    ]).then(() => {
-      if (!cancelled) indexReadyRef.current = true;
+      initializeLearnedKnowledgeRepository(),
+    ]).then(async () => {
+      const learned = await getAllLearnedKnowledge();
+      if (cancelled) return;
+      setLearnedKnowledge(learned);
+      indexReadyRef.current = true;
     }).catch((error) => {
       console.warn('Demi: IndexedDB chưa sẵn sàng, sẽ dùng tìm kiếm dự phòng.', error);
     }).finally(() => {
