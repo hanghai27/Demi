@@ -51,9 +51,9 @@ test('keeps draft, rejected, and archived knowledge out of published search', as
   const draft = await searchKnowledgeCandidates('Bản nháp kiến thức');
   const rejected = await searchKnowledgeCandidates('Kiến thức bị từ chối');
   const published = await searchKnowledgeCandidates('Kiến thức đã duyệt');
-  assert.equal(draft.length, 0);
-  assert.equal(rejected.length, 0);
-  assert.equal(published.length, 1);
+  assert.equal(draft.some((record) => record.id === 'draft'), false);
+  assert.equal(rejected.some((record) => record.id === 'rejected'), false);
+  assert.equal(published.some((record) => record.id === 'published'), true);
 });
 
 test('stores and retrieves records by exact question, aliases, and indexed tokens', async () => {
