@@ -346,7 +346,7 @@ export default function App() {
       return;
     }
 
-    const { original, learned, added, duplicates, total } = report.stats;
+    const { original, learned, added, duplicates, skipped, total } = report.stats;
     const confirmed = window.confirm(
       `Đã xử lý xung đột.\nBản ghi gốc: ${original} · Đã học: ${learned} · Mới: ${added} · Trùng: ${duplicates} · Tổng: ${total}\nTải trafficSafetyData.json?`
     );
