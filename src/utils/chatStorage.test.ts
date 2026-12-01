@@ -348,6 +348,21 @@ test('choosing a narrower learned legal scope never overwrites a broader multi-v
   assert.ok(resolved.data.qaData.some((entry: { answer: string }) => entry.answer === learned[0].answer));
 });
 
+
+test('rejects learned entries that are not approved', () => {
+  const storage = createMemoryStorage();
+  assert.equal(
+    saveLearnedKnowledge([{
+      id: 'pending',
+      question: 'Câu hỏi chưa duyệt?',
+      answer: 'Câu trả lời chưa duyệt.',
+      status: 'pending',
+    }], storage),
+    false,
+  );
+  assert.deepEqual(loadLearnedKnowledge(storage), []);
+});
+
 test('source JSON root, QA extensions and original record fields survive parsing and export', () => {
   const source = {
     ...trafficSafetyData,
