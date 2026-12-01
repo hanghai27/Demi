@@ -140,3 +140,31 @@ test('keeps the active database unchanged when staging hits a quota error', asyn
   assert.equal(await countKnowledgeRecords(), 1);
   assert.equal((await searchKnowledgeCandidates('Dữ liệu đang hoạt động')).length, 1);
 });
+
+
+test('rolls back the active-store swap when the commit transaction hits quota', async () => {
+  await putKnowledgeRecords([
+    { id: 'snapshot', question: 'Bản ghi snapshot', answer: 'Nội dung snapshot.' },
+  ], { source: 'learned' });
+  const backup = await backupText();
+  const staged = await stageKnowledgeRestore(new Blob([backup]));
+  await putKnowledgeRecords([
+    { id: 'new-live', question: 'Bản ghi phát sinh', answer: 'Phải còn sau rollback.' },
+  ], { source: 'learned' });
+
+  const prototype = IDBObjectStore.prototype;
+  const originalPut = prototype.put;
+  prototype.put = function (...args) {
+    if (this.name === 'knowledge') {
+      throw new DOMException('Simulated quota during atomic swap', 'QuotaExceededError');
+    }
+    return originalPut.apply(this, args);
+  };
+  try {
+    await assert.rejects(commitStagedKnowledgeRestore(staged.restoreId));
+  } finally {
+    prototype.put = originalPut;
+  }
+  assert.equal(await countKnowledgeRecords(), 2);
+  assert.equal((await searchKnowledgeCandidates('Bản ghi phát sinh')).length, 1);
+});
