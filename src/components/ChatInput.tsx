@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Send, Square } from 'lucide-react';
 
 interface ChatInputProps {
@@ -6,6 +6,8 @@ interface ChatInputProps {
   onStopGenerating: () => void;
   isStreaming: boolean;
   disabled: boolean;
+  draft?: string;
+  onDraftChange?: (value: string) => void;
 }
 
 export default function ChatInput({
@@ -15,6 +17,7 @@ export default function ChatInput({
   disabled,
 }: ChatInputProps) {
   const [inputValue, setInputValue] = useState('');
+  useEffect(() => { if (typeof draft === 'string') setInputValue(draft); }, [draft]);
   const trimmedInput = inputValue.trim();
   const canSubmit = trimmedInput.length > 0 && !disabled && !isStreaming;
 
@@ -26,6 +29,7 @@ export default function ChatInput({
 
     onSendMessage(trimmedInput);
     setInputValue('');
+    onDraftChange?.('');
   };
 
   return (
@@ -41,7 +45,7 @@ export default function ChatInput({
           id="chat-message-input"
           type="text"
           value={inputValue}
-          onChange={(event) => setInputValue(event.target.value)}
+          onChange={(event) => { setInputValue(event.target.value); onDraftChange?.(event.target.value); }}
           placeholder="Đặt câu hỏi hoặc gõ /help để xem lệnh..."
           autoComplete="off"
           className="h-10 flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"

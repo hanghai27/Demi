@@ -84,3 +84,28 @@ test('getNextStreamIndex advances and clamps to the text length', () => {
   assert.equal(getNextStreamIndex(10, 8, 3), 10);
   assert.equal(getNextStreamIndex(0, 0, 3), 0);
 });
+
+test('extractKeywords keeps legal negatives and useful Vietnamese phrases', () => {
+  const keys = extractKeywords('Xe máy không được vượt đèn đỏ khi chưa đủ tuổi');
+  assert.ok(keys.includes('xe may'));
+  assert.ok(keys.includes('vuot den do'));
+  assert.ok(keys.includes('khong'));
+  assert.ok(keys.includes('duoc'));
+  assert.ok(keys.includes('chua'));
+});
+test('learning command creates and updates approved question records', () => {
+  const first = learnFromCommand('Xe máy vượt đèn đỏ bị phạt bao nhiêu? | Trả lời thử', []);
+  assert.equal(first.ok, true);
+  assert.equal(first.entry.status, 'approved');
+  const second = learnFromCommand('Xe máy vượt đèn đỏ bị phạt bao nhiêu? | Câu trả lời mới', [first.entry]);
+  assert.equal(second.updated, true);
+  assert.equal(second.entry.answer, 'Câu trả lời mới');
+});
+test('similarity and Levenshtein compare close Vietnamese questions', () => {
+  assert.equal(calculateLevenshtein('xe may', 'xe may'), 0);
+  assert.ok(calculateSimilarity('Cách tính mức phạt xe máy vượt đèn đỏ?', 'Mức phạt khi xe máy vượt đèn đỏ là bao nhiêu?') > 0.25);
+});
+test('matching refuses a motorcycle question against a car-only entry', () => {
+  const result = findBestAnswer('Xe máy vượt đèn đỏ bị phạt bao nhiêu?', [{id:'car',keywords:['ô tô vượt đèn đỏ'],answer:'Mức phạt ô tô'}]);
+  assert.equal(result.status, 'unknown');
+});
