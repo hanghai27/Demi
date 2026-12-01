@@ -3,7 +3,9 @@ import {
   deleteKnowledgeRecord,
   getKnowledgeMetadata,
   getKnowledgePage,
+  getKnowledgeRecordsByIds,
   putKnowledgeRecord,
+  putKnowledgeRecords,
   replaceKnowledgeSource,
   setKnowledgeMetadata,
 } from './knowledgeDatabase.js';
@@ -19,16 +21,23 @@ export async function initializeLearnedKnowledgeRepository({ legacyEntries } = {
   initializationPromise = (async () => {
     const migration = await getKnowledgeMetadata(MIGRATION_KEY);
     if (!migration?.completed) {
-      const existingCount = await countKnowledgeRecords('learned');
       const entriesToMigrate = legacyEntries ?? loadLearnedKnowledge();
+      const existing = entriesToMigrate.length
+        ? await getKnowledgeRecordsByIds(
+          entriesToMigrate.map((entry) => entry.id),
+          { source: 'learned' }
+        )
+        : [];
+      const existingIds = new Set(existing.map((entry) => entry.id));
+      const missingEntries = entriesToMigrate.filter((entry) => !existingIds.has(entry.id));
 
-      if (existingCount === 0 && entriesToMigrate.length > 0) {
-        await replaceKnowledgeSource('learned', entriesToMigrate);
+      if (missingEntries.length > 0) {
+        await putKnowledgeRecords(missingEntries, { source: 'learned' });
       }
 
       await setKnowledgeMetadata(MIGRATION_KEY, {
         completed: true,
-        imported: existingCount === 0 ? entriesToMigrate.length : 0,
+        imported: missingEntries.length,
         completedAt: new Date().toISOString(),
       });
     }
