@@ -31,7 +31,13 @@ import {
   replaceAllCustomKnowledge,
 } from './storage/customKnowledgeRepository.js';
 import { createKnowledgeSearchClient } from './utils/knowledgeSearchClient.js';
-import { cleanupIncompleteKnowledgeRestores } from './storage/knowledgeBackup.js';
+import {
+  cleanupIncompleteKnowledgeRestores,
+  createKnowledgeBackupStream,
+  stageKnowledgeRestore,
+  commitStagedKnowledgeRestore,
+  discardStagedKnowledgeRestore,
+} from './storage/knowledgeBackup.js';
 import { MAX_KNOWLEDGE_PACK_BYTES } from './storage/knowledgePack.js';
 import {
   clearChatHistory,
@@ -88,6 +94,7 @@ export default function App() {
 
   const knowledgeImportInputRef = useRef(null);
   const backupImportInputRef = useRef(null);
+  const streamBackupInputRef = useRef(null);
   const knowledgePackInputRef = useRef(null);
   const thinkingTimerRef = useRef(null);
   const streamingTimerRef = useRef(null);
@@ -368,6 +375,57 @@ export default function App() {
       appendBotReply('Đã tạo backup Demi đầy đủ: dữ liệu gốc, kiến thức đã học, kho tùy chỉnh, hội thoại, câu hỏi chưa biết, lịch sử và cài đặt.');
     } catch (error) {
       appendBotReply(`Không tạo được backup: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`);
+    }
+  };
+
+  const handleStreamingBackupExport = async () => {
+    try {
+      const picker = /** @type {any} */ (window).showSaveFilePicker;
+      if (typeof picker !== 'function') {
+        throw new Error('Trình duyệt chưa hỗ trợ ghi tệp streaming trực tiếp. Hãy dùng Chrome hoặc Edge bản mới.');
+      }
+      const handle = await picker({
+        suggestedName: 'demi-knowledge-backup.ndjson',
+        types: [{ description: 'Demi streaming backup', accept: { 'application/x-ndjson': ['.ndjson'] } }],
+      });
+      const writable = await handle.createWritable();
+      await createKnowledgeBackupStream().pipeTo(writable);
+      appendBotReply('Đã xuất backup streaming cho toàn bộ kho kiến thức IndexedDB và xác minh checksum từng chunk.');
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+      appendBotReply(`Không tạo được backup streaming: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`);
+    }
+  };
+
+  const handleStreamingBackupImportButtonClick = () => streamBackupInputRef.current?.click();
+
+  const handleStreamingBackupImport = async (event) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    let staged;
+    try {
+      staged = await stageKnowledgeRestore(file);
+      const confirmed = window.confirm(
+        `Đã kiểm tra backup streaming.\n- Bản ghi: ${staged.records}\n- Chunk: ${staged.chunks}\n- SHA-256 root: ${staged.rootChecksum}\n\nKhôi phục sẽ thay thế toàn bộ kho kiến thức IndexedDB. Tiếp tục?`
+      );
+      if (!confirmed) {
+        await discardStagedKnowledgeRestore(staged.restoreId);
+        return;
+      }
+      await commitStagedKnowledgeRestore(staged.restoreId);
+      const [learnedPage, learnedCount] = await Promise.all([
+        getLearnedKnowledgePage({ limit: 50 }),
+        getLearnedKnowledgeCount(),
+      ]);
+      setLearnedKnowledge(learnedPage.records);
+      setLearnedTotal(learnedCount);
+      appendBotReply('Đã khôi phục kho kiến thức từ backup streaming. Dữ liệu được thay thế trong một transaction nguyên tử.');
+    } catch (error) {
+      if (staged?.restoreId) await discardStagedKnowledgeRestore(staged.restoreId).catch(() => {});
+      appendBotReply(`Không khôi phục được backup streaming; dữ liệu đang hoạt động được giữ nguyên: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`);
+    } finally {
+      input.value = '';
     }
   };
 
@@ -875,8 +933,9 @@ export default function App() {
         }
         isDataLoading={isDataLoading}
       />
-      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onLoadPage={getLearnedKnowledgePage} learnedTotal={learnedTotal} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
+      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onExportStreamingBackup={handleStreamingBackupExport} onImportStreamingBackup={handleStreamingBackupImportButtonClick} onLoadPage={getLearnedKnowledgePage} learnedTotal={learnedTotal} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
       <input ref={backupImportInputRef} type="file" accept=".json,application/json" aria-label="Nhập backup Demi" className="hidden" onChange={handleBackupImport} />
+      <input ref={streamBackupInputRef} type="file" accept=".ndjson,application/x-ndjson" aria-label="Nhập backup kiến thức streaming" className="hidden" onChange={handleStreamingBackupImport} />
       <input ref={knowledgePackInputRef} type="file" multiple accept=".json,.jsonl,application/json,application/x-ndjson" aria-label="Nhập gói kiến thức Demi" className="hidden" onChange={handleKnowledgePackImport} />
       <input
         ref={knowledgeImportInputRef}
