@@ -27,16 +27,21 @@ try {
   const page = await context.newPage();
   page.setDefaultTimeout(30 * 60 * 1000);
   page.on('console', (message) => {
-    if (/progress_total|progress/.test(message.text())) process.stdout.write('[browser] ' + message.text() + '\\n');
+    if (/modelProgress|semanticCheck/.test(message.text())) process.stdout.write('[browser] ' + message.text() + '\\n');
   });
   page.on('pageerror', (error) => process.stderr.write('[browser error] ' + error.message + '\\n'));
   await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
 
   const online = await page.evaluate(async () => {
     const model = await import('/src/storage/pretrainedEmbedding.js');
+    let lastProgressBucket = -1;
     const installed = await model.installPretrainedEmbeddingModel((event) => {
-      if (event.status === 'progress_total' || event.status === 'ready') {
-        console.log(JSON.stringify({ modelProgress: event.status, progress: event.progress }));
+      if (event.status === 'progress_total') {
+        const bucket = Math.floor(event.progress / 10);
+        if (bucket > lastProgressBucket) {
+          lastProgressBucket = bucket;
+          console.log(JSON.stringify({ modelProgress: event.status, progress: event.progress }));
+        }
       }
     });
     const texts = [
@@ -46,11 +51,14 @@ try {
     ];
     const vectors = await model.embedTextsPretrained(texts);
     const cosine = (left, right) => left.reduce((sum, value, index) => sum + value * right[index], 0);
+    const relatedCosine = cosine(vectors[0], vectors[1]);
+    const unrelatedCosine = cosine(vectors[0], vectors[2]);
+    console.log(JSON.stringify({ semanticCheck: { relatedCosine, unrelatedCosine } }));
     return {
       installed,
       dimensions: vectors.map((vector) => vector.length),
-      relatedCosine: cosine(vectors[0], vectors[1]),
-      unrelatedCosine: cosine(vectors[0], vectors[2]),
+      relatedCosine,
+      unrelatedCosine,
       storage: await navigator.storage?.estimate?.() ?? null,
       userAgent: navigator.userAgent,
     };
