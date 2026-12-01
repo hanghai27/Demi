@@ -634,7 +634,7 @@ function validateBackupPayload(payload) {
   };
 }
 
-export function createFullBackup(bundledKnowledge, customStorage) {
+export function createFullBackup(bundledKnowledge, customStorage, storageOverrides = {}) {
   const target = resolveStorage(customStorage);
   if (!target) throw new Error('Không thể truy cập bộ nhớ trình duyệt để tạo backup.');
   const storage = {};
@@ -642,6 +642,14 @@ export function createFullBackup(bundledKnowledge, customStorage) {
     const raw = target.getItem(key);
     storage[key] = raw === null ? null : JSON.parse(raw);
   }
+
+  for (const [key, value] of Object.entries(storageOverrides)) {
+    if (!BACKUP_STORAGE_KEYS.includes(key)) {
+      throw new Error(`Trường backup không được hỗ trợ: ${key}.`);
+    }
+    storage[key] = value;
+  }
+
   return validateBackupPayload({
     format: BACKUP_FORMAT,
     schemaVersion: BACKUP_SCHEMA_VERSION,
