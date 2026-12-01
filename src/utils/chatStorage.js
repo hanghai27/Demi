@@ -132,10 +132,16 @@ export function saveCustomKnowledge(entries, customStorage, baseSignature) {
     (value) => validateKnowledgeEntries(value, KNOWLEDGE_LIMITS.maxCustomEntries),
   )) return false;
 
-  const validated = validateKnowledgeEntries(
-    entries,
-    KNOWLEDGE_LIMITS.maxCustomEntries
-  );
+  let validated;
+  try {
+    validated = validateKnowledgeEntries(
+      entries,
+      KNOWLEDGE_LIMITS.maxCustomEntries
+    );
+  } catch {
+    return false;
+  }
+
   let previousKnowledge;
   let previousSignature;
   try {
