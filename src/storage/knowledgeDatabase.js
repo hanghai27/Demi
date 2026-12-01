@@ -2,7 +2,7 @@ import { normalizeVietnamese } from '../utils/chatbotEngine.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from './offlineEmbedding.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 7;
+export const KNOWLEDGE_DB_VERSION = 8;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
@@ -53,10 +53,14 @@ export function openKnowledgeDatabase() {
       if (!database.objectStoreNames.contains(KNOWLEDGE_METADATA_STORE)) {
         database.createObjectStore(KNOWLEDGE_METADATA_STORE, { keyPath: 'key' });
       }
-      if (!database.objectStoreNames.contains(KNOWLEDGE_RESTORE_STAGING_STORE)) {
-        database.createObjectStore(KNOWLEDGE_RESTORE_STAGING_STORE, { keyPath: 'key' });
+      // Staging records use a source-scoped unique key, so duplicate detection
+      // stays inside IndexedDB instead of retaining every imported ID in RAM.
+      if (database.objectStoreNames.contains(KNOWLEDGE_RESTORE_STAGING_STORE)) {
+        database.deleteObjectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
       }
-      const restoreStaging = request.transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
+      const restoreStaging = database.createObjectStore(KNOWLEDGE_RESTORE_STAGING_STORE, {
+        keyPath: ['restoreId', 'source', 'id'],
+      });
       if (!restoreStaging.indexNames.contains('restoreId')) {
         restoreStaging.createIndex('restoreId', 'restoreId', { unique: false });
       }
