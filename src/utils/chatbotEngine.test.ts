@@ -135,3 +135,26 @@ test('semantic paraphrase updates existing learned answer without duplicating', 
  assert.equal(second.entry.id,first.entry.id);
  assert.equal(second.entry.answer,'B');
 });
+
+
+test('query scope cannot cross vehicle, action or year boundaries', () => {
+  assert.equal(areQuestionsCompatible('Xe máy vượt đèn đỏ năm 2025', 'Ô tô vượt đèn đỏ năm 2025'), false);
+  assert.equal(areQuestionsCompatible('Xe máy vượt đèn đỏ', 'Xe máy vi phạm nồng độ cồn'), false);
+  assert.equal(areQuestionsCompatible('Xe máy vượt đèn đỏ năm 2026', 'Xe máy vượt đèn đỏ năm 2025'), false);
+});
+
+test('vehicle-specific penalty query without a vehicle asks for clarification', () => {
+  const motorcycleOnly = {
+    id: 'motorcycle-redlight',
+    keywords: ['xe máy vượt đèn đỏ'],
+    answer: 'Xe mô tô, xe gắn máy bị xử phạt theo quy định.',
+  };
+  const result = findBestAnswer('Mức phạt vượt đèn đỏ là bao nhiêu?', [motorcycleOnly]);
+  assert.equal(result.status, 'ambiguous');
+  assert.notEqual(result.answer, motorcycleOnly.answer);
+});
+
+test('specific truck scope is not misclassified as an ordinary car scope', () => {
+  assert.equal(areQuestionsCompatible('Ô tô vi phạm vượt đèn đỏ', 'Xe tải vi phạm vượt đèn đỏ'), false);
+  assert.equal(areQuestionsCompatible('Xe tải vi phạm vượt đèn đỏ', 'Ô tô tải vi phạm vượt đèn đỏ'), true);
+});
