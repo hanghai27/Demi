@@ -478,8 +478,7 @@ export function createLearningSnapshot(customStorage) {
 }
 export function restoreLearningSnapshot(snapshot, customStorage) {
   if (!snapshot || !validateLearnedEntries(snapshot.learned) ||
-    !validateUnknownQuestions(snapshot.unknown) || !Array.isArray(snapshot.history) ||
-    snapshot.history.length > MAX_LEARNING_HISTORY) return false;
+    !validateUnknownQuestions(snapshot.unknown) || !validateLearningHistory(snapshot.history)) return false;
   const storage = resolveStorage(customStorage);
   if (!storage) return false;
   const values = new Map([
