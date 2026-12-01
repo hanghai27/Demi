@@ -187,7 +187,6 @@ test('replaces and removes one installed pack without affecting other packs', as
     { id: 'listening', title: 'Lắng nghe chủ động', content: 'Tập trung vào người nói và xác nhận điều đã hiểu.' },
   ]);
 
-  const all = await searchKnowledgeCandidates(' ');
   const communication = await searchKnowledgeCandidates('Lắng nghe chủ động');
   const oldGreeting = await searchKnowledgeCandidates('Chào hỏi');
   const general = await searchKnowledgeCandidates('Trọng lực');
@@ -198,7 +197,6 @@ test('replaces and removes one installed pack without affecting other packs', as
   assert.equal(await removeKnowledgePack('communication.vi'), true);
   assert.equal((await searchKnowledgeCandidates('Lắng nghe chủ động')).length, 0);
   assert.equal((await searchKnowledgeCandidates('Trọng lực')).length, 1);
-  assert.equal(all.length >= 0, true);
 });
 
 test('keeps same IDs when question scopes differ across knowledge sources', async () => {
