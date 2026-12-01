@@ -33,6 +33,7 @@ import { MAX_KNOWLEDGE_PACK_BYTES } from './storage/knowledgePack.js';
 import {
   clearChatHistory,
   loadCustomKnowledge,
+  saveCustomKnowledge,
   getKnowledgeOverrides,
   loadChatHistory,
   parseKnowledgeImport,
@@ -441,8 +442,13 @@ export default function App() {
       setCustomKnowledge(customRecords);
       const indexed = await syncKnowledgeSource('custom', customRecords);
       if (!indexed) throw new Error('Dữ liệu đã lưu nhưng chưa thể cập nhật chỉ mục tìm kiếm.');
+      const legacyMirrorSaved = saveCustomKnowledge(
+        updatedKnowledge,
+        undefined,
+        baseDataSignature
+      );
       appendBotReply(
-        `Đã nhập ${importedEntries.length} mục và đồng bộ kho dữ liệu cục bộ; dùng /export để tải tệp cập nhật về dự án.`
+        `Đã nhập ${importedEntries.length} mục và đồng bộ kho dữ liệu cục bộ${legacyMirrorSaved ? '' : ' (bản sao localStorage tương thích chưa cập nhật)'}; dùng Export Backup để bảo vệ dữ liệu.`
       );
     } catch (error) {
       const message =
