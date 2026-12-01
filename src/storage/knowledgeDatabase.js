@@ -300,11 +300,12 @@ export async function putKnowledgeRecords(records, {
   }
 
   const database = await openKnowledgeDatabase();
+  const pretrainedMetadata = await getKnowledgeMetadata('pretrained-embedding-v1');
   let written = 0;
 
   for (let offset = 0; offset < normalized.length; offset += batchSize) {
     const batch = normalized.slice(offset, offset + batchSize);
-    await addCachedPretrainedEmbeddings(batch);
+    if (pretrainedMetadata?.ready) await addCachedPretrainedEmbeddings(batch, pretrainedMetadata);
     const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
     const completed = transactionResult(transaction);
     const store = transaction.objectStore(KNOWLEDGE_STORE);
