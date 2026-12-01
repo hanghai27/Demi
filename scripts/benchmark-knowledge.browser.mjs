@@ -43,17 +43,22 @@ try {
   page.on('pageerror', (error) => process.stderr.write('[browser error] ' + error.message + '\\n'));
   await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
   const cdp = await page.context().newCDPSession(page);
+  let defaultQuota = null;
   try {
-    await cdp.send('Storage.setQuotaForOrigin', { origin: url, quotaSize: 8 * 1024 * 1024 * 1024 });
+    defaultQuota = await cdp.send('Storage.getUsageAndQuota', { origin: url });
+    await cdp.send('Storage.overrideQuotaForOrigin', {
+      origin: url,
+      quotaSize: 16 * 1024 * 1024 * 1024,
+    });
   } catch (error) {
-    process.stderr.write('Could not raise Chromium origin quota: ' + error.message + '\\n');
+    process.stderr.write('Could not override Chromium origin quota: ' + error.message + '\\n');
   }
   const moduleResponse = await page.request.get(url + '/src/storage/knowledgeDatabase.js');
   if (!moduleResponse.ok()) {
     throw new Error('Vite module response ' + moduleResponse.status() + ': ' + (await moduleResponse.text()).slice(0, 4000));
   }
 
-  const result = await page.evaluate(async ({ total }) => {
+  const result = await page.evaluate(async ({ total, defaultQuota }) => {
     const db = await import('/src/storage/knowledgeDatabase.js');
     await db.deleteKnowledgeDatabase();
     const memory = () => performance.memory?.usedJSHeapSize ?? null;
@@ -153,11 +158,12 @@ try {
       storage: {
         before: quotaBefore ?? null,
         after: quotaAfter ?? null,
-        quotaOverrideBytes: 8 * 1024 * 1024 * 1024,
+        defaultQuotaBeforeOverride: defaultQuota,
+        quotaOverrideBytes: 16 * 1024 * 1024 * 1024,
       },
       completedAt: new Date().toISOString(),
     };
-  }, { total });
+  }, { total, defaultQuota });
 
   result.nodeProcessMemory = process.memoryUsage();
   await writeFile('browser-knowledge-benchmark.json', JSON.stringify(result, null, 2));
