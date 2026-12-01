@@ -501,8 +501,10 @@ export function loadLearningSettings(customStorage) {
 export function saveLearningSettings(settings, customStorage) {
   const storage = resolveStorage(customStorage);
   const validExisting = (value) => value && typeof value === 'object' && !Array.isArray(value);
+  const validCount = settings?.learningCount === undefined ||
+    (Number.isSafeInteger(settings.learningCount) && settings.learningCount >= 0);
   return Boolean(storage && settings && typeof settings === 'object' &&
-    !Array.isArray(settings) &&
+    !Array.isArray(settings) && validCount &&
     canReplaceStoredValue(storage, LEARNING_SETTINGS_KEY, validExisting) &&
     safeWrite(storage, LEARNING_SETTINGS_KEY, settings));
 }
