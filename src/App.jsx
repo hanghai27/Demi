@@ -15,7 +15,7 @@ import {
   areQuestionScopesEquivalent,
   calculateSimilarity,
 } from './utils/chatbotEngine';
-import { replaceKnowledgeSource } from './storage/knowledgeDatabase.js';
+import { replaceKnowledgeSource, searchKnowledgeCandidates } from './storage/knowledgeDatabase.js';
 import {
   getAllLearnedKnowledge,
   getLearnedKnowledgeCount,
@@ -806,10 +806,14 @@ export default function App() {
       try {
         result = indexReadyRef.current && searchClientRef.current
           ? await searchClientRef.current.search(cleanText)
-          : findBestAnswer(cleanText, knowledgeData.qaData);
+          : findBestAnswer(cleanText, await searchKnowledgeCandidates(cleanText));
       } catch (error) {
         console.warn('Demi: tìm kiếm IndexedDB/Worker thất bại, dùng phương án dự phòng.', error);
-        result = findBestAnswer(cleanText, knowledgeData.qaData);
+        try {
+          result = findBestAnswer(cleanText, await searchKnowledgeCandidates(cleanText));
+        } catch {
+          result = findBestAnswer(cleanText, knowledgeData.qaData);
+        }
       }
 
       if (result.status === 'unknown') {
