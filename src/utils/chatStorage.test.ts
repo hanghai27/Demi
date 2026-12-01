@@ -7,6 +7,7 @@ import {
   CHAT_STORAGE_KEY,
   CUSTOM_KNOWLEDGE_BASE_KEY,
   CUSTOM_KNOWLEDGE_KEY,
+  LEARNING_SETTINGS_KEY,
   clearChatHistory,
   createKnowledgeExport,
   getKnowledgeOverrides,
@@ -29,6 +30,8 @@ import {
   restoreLearningSnapshot,
   loadLearningHistory,
   recordLearningHistory,
+  loadLearningSettings,
+  saveLearningSettings,
 } from './chatStorage.js';
 
 function createMemoryStorage() {
