@@ -109,6 +109,16 @@ test('custom knowledge can be saved, loaded, imported, and merged by id', () => 
   assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_KEY), JSON.stringify([original]));
 });
 
+
+test('malformed saved chat history is not overwritten during initialization', () => {
+  const storage = createMemoryStorage();
+  storage.setItem(CHAT_STORAGE_KEY, 'not json');
+
+  assert.deepEqual(loadChatHistory(storage), []);
+  assert.equal(saveChatHistory([], storage), false);
+  assert.equal(storage.getItem(CHAT_STORAGE_KEY), 'not json');
+});
+
 test('base signature changes preserve existing user overrides and learned entries', () => {
   const storage = createMemoryStorage();
   const oldOverride = {
