@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   countKnowledgeRecords,
   deleteKnowledgeDatabase,
+  listKnowledgeRecords,
   normalizeKnowledgeRecord,
   putKnowledgeRecords,
   replaceKnowledgeSource,
@@ -98,6 +99,47 @@ test('replaces one source atomically and preserves other knowledge sources', asy
   assert.equal(await countKnowledgeRecords(), 2);
   const candidates = await searchKnowledgeCandidates('câu hỏi');
   assert.deepEqual(new Set(candidates.map((item) => item.id)), new Set(['base-2', 'learned-1']));
+});
+
+test('keeps same IDs when question scopes differ across knowledge sources', async () => {
+  await replaceKnowledgeSource('bundled', [
+    { id: 'shared-id', question: 'Cách chào hỏi lịch sự', answer: 'Chào hỏi phù hợp hoàn cảnh.' },
+  ]);
+  await replaceKnowledgeSource('learned', [
+    { id: 'shared-id', question: 'Cách xử lý khi bị mất ví', answer: 'Khóa thẻ và liên hệ đơn vị phát hành.' },
+  ]);
+
+  const greeting = await searchKnowledgeCandidates('Cách chào hỏi lịch sự');
+  const lostWallet = await searchKnowledgeCandidates('Cách xử lý khi bị mất ví');
+
+  assert.equal(greeting.some((record) => record.answer === 'Chào hỏi phù hợp hoàn cảnh.'), true);
+  assert.equal(lostWallet.some((record) => record.answer === 'Khóa thẻ và liên hệ đơn vị phát hành.'), true);
+  assert.equal(await countKnowledgeRecords(), 2);
+});
+
+test('lists knowledge in bounded pages and filters without returning the whole store', async () => {
+  await putKnowledgeRecords(Array.from({ length: 37 }, (_, index) => ({
+    id: `learned-${String(index).padStart(2, '0')}`,
+    question: `Câu hỏi số ${index}`,
+    answer: index % 2 === 0 ? 'Chủ đề giao tiếp' : 'Chủ đề tổng quát',
+  })), { source: 'learned', batchSize: 7 });
+
+  const firstPage = await listKnowledgeRecords({ source: 'learned', offset: 0, limit: 10 });
+  const secondPage = await listKnowledgeRecords({ source: 'learned', offset: 10, limit: 10 });
+  const filtered = await listKnowledgeRecords({
+    source: 'learned',
+    offset: 0,
+    limit: 5,
+    query: 'giao tiếp',
+  });
+
+  assert.equal(firstPage.records.length, 10);
+  assert.equal(firstPage.total, 37);
+  assert.equal(firstPage.hasMore, true);
+  assert.equal(secondPage.records.length, 10);
+  assert.notEqual(firstPage.records[0].id, secondPage.records[0].id);
+  assert.equal(filtered.total, 19);
+  assert.equal(filtered.records.length, 5);
 });
 
 test('rejects invalid records before writing any data', async () => {
