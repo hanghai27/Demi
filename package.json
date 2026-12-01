@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test src/utils/chatbotEngine.test.ts src/utils/chatStorage.test.ts src/storage/knowledgeDatabase.test.ts src/storage/knowledgeBackup.test.ts src/storage/learnedKnowledgeRepository.test.ts src/storage/customKnowledgeRepository.test.ts src/storage/knowledgePack.test.ts scripts/build-knowledge-pack.test.mjs && vitest run --config vitest.config.js",
     "knowledge:pack": "node scripts/build-knowledge-pack.mjs",
-    "benchmark:knowledge": "node scripts/benchmark-knowledge.mjs"
+    "benchmark:knowledge": "node scripts/benchmark-knowledge.mjs",
+    "benchmark:knowledge:browser": "node scripts/benchmark-knowledge.browser.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.546.0",
@@ -32,6 +33,7 @@
     "jsdom": "^26.1.0",
     "vitest": "^4.0.0",
     "@testing-library/dom": "^10.4.1",
-    "fake-indexeddb": "^6.2.4"
+    "fake-indexeddb": "^6.2.4",
+    "playwright": "^1.57.0"
   }
 }
