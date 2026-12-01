@@ -24,6 +24,7 @@ export default function ChatWindow({
   onOpenMobileSidebar,
   onImportKnowledge,
   onExportKnowledge,
+  onOpenLearningManager,
   knowledgeActionsDisabled,
   isDataLoading,
   dataLoadError,
@@ -73,6 +74,14 @@ export default function ChatWindow({
           >
             <Upload className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Import</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenLearningManager}
+            aria-label="Quản lý kiến thức đã học"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] sm:px-3"
+          >
+            <span>Học tập</span>
           </button>
           <button
             type="button"
