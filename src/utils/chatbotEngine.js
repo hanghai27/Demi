@@ -233,7 +233,7 @@ export function findBestAnswer(question, entries = [], options = {}) {
   let bestSpecificity = -1;
 
   for (const item of entries) {
-    if (!item || typeof item.answer !== 'string' || !item.answer.trim()) continue;
+    if (!item || (item.status && item.status !== 'approved') || typeof item.answer !== 'string' || !item.answer.trim()) continue;
 
     const keywords = Array.isArray(item.keywords) ? item.keywords.filter(Boolean) : [];
     const candidates = [item.question, ...keywords].filter(
