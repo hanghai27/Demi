@@ -7,7 +7,7 @@ export const MEDIUM_MATCH_MESSAGE =
 const STOPWORDS = new Set([
   'la', 'gi', 'bao', 'nhieu', 'the', 'nao', 'o', 'dau', 'khi', 'toi',
   'ban', 'cho', 'hoi', 'va', 'hay', 'cua', 'co', 'mot', 'nhung', 'cac',
-  'thi', 'voi', 've', 'trong', 'nay', 'do', 'sao', 'hom', 'duoc',
+  'thi', 'voi', 've', 'trong', 'nay', 'do', 'sao', 'hom',
 ]);
 
 const VEHICLE_TERMS = [
@@ -81,6 +81,9 @@ export function extractKeywords(text) {
     'mu bao hiem', 'vuot den do', 'tin hieu den', 'chua du tuoi',
     'khong doi mu', 'khong duoc', 'chua duoc', 'xe dap dien',
     'di nguoc chieu', 'su dung dien thoai', 'chay qua toc do',
+    'khong', 'chua', 'duoc', 'co tai nan', 'khong co tai nan',
+    'gay tai nan', 'khong gay tai nan', 'duoi 18 tuoi', 'duoi 16 tuoi',
+    'duoi 50cc', 'tren 50cc',
   ];
   const keywords = phrases.filter((phrase) => hasPhrase(value, phrase));
 
@@ -119,7 +122,7 @@ export function getQuestionDimensions(text) {
     actions: collectTerms(value, ACTION_TERMS),
     conditions,
     years: [...new Set([...value.matchAll(YEAR_RE)].map((match) => match[1]))],
-    negated: hasPhrase(value, 'khong') || hasPhrase(value, 'chua duoc'),
+    negated: hasPhrase(value, 'khong') || hasPhrase(value, 'chua'),
   };
 }
 
@@ -241,10 +244,12 @@ export function findBestAnswer(question, entries = [], options = {}) {
       continue;
     }
 
+    const entryDimensions = getQuestionDimensions(topicText);
     const needsClarification =
-      penaltyIntent &&
-      !queryDimensions.vehicles.length &&
-      entryVehicles.length === 1;
+      (penaltyIntent && !queryDimensions.vehicles.length && entryVehicles.length === 1) ||
+      (queryDimensions.years.length !== entryDimensions.years.length) ||
+      (queryDimensions.conditions.length > 0 && entryDimensions.conditions.length === 0) ||
+      (queryDimensions.actions.length > 0 && entryDimensions.actions.length === 0);
 
     const candidates = [item.question, ...keywords].filter(
       (candidate) => typeof candidate === 'string' && candidate.trim(),
