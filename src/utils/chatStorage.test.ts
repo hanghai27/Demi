@@ -342,7 +342,7 @@ test('choosing a narrower learned legal scope never overwrites a broader multi-v
   assert.equal(resolved.data.qaData.length, 2);
   assert.equal(resolved.data.qaData[0].answer, base.qaData[0].answer);
   assert.equal(resolved.data.qaData[0].sourceNote, base.qaData[0].sourceNote);
-  assert.ok(resolved.data.qaData.some((entry) => entry.answer === learned[0].answer));
+  assert.ok(resolved.data.qaData.some((entry: { answer: string }) => entry.answer === learned[0].answer));
 });
 
 test('source JSON root, QA extensions and original record fields survive parsing and export', () => {
@@ -425,9 +425,9 @@ test('snapshot restore rolls back earlier writes when a later localStorage write
 
   let failOnce = true;
   const storage = {
-    getItem: (key) => backing.getItem(key),
-    removeItem: (key) => backing.removeItem(key),
-    setItem: (key, value) => {
+    getItem: (key: string) => backing.getItem(key),
+    removeItem: (key: string) => backing.removeItem(key),
+    setItem: (key: string, value: string) => {
       if (key === 'custom_unknown_questions' && failOnce) {
         failOnce = false;
         throw new Error('simulated quota error');
