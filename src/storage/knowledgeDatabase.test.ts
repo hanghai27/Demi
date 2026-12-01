@@ -479,7 +479,6 @@ test('performs local offline vector similarity retrieval from the indexed vector
   ], { source: 'learned' });
 
   const results = await searchKnowledgeVectors('mũ bảo hiểm xe máy', {
-    source: 'learned',
     limit: 10,
     minScore: -1,
   });
