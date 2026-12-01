@@ -23,6 +23,12 @@ import {
   loadUnknownQuestions,
   createKnowledgeExportReport,
   clearLearnedKnowledge,
+  semanticDuplicate,
+  resolveKnowledgeExportConflicts,
+  createLearningSnapshot,
+  restoreLearningSnapshot,
+  loadLearningHistory,
+  recordLearningHistory,
 } from './chatStorage.js';
 
 function createMemoryStorage() {
@@ -248,4 +254,42 @@ test('smart export preserves root schema and reports conflicting answers', () =>
   assert.deepEqual(report.data.legalSources, trafficSafetyData.legalSources);
   assert.equal(report.stats.original, trafficSafetyData.qaData.length);
   assert.ok(report.stats.conflicts >= 0);
+});
+
+test('semantic duplicate detection matches paraphrases but separates vehicle types', () => {
+ const a={question:'Cách tính mức phạt xe máy vượt đèn đỏ?'};
+ const b={question:'Mức phạt khi xe máy vượt đèn đỏ là bao nhiêu?'};
+ const car={question:'Mức phạt ô tô vượt đèn đỏ là bao nhiêu?'};
+ assert.equal(semanticDuplicate(a,b),true);
+ assert.equal(semanticDuplicate(a,car),false);
+});
+test('export conflict resolution lets the user keep either answer', () => {
+ const learned=[{id:'learn-x',question:'Mức phạt xe máy vượt đèn đỏ?',keywords:['xe máy','vượt đèn đỏ'],answer:'Câu trả lời đã học'}];
+ assert.equal(semanticDuplicate({question:'Mức phạt xe máy vượt đèn đỏ?'},{question:'vượt đèn đỏ'}),true);
+ const report=createKnowledgeExportReport(trafficSafetyData,learned);
+ assert.ok(report.conflicts.length>0);
+ const existing=resolveKnowledgeExportConflicts(trafficSafetyData,learned,['keep_existing']);
+ assert.equal(existing.conflicts.length,0);
+ const replacement=resolveKnowledgeExportConflicts(trafficSafetyData,learned,report.conflicts.map(()=>'keep_learned'));
+ assert.equal(replacement.conflicts.length,0);
+});
+test('learning snapshots can restore learned, unknown and history data', () => {
+ const storage=createMemoryStorage();
+ saveLearnedKnowledge([{id:'one',question:'Câu hỏi?',answer:'Câu trả lời',keywords:[]}],storage);
+ recordUnknownQuestion('Câu chưa biết?',storage);
+ recordLearningHistory({action:'learn',question:'Câu hỏi?'},storage);
+ const snapshot=createLearningSnapshot(storage);
+ saveLearnedKnowledge([],storage);
+ assert.equal(restoreLearningSnapshot(snapshot,storage),true);
+ assert.equal(loadLearnedKnowledge(storage).length,1);
+ assert.equal(loadUnknownQuestions(storage).length,1);
+ assert.equal(loadLearningHistory(storage).length,1);
+});
+test('malformed localStorage values are handled safely', () => {
+ const storage=createMemoryStorage();
+ storage.setItem('custom_learned','not json');
+ storage.setItem('custom_unknown_questions','{}');
+ assert.deepEqual(loadLearnedKnowledge(storage),[]);
+ assert.deepEqual(loadUnknownQuestions(storage),[]);
+ assert.equal(saveLearnedKnowledge([{id:'ok',question:'Q?',answer:'A'}],storage),true);
 });

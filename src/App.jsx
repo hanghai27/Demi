@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import ChatSidebar from './components/ChatSidebar';
 import ChatWindow from './components/ChatWindow';
+import LearningManager from './components/LearningManager';
 import trafficSafetyData from './data/trafficSafetyData.json' with {
   type: 'json',
 };
@@ -10,6 +11,7 @@ import {
   getNextStreamIndex,
   findBestAnswer,
   learnFromCommand,
+  extractKeywords,
 } from './utils/chatbotEngine';
 import {
   clearChatHistory,
@@ -27,6 +29,14 @@ import {
   recordUnknownQuestion,
   recordLearningHistory,
   createKnowledgeExportReport,
+  resolveKnowledgeExportConflicts,
+  loadUnknownQuestions,
+  loadLearningHistory,
+  updateLearnedKnowledge,
+  deleteLearnedKnowledge,
+  clearLearnedKnowledge,
+  createLearningSnapshot,
+  restoreLearningSnapshot,
 } from './utils/chatStorage';
 
 const MAX_IMPORT_SIZE_BYTES = 32 * 1024 * 1024;
@@ -43,6 +53,10 @@ export default function App() {
   const [customKnowledge, setCustomKnowledge] = useState([]);
   const [learnedKnowledge, setLearnedKnowledge] = useState(() => loadLearnedKnowledge());
   const [inputDraft, setInputDraft] = useState('');
+  const [showLearningManager, setShowLearningManager] = useState(false);
+  const [unknownQuestions, setUnknownQuestions] = useState(() => loadUnknownQuestions());
+  const [learningHistory, setLearningHistory] = useState(() => loadLearningHistory());
+  const [exportReview, setExportReview] = useState(null);
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [dataLoadError, setDataLoadError] = useState('');
   const [isTyping, setIsTyping] = useState(false);
@@ -94,6 +108,8 @@ export default function App() {
           signature: latestSignature,
         });
         setLearnedKnowledge(loadLearnedKnowledge());
+        setUnknownQuestions(loadUnknownQuestions());
+        setLearningHistory(loadLearningHistory());
         setCustomKnowledge(
           loadCustomKnowledge(
             undefined,
@@ -187,7 +203,8 @@ export default function App() {
           sender: 'bot',
           text: fullText.slice(0, cursor),
           time: timestamp,
-          isStreaming: cursor < fullText.length,\n          ...metadata,
+          isStreaming: cursor < fullText.length,
+          ...metadata,
         },
       ]);
 
@@ -237,12 +254,14 @@ export default function App() {
   };
 
   const handleLearnCommand = (payload) => {
+    const before = createLearningSnapshot();
     const result = learnFromCommand(payload, learnedKnowledge);
     if (!result.ok) { appendBotReply(result.error); return; }
     const next = result.updated ? learnedKnowledge.map(item => item.id === result.entry.id ? result.entry : item) : [result.entry, ...learnedKnowledge];
     if (!saveLearnedKnowledge(next)) { appendBotReply('Không lưu được kiến thức. Hãy kiểm tra dung lượng localStorage.'); return; }
     setLearnedKnowledge(next);
-    recordLearningHistory({action: result.updated ? 'update' : 'learn', id: result.entry.id, question: result.entry.question});
+    recordLearningHistory({action: result.updated ? 'update' : 'learn', id: result.entry.id, question: result.entry.question, before});
+    setLearningHistory(loadLearningHistory());
     appendBotReply(result.updated ? 'Đã cập nhật kiến thức đã học thành công.' : 'Đã học câu hỏi mới thành công! Kiến thức được sử dụng ngay.');
     return;
 
@@ -342,10 +361,7 @@ export default function App() {
     }
   };
 
-  const exportKnowledge = () => {
-    const report = createKnowledgeExportReport(knowledgeData, [...learnedKnowledge, ...customKnowledge.map(item => ({id:item.id, question:(item.keywords || []).join(' '), keywords:item.keywords || [], answer:item.answer}))]);
-    if (report.conflicts.length) throw new Error('Có ' + report.conflicts.length + ' xung đột dữ liệu; chưa thể Export.');
-    const knowledgeFile = report.data;
+  const downloadKnowledgeFile = (knowledgeFile) => {
     const file = new Blob([JSON.stringify(knowledgeFile, null, 2)], {
       type: 'application/json',
     });
@@ -359,6 +375,44 @@ export default function App() {
     window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
   };
 
+  const getExportEntries = () => [...learnedKnowledge, ...customKnowledge.map(item => ({id:item.id, question:(item.keywords || []).join(' '), keywords:item.keywords || [], answer:item.answer}))];
+  const exportKnowledge = () => {
+    const report = createKnowledgeExportReport(knowledgeData, getExportEntries());
+    if (report.conflicts.length) { setExportReview(report); setShowLearningManager(true); return false; }
+    const { original, learned, added, duplicates, conflicts, total } = report.stats;
+    if (!window.confirm(`Thống kê Export\\n- Bản ghi gốc: ${original}\\n- Bản ghi đã học: ${learned}\\n- Bản ghi mới: ${added}\\n- Bản ghi trùng đã xử lý: ${duplicates}\\n- Xung đột: ${conflicts}\\n- Tổng sau hợp nhất: ${total}\\n\\nBạn muốn tiếp tục tải JSON?`)) return false;
+    downloadKnowledgeFile(report.data);
+    return true;
+  };
+  const resolveExport = (choices) => {
+    const report = resolveKnowledgeExportConflicts(knowledgeData, getExportEntries(), choices);
+    if (report.conflicts.length) { setExportReview(report); return; }
+    const stats=report.stats;
+    if (!window.confirm(`Đã xử lý xung đột.\\nBản ghi gốc: ${stats.original} · Đã học: ${stats.learned} · Mới: ${stats.added} · Trùng: ${stats.duplicates} · Tổng: ${stats.total}\\nTải trafficSafetyData.json?`)) return;
+    downloadKnowledgeFile(report.data); setExportReview(null); setShowLearningManager(false);
+  };
+  const handleRestoreLearning = (snapshot) => {
+    const before=createLearningSnapshot();
+    if(!restoreLearningSnapshot(snapshot)){appendBotReply('Không thể khôi phục dữ liệu học.');return;}
+    setLearnedKnowledge(loadLearnedKnowledge());setUnknownQuestions(loadUnknownQuestions());setLearningHistory(loadLearningHistory());
+    recordLearningHistory({action:'restore',question:'Khôi phục bản sao lưu học tập',before});setLearningHistory(loadLearningHistory());
+  };
+  const handleEditLearned = (id, patch) => {
+    const before=createLearningSnapshot();
+    const next=learnedKnowledge.map(item=>item.id===id?{...item,...patch,keywords: extractKeywords(patch.question)}:item);
+    if(!saveLearnedKnowledge(next)){appendBotReply('Không lưu được thay đổi. Hãy kiểm tra dung lượng trình duyệt.');return;}
+    setLearnedKnowledge(next); recordLearningHistory({action:'edit',id,question:patch.question,before}); setLearningHistory(loadLearningHistory());
+  };
+  const handleDeleteLearned = (id) => {
+    const item=learnedKnowledge.find(x=>x.id===id); const before=createLearningSnapshot();
+    if(!deleteLearnedKnowledge(id)){appendBotReply('Không thể xóa kiến thức.');return;}
+    setLearnedKnowledge(loadLearnedKnowledge()); recordLearningHistory({action:'delete',id,question:item?.question,before}); setLearningHistory(loadLearningHistory());
+  };
+  const handleClearLearned = () => {
+    const before=createLearningSnapshot(); if(!clearLearnedKnowledge()){appendBotReply('Không thể xóa dữ liệu học.');return;}
+    setLearnedKnowledge([]);setUnknownQuestions([]);setLearningHistory([]);recordLearningHistory({action:'clear',question:'Xóa toàn bộ dữ liệu học',before});setLearningHistory(loadLearningHistory());setExportReview(null); appendBotReply('Đã xóa toàn bộ dữ liệu học trên trình duyệt.');
+  };
+
   const handleImportButtonClick = () => {
     appendBotReply(
       'Chọn tệp trafficSafetyData.json có đủ suggestedQuestions, legalSources và qaData để nhập.'
@@ -368,10 +422,11 @@ export default function App() {
 
   const handleExportButtonClick = () => {
     try {
-      exportKnowledge();
-      appendBotReply(
-        'Đã xuất tệp trafficSafetyData.json. Hãy kiểm tra nội dung trước khi cập nhật dự án.'
-      );
+      if (exportKnowledge()) {
+        appendBotReply(
+          'Đã xuất tệp trafficSafetyData.json. Hãy kiểm tra nội dung trước khi cập nhật dự án.'
+        );
+      }
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Lỗi không xác định.';
@@ -421,7 +476,7 @@ export default function App() {
     clearAllTimers();
     thinkingTimerRef.current = setTimeout(() => {
       const result = findBestAnswer(cleanText, [...learnedKnowledge, ...customKnowledge, ...knowledgeData.qaData]);
-      if (result.status === 'unknown') recordUnknownQuestion(cleanText);
+      if (result.status === 'unknown') { recordUnknownQuestion(cleanText); setUnknownQuestions(loadUnknownQuestions()); }
       startTypewriterReply(result.answer, result.status === 'unknown' ? { unknownQuestion: cleanText } : {});
     }, 550);
   };
@@ -448,6 +503,7 @@ export default function App() {
 
       <ChatWindow
         messages={messages}
+        onOpenLearningManager={() => setShowLearningManager(true)}
         onTeachQuestion={(question) => setInputDraft('/learn ' + question + ' |')}
         suggestedQuestions={knowledgeData.suggestedQuestions}
         isTyping={isTyping}
@@ -466,6 +522,7 @@ export default function App() {
         isDataLoading={isDataLoading}
         dataLoadError={dataLoadError}
       />
+      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
       <input
         ref={knowledgeImportInputRef}
         type="file"
