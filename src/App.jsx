@@ -143,7 +143,10 @@ export default function App() {
         baseEntries: knowledgeData.qaData,
       }),
       initializeLearnedKnowledgeRepository(),
-      cleanupIncompleteKnowledgeRestores(),
+      cleanupIncompleteKnowledgeRestores().catch((error) => {
+        console.warn('Demi: không dọn được phiên restore cũ; dữ liệu đang hoạt động vẫn được giữ nguyên.', error);
+        return 0;
+      }),
     ]).then(async () => {
       const [learnedPage, learnedCount] = await Promise.all([
         getLearnedKnowledgePage({ limit: 50 }),
