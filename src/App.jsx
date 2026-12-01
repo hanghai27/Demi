@@ -582,7 +582,7 @@ export default function App() {
     return true;
   };
 
-  const handleEditLearned = (id, patch) => {
+  const handleEditLearned = async (id, patch) => {
     const question = typeof patch?.question === 'string' ? patch.question.trim() : '';
     const answer = typeof patch?.answer === 'string' ? patch.answer.trim() : '';
     const validation = validateLearnedKnowledge({ question, answer });
@@ -602,17 +602,28 @@ export default function App() {
     }
 
     const before = createLearningSnapshot();
-    const next = learnedKnowledge.map((item) => item.id === id
-      ? { ...item, question, answer, keywords: extractKeywords(question), updatedAt: new Date().toISOString() }
-      : item);
-    if (!next.some((item) => item.id === id) || !saveLearnedKnowledge(next)) {
-      appendBotReply('Không lưu được thay đổi. Hãy kiểm tra dữ liệu và dung lượng trình duyệt.');
+    const updatedEntry = learnedKnowledge.find((item) => item.id === id);
+    if (!updatedEntry) return false;
+    const nextEntry = {
+      ...updatedEntry,
+      question,
+      answer,
+      keywords: extractKeywords(question),
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await saveLearnedKnowledgeRecord(nextEntry);
+    } catch (error) {
+      appendBotReply('Không lưu được thay đổi vào IndexedDB: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
       return false;
     }
+    const next = learnedKnowledge.map((item) => item.id === id ? nextEntry : item);
+    const legacyMirrorSaved = saveLearnedKnowledge(next);
     setLearnedKnowledge(next);
-    void syncKnowledgeSource('learned', next);
     const historySaved = recordLearningHistory({ action: 'edit', id, question, before });
     setLearningHistory(loadLearningHistory());
+    if (!legacyMirrorSaved) appendBotReply('Đã lưu kiến thức trong IndexedDB nhưng bản sao localStorage chưa được cập nhật.');
     if (!historySaved) appendBotReply('Đã lưu kiến thức nhưng không ghi được lịch sử thao tác.');
     return true;
   };
