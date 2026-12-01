@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ChatInput from './ChatInput';
 import MessageBubble from './MessageBubble';
 import LearningManager from './LearningManager';
+import App from '../App';
 
 afterEach(() => {
   cleanup();
@@ -60,6 +61,25 @@ describe('chat learning interactions', () => {
     expect(onTeachQuestion).toHaveBeenCalledWith(original);
   });
 });
+
+
+describe('offline application startup', () => {
+  it('uses the bundled traffic data without making a network request', () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true });
+
+    render(<App />);
+
+    expect(screen.getByText('Trợ lý AI An Toàn Giao Thông - Demi')).toBeTruthy();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 
 describe('learning manager interactions', () => {
   const learned = [{
