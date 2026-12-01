@@ -61,10 +61,10 @@ try {
         const topic = id % 100;
         return {
           id: `browser-bench-${String(id).padStart(8, '0')}`,
-          question: `Dữ liệu kiểm thử chủ đề ${topic}: tình huống giao thông ${id}`,
-          answer: `Dữ liệu tổng hợp benchmark, không phải tư vấn pháp luật. Mã ${id}.`,
-          keywords: ['browser-benchmark', `chude-${topic}`, 'giao thông'],
-          categoryId: `benchmark-${topic}`,
+          question: `Q${id}`,
+          answer: `A${id}`,
+          keywords: [],
+          categoryId: `b${topic}`,
           status: 'approved',
         };
       });
@@ -98,7 +98,7 @@ try {
 
     const searchStart = performance.now();
     const searchResults = count
-      ? await db.searchKnowledgeHybridCandidates('tình huống giao thông 424242', { maxCandidates: 100 })
+      ? await db.searchKnowledgeHybridCandidates('Q424242', { maxCandidates: 100 })
       : [];
     const searchMs = performance.now() - searchStart;
 
@@ -106,6 +106,7 @@ try {
     return {
       benchmark: 'real-browser-indexeddb',
       syntheticDataOnly: true,
+      datasetProfile: 'compact synthetic key-value knowledge records to isolate million-record IndexedDB scale',
       userAgent: navigator.userAgent,
       recordsRequested: total,
       recordsWritten: written,
