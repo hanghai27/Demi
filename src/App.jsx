@@ -133,13 +133,6 @@ export default function App() {
         : 0
     );
 
-    const toRecord = (item) => ({
-      ...item,
-      question: typeof item.question === 'string' && item.question.trim()
-        ? item.question
-        : (Array.isArray(item.keywords) ? item.keywords.join(' ') : ''),
-    });
-
     Promise.all([
       replaceKnowledgeSource('bundled', knowledgeData.qaData),
       initializeCustomKnowledgeRepository({
@@ -388,9 +381,10 @@ export default function App() {
         replaceAllCustomKnowledge(restoredCustom),
         replaceAllLearnedKnowledge(restoredLearned),
       ]);
-      setCustomKnowledge(await getAllCustomKnowledge());
+      const customRecords = await getAllCustomKnowledge();
+      setCustomKnowledge(customRecords);
       void syncKnowledgeSource('bundled', backup.bundledKnowledge.qaData);
-      void syncKnowledgeSource('custom', restoredCustom);
+      void syncKnowledgeSource('custom', customRecords);
       setMessages(loadChatHistory());
       setLearnedKnowledge(restoredLearned);
       setUnknownQuestions(loadUnknownQuestions());
@@ -425,7 +419,10 @@ export default function App() {
       );
 
       await replaceAllCustomKnowledge(updatedKnowledge);
-      setCustomKnowledge(await getAllCustomKnowledge());
+      const customRecords = await getAllCustomKnowledge();
+      setCustomKnowledge(customRecords);
+      const indexed = await syncKnowledgeSource('custom', customRecords);
+      if (!indexed) throw new Error('Dữ liệu đã lưu nhưng chưa thể cập nhật chỉ mục tìm kiếm.');
       appendBotReply(
         `Đã nhập ${importedEntries.length} mục và đồng bộ kho dữ liệu cục bộ; dùng /export để tải tệp cập nhật về dự án.`
       );
