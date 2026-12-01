@@ -188,3 +188,22 @@ test('legal dataset contains corrected age, document and child passenger rules',
   assert.match(carChild.answer, /15\/08\/2026/);
   assert.ok(trafficSafetyData.legalSources.some((source) => source.id === 'decree-238-2026'));
 });
+
+test('prefers a narrow vehicle-specific record when a broader record has the same match score', () => {
+  const broad = {
+    id: 'all-vehicles',
+    keywords: ['xe máy vượt đèn đỏ', 'ô tô vượt đèn đỏ'],
+    answer: 'Câu trả lời tổng quát cho nhiều phương tiện.',
+  };
+  const motorcycle = {
+    id: 'motorcycle-only',
+    keywords: ['xe máy vượt đèn đỏ'],
+    answer: 'Câu trả lời riêng cho xe máy.',
+  };
+  const result = findBestAnswer(
+    'Mức phạt xe máy vượt đèn đỏ?',
+    [broad, motorcycle],
+  );
+  assert.equal(result.entry.id, 'motorcycle-only');
+  assert.equal(result.answer, motorcycle.answer);
+});
