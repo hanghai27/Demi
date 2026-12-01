@@ -359,6 +359,7 @@ export async function setKnowledgeMetadata(key, value) {
 
 export async function putKnowledgeRecord(record, { source = 'learned' } = {}) {
   const normalized = normalizeKnowledgeRecord(record, source);
+  await addCachedPretrainedEmbeddings([normalized]);
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
   const completed = transactionResult(transaction);
