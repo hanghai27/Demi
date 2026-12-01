@@ -300,7 +300,7 @@ test('source JSON root, QA extensions and original record fields survive parsing
     ...trafficSafetyData,
     extraRootMetadata: { version: 2, preserved: true },
     qaData: trafficSafetyData.qaData.map((item, index) =>
-      index === 0 ? { ...item, legalNote: 'Giữ trường mở rộng' } : item
+      index === 0 ? { ...item, legalNote: 'Giữ trường mở rộng', keywords: ['  từ khóa nguyên gốc  '] , answer: '  câu trả lời nguyên gốc  ' } : item
     ),
   };
   const parsed = parseKnowledgeFile(JSON.stringify(source));
