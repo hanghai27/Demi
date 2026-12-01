@@ -1,11 +1,20 @@
 import { findBestAnswer } from '../utils/chatbotEngine.js';
 import { searchKnowledgeCandidates } from '../storage/knowledgeDatabase.js';
+import { installKnowledgePack } from '../storage/knowledgePack.js';
 
 self.addEventListener('message', async (event) => {
-  const { requestId, type, query } = event.data || {};
-  if (type !== 'search' || typeof query !== 'string') return;
+  const { requestId, type, query, manifest, buffer } = event.data || {};
+  if (type !== 'search' && type !== 'install-pack') return;
 
   try {
+    if (type === 'install-pack') {
+      const file = new Blob([buffer]);
+      const result = await installKnowledgePack({ manifest, file });
+      self.postMessage({ requestId, result });
+      return;
+    }
+
+    if (typeof query !== 'string') return;
     const candidates = await searchKnowledgeCandidates(query);
     const result = findBestAnswer(query, candidates);
     self.postMessage({ requestId, result, candidateCount: candidates.length });
