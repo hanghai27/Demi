@@ -864,10 +864,6 @@ export async function getKnowledgePage({
       }
     }
   } else {
-      // Single-character searches are rare and have no useful token posting.
-      return { records, nextCursor: null, hasMore: false, limit };
-    }
-  } else {
     const range = IDBKeyRange.lowerBound(
       afterId === null ? [source, ''] : [source, afterId],
       afterId !== null
@@ -907,7 +903,6 @@ export async function getKnowledgePage({
     limit,
   };
 }
-
 export async function listKnowledgeRecords({
   source = 'learned',
   offset = 0,
