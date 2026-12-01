@@ -13,6 +13,7 @@ function configureBrowserCache() {
   env.useBrowserCache = true;
   env.useWasmCache = true;
   env.allowRemoteModels = true;
+  env.allowLocalModels = true;
 }
 
 async function createExtractor({ allowDownload = false, onProgress } = {}) {
