@@ -5,7 +5,7 @@ export default function LearningManager({ learned=[], unknown=[], history=[], or
  const [tab,setTab]=useState('knowledge'),[query,setQuery]=useState(''),[editing,setEditing]=useState(null),[question,setQuestion]=useState(''),[answer,setAnswer]=useState('');
  const filtered=useMemo(()=>learned.filter(x=>(x.question+' '+x.answer+' '+(x.keywords||[]).join(' ')).toLocaleLowerCase('vi').includes(query.toLocaleLowerCase('vi'))),[learned,query]);
  const startEdit=item=>{setEditing(item.id);setQuestion(item.question);setAnswer(item.answer);};
- const saveEdit=()=>{if(!question.trim()||!answer.trim())return;onEdit(editing,{question:question.trim(),answer:answer.trim()});setEditing(null);};
+ const saveEdit=()=>{if(!question.trim()||!answer.trim())return;const saved=onEdit(editing,{question:question.trim(),answer:answer.trim()});if(saved===false)return;setEditing(null);};
  const tabs=[['knowledge','Kiến thức',BookOpen],['unknown','Chưa biết',HelpCircle],['history','Lịch sử',Clock3]];
  return <section className="fixed inset-0 z-[60] flex items-stretch justify-end bg-slate-950/50" role="dialog" aria-modal="true" aria-label="Quản lý kiến thức học được">
   <div className="flex h-full w-full max-w-2xl flex-col overflow-hidden bg-slate-50 shadow-2xl">
