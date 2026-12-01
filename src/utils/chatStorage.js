@@ -357,7 +357,7 @@ export function semanticDuplicate(left,right){
  if(na.join('|')!==nb.join('|')&&(na.length||nb.length))return false;
  const ta=new Set(a.split(' ').filter(x=>x.length>2)),tb=new Set(b.split(' ').filter(x=>x.length>2));
  const overlap=[...ta].filter(x=>tb.has(x)).length/Math.max(1,new Set([...ta,...tb]).size);
- return a===b||a.includes(b)||b.includes(a)||overlap>=0.55;
+ return a===b||a.includes(b)||b.includes(a)||overlap>=0.5;
 }
 export function createKnowledgeExportReport(baseData,learnedEntries){
  if(!baseData||!Array.isArray(baseData.qaData))throw new Error('Dữ liệu gốc không hợp lệ.');
