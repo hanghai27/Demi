@@ -14,6 +14,7 @@ import {
   calculateSimilarity,
   learnFromCommand,
   findBestAnswer,
+  areQuestionsCompatible,
 } from './chatbotEngine.js';
 
 const { qaData, suggestedQuestions } = trafficSafetyData;
@@ -113,4 +114,24 @@ test('similarity and Levenshtein compare close Vietnamese questions', () => {
 test('matching refuses a motorcycle question against a car-only entry', () => {
   const result = findBestAnswer('Xe máy vượt đèn đỏ bị phạt bao nhiêu?', [{id:'car',keywords:['ô tô vượt đèn đỏ'],answer:'Mức phạt ô tô'}]);
   assert.equal(result.status, 'unknown');
+});
+
+test('known and learned questions return supported answers while unknowns stay unknown', () => {
+ const known=findBestAnswer('Mức phạt xe máy vượt đèn đỏ?',qaData);
+ assert.notEqual(known.status,'unknown');
+ const learned={id:'learned',question:'Xe máy đi vào đường cấm bị phạt?',keywords:['xe máy','đường cấm'],answer:'Câu trả lời đã học'};
+ assert.equal(findBestAnswer('Xe máy đi vào đường cấm bị phạt?', [learned]).answer,learned.answer);
+ assert.equal(findBestAnswer('Giá vàng hôm nay?',qaData).status,'unknown');
+});
+test('legal discriminators include action, year and negation', () => {
+ assert.equal(areQuestionsCompatible('Xe máy vượt đèn đỏ năm 2025','Ô tô vượt đèn đỏ năm 2025'),false);
+ assert.equal(areQuestionsCompatible('Xe máy vượt đèn đỏ năm 2025','Xe máy vượt đèn đỏ năm 2026'),false);
+ assert.equal(areQuestionsCompatible('Không được vượt đèn đỏ','Được vượt đèn đỏ'),false);
+});
+test('semantic paraphrase updates existing learned answer without duplicating', () => {
+ const first=learnFromCommand('Cách tính mức phạt xe máy vượt đèn đỏ? | A',[]);
+ const second=learnFromCommand('Mức phạt khi xe máy vượt đèn đỏ là bao nhiêu? | B',[first.entry]);
+ assert.equal(second.updated,true);
+ assert.equal(second.entry.id,first.entry.id);
+ assert.equal(second.entry.answer,'B');
 });
