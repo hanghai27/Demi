@@ -2,7 +2,7 @@ import { normalizeVietnamese } from '../utils/chatbotEngine.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from './offlineEmbedding.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 8;
+export const KNOWLEDGE_DB_VERSION = 9;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
@@ -103,7 +103,7 @@ export function openKnowledgeDatabase() {
 
       // Rebuild all derived search fields in one cursor pass. A single cursor
       // prevents parallel migrations from overwriting each other's updates.
-      if (event.oldVersion < 7) {
+      if (event.oldVersion < 9) {
         const migration = store.openCursor();
         migration.onsuccess = () => {
           const cursor = migration.result;
@@ -117,7 +117,7 @@ export function openKnowledgeDatabase() {
             record.title || '',
             ...(Array.isArray(record.tags) ? record.tags : []),
           ].join(' '));
-          record.tokens = uniqueStrings(tokenText.split(' ').filter((token) => token.length > 1), 500);
+          record.tokens = uniqueStrings(tokenText.split(' ').filter((token) => token.length > 1), 80);
           record.vectorKeys = getOfflineVectorKeys([
             record.question || '',
             record.answer || '',
