@@ -77,6 +77,7 @@ export default function LearningManager({
   onLoadPage,
   learnedTotal,
   onInstallEmbeddingModel,
+  onRemoveEmbeddingModel,
   embeddingState = { status: 'not-installed', progress: null, error: '' },
 }) {
   const [tab, setTab] = useState('knowledge');
@@ -181,6 +182,12 @@ export default function LearningManager({
     }
   };
 
+  const removeEmbeddingModel = async () => {
+    if (window.confirm('Gỡ mô hình embedding và chỉ mục vector pretrained? Kiến thức của bạn vẫn được giữ nguyên.')) {
+      await onRemoveEmbeddingModel?.();
+    }
+  };
+
   const resolveExport = () => {
     const choices = [...document.querySelectorAll('[data-conflict-index]')]
       .map((element) => element.value);
@@ -195,7 +202,7 @@ export default function LearningManager({
       aria-label="Quản lý kiến thức học được"
     >
       <div className="flex h-full w-full max-w-2xl flex-col overflow-hidden bg-slate-50 shadow-2xl">
-        <header className="flex items-center justify-between border-b bg-white px-5 py-4">
+        <header className="flex shrink-0 items-center justify-between border-b bg-white px-4 py-3 sm:px-5 sm:py-4">
           <div>
             <h2 className="font-display text-lg font-bold text-[#0B2545]">
               Quản lý học tập
@@ -216,7 +223,7 @@ export default function LearningManager({
 
         <nav
           aria-label="Các mục quản lý học tập"
-          className="grid grid-cols-3 gap-2 border-b bg-white p-3"
+          className="grid grid-cols-3 gap-1 border-b bg-white p-2 sm:gap-2 sm:p-3"
         >
           {TABS.map(({ id, label, Icon }) => (
             <button
@@ -228,15 +235,15 @@ export default function LearningManager({
                 setEditing(null);
               }}
               className={
-                'flex items-center justify-center gap-2 rounded-lg px-2 py-2 text-sm font-semibold ' +
+                'flex min-w-0 items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs font-semibold sm:gap-2 sm:px-2 sm:text-sm ' +
                 (tab === id
                   ? 'bg-blue-50 text-blue-800'
                   : 'text-slate-600 hover:bg-slate-100')
               }
             >
-              <Icon size={16} />
+              <Icon size={16} className="shrink-0" />
               {label}
-              <span className="rounded-full bg-slate-100 px-2 text-xs">
+              <span className="shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] sm:px-2 sm:text-xs">
                 {id === 'knowledge'
                   ? (learnedTotal ?? learned.length)
                   : id === 'unknown'
@@ -247,7 +254,7 @@ export default function LearningManager({
           ))}
         </nav>
 
-        <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-5">
           {tab === 'knowledge' && (
             <>
               <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-3">
@@ -258,20 +265,35 @@ export default function LearningManager({
                       Granite Multilingual R2 · ONNX INT8 · 384 chiều · tải khoảng 98 MB
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onInstallEmbeddingModel}
-                    disabled={!onInstallEmbeddingModel || ['downloading', 'indexing'].includes(embeddingState.status)}
-                    className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {embeddingState.status === 'ready'
-                      ? 'Cập nhật / lập lại chỉ mục'
-                      : embeddingState.status === 'downloading'
-                        ? 'Đang tải mô hình…'
-                        : embeddingState.status === 'indexing'
-                          ? 'Đang tạo chỉ mục…'
-                          : 'Tải và cài mô hình'}
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={onInstallEmbeddingModel}
+                      disabled={!onInstallEmbeddingModel || ['downloading', 'indexing', 'removing'].includes(embeddingState.status)}
+                      className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {embeddingState.status === 'ready'
+                        ? 'Cập nhật / lập lại chỉ mục'
+                        : embeddingState.status === 'downloading'
+                          ? 'Đang tải mô hình…'
+                          : embeddingState.status === 'indexing'
+                            ? 'Đang tạo chỉ mục…'
+                            : embeddingState.status === 'removing'
+                              ? 'Đang gỡ mô hình…'
+                              : 'Tải và cài mô hình'}
+                    </button>
+                    {['ready', 'error'].includes(embeddingState.status) && (
+                      <button
+                        type="button"
+                        onClick={removeEmbeddingModel}
+                        disabled={!onRemoveEmbeddingModel}
+                        className="flex items-center gap-1 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Trash2 size={14} />
+                        Gỡ mô hình
+                      </button>
+                    )}
+                  </div>
                 </div>
                 {embeddingState.progress?.stage === 'download' && Number.isFinite(embeddingState.progress.progress) && (
                   <div className="mt-3">
@@ -287,6 +309,11 @@ export default function LearningManager({
                 {embeddingState.progress?.stage === 'index' && (
                   <p className="mt-2 text-xs text-slate-600">
                     Đã lập chỉ mục {embeddingState.progress.processed.toLocaleString('vi-VN')} / {embeddingState.progress.total.toLocaleString('vi-VN')} bản ghi
+                  </p>
+                )}
+                {embeddingState.progress?.stage === 'remove-index' && (
+                  <p className="mt-2 text-xs text-slate-600">
+                    Đang gỡ chỉ mục {embeddingState.progress.processed.toLocaleString('vi-VN')} / {embeddingState.progress.total.toLocaleString('vi-VN')} bản ghi
                   </p>
                 )}
                 {embeddingState.status === 'ready' && (

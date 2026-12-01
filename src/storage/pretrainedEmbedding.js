@@ -16,7 +16,7 @@ function configureBrowserCache() {
   env.allowLocalModels = false;
 }
 
-async function createExtractor({ allowDownload = false, onProgress } = {}) {
+async function createExtractor({ onProgress } = {}) {
   configureBrowserCache();
   return pipeline('feature-extraction', PRETRAINED_EMBEDDING_MODEL, {
     dtype: PRETRAINED_EMBEDDING_DTYPE,
@@ -35,7 +35,7 @@ async function getExtractor({ allowDownload = false, onProgress } = {}) {
     if (!(await cacheCheckPromise)) return null;
   }
   if (!extractorPromise) {
-    extractorPromise = createExtractor({ allowDownload, onProgress }).catch((error) => {
+    extractorPromise = createExtractor({ onProgress }).catch((error) => {
       extractorPromise = null;
       throw error;
     });
@@ -95,6 +95,16 @@ export async function installPretrainedEmbeddingModel(onProgress) {
     dimensions: PRETRAINED_EMBEDDING_DIMENSIONS,
     ready: true,
   };
+}
+
+export async function removePretrainedEmbeddingModel() {
+  extractorPromise = null;
+  cacheCheckPromise = Promise.resolve(false);
+  return ModelRegistry.clear_pipeline_cache(
+    'feature-extraction',
+    PRETRAINED_EMBEDDING_MODEL,
+    { dtype: PRETRAINED_EMBEDDING_DTYPE }
+  );
 }
 
 export function quantizePretrainedEmbedding(vector) {

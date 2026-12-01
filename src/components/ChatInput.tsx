@@ -35,7 +35,7 @@ export default function ChatInput({
   };
 
   return (
-    <div className="border-t border-slate-200 bg-white px-3 py-3 sm:px-6 sm:py-4">
+    <div className="border-t border-slate-200 bg-white px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-4">
       <form
         onSubmit={handleSubmit}
         className="mx-auto flex max-w-3xl items-center gap-2.5 rounded-full border border-slate-300 bg-slate-50 p-1.5 pl-4 shadow-xs transition-colors focus-within:border-[#1652A8] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#1652A8]/15"
@@ -50,7 +50,7 @@ export default function ChatInput({
           onChange={(event) => { setInputValue(event.target.value); onDraftChange?.(event.target.value); }}
           placeholder="Đặt câu hỏi hoặc gõ /help để xem lệnh..."
           autoComplete="off"
-          className="h-10 flex-1 bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+          className="h-10 min-w-0 flex-1 bg-transparent text-base text-slate-900 placeholder:text-slate-400 focus:outline-none sm:text-sm"
         />
 
         {isStreaming ? (

@@ -3,6 +3,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   countKnowledgeRecords,
+  clearPretrainedEmbeddingIndex,
   deleteKnowledgeDatabase,
   deleteKnowledgeRecord,
   getKnowledgePage,
@@ -101,6 +102,45 @@ test('persists migration metadata independently from knowledge records', async (
     { completed: true, imported: 12 }
   );
   assert.equal(await countKnowledgeRecords(), 0);
+});
+
+test('removes pretrained vectors and metadata without deleting knowledge or offline indexes', async () => {
+  await putKnowledgeRecord({
+    id: 'pretrained-remove',
+    question: 'Câu hỏi cần giữ lại',
+    answer: 'Câu trả lời cần giữ lại.',
+  }, { source: 'learned' });
+
+  const database = await openKnowledgeDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+    const store = transaction.objectStore(KNOWLEDGE_STORE);
+    const request = store.get(['learned', 'pretrained-remove']);
+    request.onsuccess = () => {
+      store.put({
+        ...request.result,
+        pretrainedEmbedding: new Int8Array([1, 2, 3]),
+        pretrainedVectorKeys: ['1:+', '2:+'],
+        pretrainedEmbeddingVersion: 1,
+      });
+    };
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error);
+    transaction.onerror = () => reject(transaction.error);
+  });
+  await setKnowledgeMetadata('pretrained-embedding-v1', { ready: true, indexed: 1 });
+
+  assert.deepEqual(await clearPretrainedEmbeddingIndex({ batchSize: 1 }), {
+    processed: 1,
+    total: 1,
+  });
+
+  const page = await getKnowledgePage({ source: 'learned', limit: 1 });
+  assert.equal(page.records[0].answer, 'Câu trả lời cần giữ lại.');
+  assert.equal('pretrainedEmbedding' in page.records[0], false);
+  assert.equal('pretrainedVectorKeys' in page.records[0], false);
+  assert.ok(page.records[0].vectorKeys.length > 0);
+  assert.equal(await getKnowledgeMetadata('pretrained-embedding-v1'), undefined);
 });
 
 test('normalizes a knowledge record without requiring extracted keywords', () => {

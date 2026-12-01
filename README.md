@@ -9,13 +9,14 @@
 Yêu cầu Node.js 22.12 trở lên.
 
 ```bash
-npm install
+npm ci --legacy-peer-deps
 npm run dev
 ```
 
 Các lệnh kiểm tra:
 
 ```bash
+npm run lint
 npm test
 npm run typecheck
 npm run build
@@ -23,6 +24,8 @@ npm run test:embedding:browser
 npm run benchmark:knowledge:browser
 npm run preview
 ```
+
+ESLint kiểm tra JavaScript/JSX trong `src` và JavaScript/MJS trong `scripts`; TypeScript/TSX được kiểm tra riêng bằng TypeScript 7 qua `npm run typecheck`. TypeScript 6 được giữ làm runtime tương thích cho plugin ESLint React; script typecheck gọi compiler TypeScript 7 riêng.
 
 ## Chatbot và học kiến thức
 
@@ -52,6 +55,7 @@ Ví dụ:
 - **Export Backup** tạo một tệp `demi-backup.json` duy nhất gồm dữ liệu Q&A gốc đang dùng, kiến thức đã học và kho tùy chỉnh đọc trực tiếp từ IndexedDB, hội thoại, câu hỏi chưa biết, lịch sử học và cài đặt.
 - Backup có `format` và `schemaVersion`; khi import, Demi kiểm tra cấu trúc và phiên bản trước khi hiển thị xác nhận.
 - Khôi phục thay thế dữ liệu hiện tại bằng backup đã chọn. Demi cập nhật IndexedDB trước, sau đó ghi phần dữ liệu tương thích vào localStorage; nếu một bước lưu thất bại, ứng dụng cố gắng khôi phục dữ liệu IndexedDB trước đó.
+- Dữ liệu gốc trong backup chỉ được khôi phục cho phiên hiện tại. Khi tải lại trang, ứng dụng dùng `trafficSafetyData.json` được triển khai cùng phiên bản mới nhất, không dùng snapshot cũ trong localStorage.
 - Backup được xử lý hoàn toàn trong trình duyệt, không tải lên máy chủ.
 
 ### Quản lý kiến thức
@@ -141,7 +145,7 @@ Lớp IndexedDB cung cấp `getKnowledgePage({ source, afterId, limit, query })`
 
 - Chỉ mục IndexedDB và tìm kiếm Worker đã được tích hợp; đây chưa phải triển khai hoàn tất cho một triệu bản ghi.
 - Learned/custom đã chuyển sang IndexedDB, nhưng giao diện quản lý vẫn nhận danh sách đã tải vào bộ nhớ thay vì truy vấn phân trang trực tiếp. Backup schema và các thao tác tương thích localStorage vẫn còn giới hạn kích thước cần nâng cấp riêng.
-- Tìm kiếm kết hợp chỉ mục token, pretrained Vector Search và feature-hashing dự phòng. Trong mục **Học tập**, chọn **Tải và cài mô hình** để tải Granite Embedding 97M Multilingual R2 ONNX INT8 (384 chiều, khoảng 98 MB weights) và tạo chỉ mục vector. Model chạy trong trình duyệt qua Transformers.js/ONNX Runtime, được lưu trong Cache Storage; sau khi cache hoàn tất có thể suy luận không cần mạng. Nếu model chưa được cài hoặc cache bị xóa, tìm kiếm chuyển về baseline từ vựng.
+- Tìm kiếm kết hợp chỉ mục token, pretrained Vector Search và feature-hashing dự phòng. Trong mục **Học tập**, chọn **Tải và cài mô hình** để tải Granite Embedding 97M Multilingual R2 ONNX INT8 (384 chiều, khoảng 98 MB weights) và tạo chỉ mục vector. Model chạy trong trình duyệt qua Transformers.js/ONNX Runtime, được lưu trong Cache Storage; sau khi cache hoàn tất có thể suy luận không cần mạng. Chọn **Gỡ mô hình** để xóa cache model và chỉ mục vector pretrained; kiến thức không bị xóa, Hybrid Search tiếp tục dùng chỉ mục token và feature-hashing dự phòng.
 - Streaming backup/restore kiến thức dùng NDJSON theo chunk, SHA-256 từng chunk và checksum chain. Restore xác minh toàn bộ trước, ghi staging theo batch và thay kho đang hoạt động trong một IndexedDB transaction nguyên tử. Nếu transaction abort, dữ liệu cũ được giữ nguyên.
 - Hai nút **Export Streaming / Import Streaming** chỉ xử lý kho kiến thức IndexedDB; chúng không bao gồm hội thoại hoặc cài đặt localStorage. Export streaming cần trình duyệt hỗ trợ File System Access API (Chrome/Edge mới). Backup JSON cũ vẫn dành cho dữ liệu ứng dụng tổng hợp.
 - Workflow `.github/workflows/browser-benchmark.yml` chạy Playwright trên Chromium thật (không dùng fake-indexeddb) để kiểm tra model pretrained, chặn mạng sau khi tải để xác nhận chạy offline, sau đó benchmark IndexedDB mục tiêu một triệu bản ghi: ghi theo batch, đếm, phân trang, đọc ngẫu nhiên, tìm kiếm, heap và quota. Artifact JSON ghi rõ số bản ghi thực ghi được và lỗi quota; chỉ kết luận đạt một triệu khi `completed: true`.

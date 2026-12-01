@@ -1,5 +1,4 @@
 import {
-  KNOWLEDGE_DB_NAME,
   KNOWLEDGE_METADATA_STORE,
   KNOWLEDGE_RESTORE_STAGING_STORE,
   KNOWLEDGE_STORE,
@@ -7,6 +6,7 @@ import {
   normalizeKnowledgeRecord,
   getKnowledgePage,
 } from './knowledgeDatabase.js';
+import { requestResult, transactionResult } from './indexedDbUtils.js';
 
 export const KNOWLEDGE_BACKUP_FORMAT = 'demi-knowledge-stream';
 export const KNOWLEDGE_BACKUP_VERSION = 1;
@@ -98,17 +98,9 @@ function makeRestoreId() {
   return `restore-${Date.now().toString(36)}-${globalThis.crypto.randomUUID()}`;
 }
 
-function transactionDone(transaction) {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error || new Error('Giao dịch IndexedDB bị hủy.'));
-    transaction.onerror = () => reject(transaction.error || new Error('Giao dịch IndexedDB thất bại.'));
-  });
-}
-
 async function putStagedBatch(database, restoreId, startIndex, records) {
   const transaction = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readwrite');
-  const done = transactionDone(transaction);
+  const done = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
   records.forEach((record, index) => store.put({
     restoreId,
@@ -166,7 +158,7 @@ export async function stageKnowledgeRestore(file, { batchSize = 250 } = {}) {
   let staged = [];
 
   const receivingTransaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-  const receivingDone = transactionDone(receivingTransaction);
+  const receivingDone = transactionResult(receivingTransaction);
   receivingTransaction.objectStore(KNOWLEDGE_METADATA_STORE).put({
     key: `restore:${restoreId}`,
     value: { restoreId, state: 'receiving', startedAt: new Date().toISOString() },
@@ -237,7 +229,7 @@ export async function stageKnowledgeRestore(file, { batchSize = 250 } = {}) {
     }
 
     const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-    const done = transactionDone(transaction);
+    const done = transactionResult(transaction);
     transaction.objectStore(KNOWLEDGE_METADATA_STORE).put({
       key: `restore:${restoreId}`,
       value: { restoreId, state: 'staged', records: totalRecords, chunks: chunkIndex, rootChecksum: chain },
@@ -258,7 +250,7 @@ export async function discardStagedKnowledgeRestore(restoreId) {
     [KNOWLEDGE_RESTORE_STAGING_STORE, KNOWLEDGE_METADATA_STORE],
     'readwrite'
   );
-  const done = transactionDone(transaction);
+  const done = transactionResult(transaction);
   const staging = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
   const request = staging.index('restoreId').openCursor(IDBKeyRange.only(restoreId));
   request.onsuccess = () => {
@@ -281,7 +273,7 @@ export async function commitStagedKnowledgeRestore(restoreId) {
     [KNOWLEDGE_STORE, KNOWLEDGE_RESTORE_STAGING_STORE, KNOWLEDGE_METADATA_STORE],
     'readwrite'
   );
-  const done = transactionDone(transaction);
+  const done = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const staging = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
   const metadata = transaction.objectStore(KNOWLEDGE_METADATA_STORE);
@@ -326,27 +318,19 @@ export async function commitStagedKnowledgeRestore(restoreId) {
   };
   journalRequest.onerror = () => transaction.abort();
 
-  try {
-    await done;
-    return { restoreId, committed: true };
-  } catch (error) {
-    // IndexedDB guarantees the clear+insert transaction is atomic. If quota,
-    // corruption, or tab termination aborts it, the pre-restore store survives.
-    throw error;
-  }
+  // IndexedDB makes the clear+insert transaction atomic; a failed commit rejects here.
+  await done;
+  return { restoreId, committed: true };
 }
 
 export async function getKnowledgeRestoreStatus(restoreId) {
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readonly');
-  const done = transactionDone(transaction);
+  const done = transactionResult(transaction);
   const request = transaction.objectStore(KNOWLEDGE_METADATA_STORE).get(`restore:${restoreId}`);
-  const result = await new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result?.value);
-    request.onerror = () => reject(request.error);
-  });
+  const result = await requestResult(request);
   await done;
-  return result || null;
+  return result?.value || null;
 }
 
 
@@ -356,12 +340,8 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
   }
   const database = await openKnowledgeDatabase();
   const read = database.transaction(KNOWLEDGE_METADATA_STORE, 'readonly');
-  const readDone = transactionDone(read);
-  const all = await new Promise((resolve, reject) => {
-    const request = read.objectStore(KNOWLEDGE_METADATA_STORE).getAll();
-    request.onsuccess = () => resolve(request.result || []);
-    request.onerror = () => reject(request.error);
-  });
+  const readDone = transactionResult(read);
+  const all = await requestResult(read.objectStore(KNOWLEDGE_METADATA_STORE).getAll());
   await readDone;
   const cutoff = Date.now() - olderThanMs;
   const staleIds = new Set(all
@@ -376,7 +356,7 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
     [KNOWLEDGE_RESTORE_STAGING_STORE, KNOWLEDGE_METADATA_STORE],
     'readwrite'
   );
-  const done = transactionDone(transaction);
+  const done = transactionResult(transaction);
   const staging = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
   const request = staging.openCursor();
   request.onsuccess = () => {

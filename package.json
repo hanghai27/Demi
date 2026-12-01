@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "typecheck": "tsc --noEmit",
+    "lint": "eslint src scripts --ext .js,.jsx,.mjs",
+    "typecheck": "node node_modules/typescript-7/bin/tsc --noEmit",
     "test": "node --experimental-strip-types --test src/utils/chatbotEngine.test.ts src/utils/chatStorage.test.ts src/storage/knowledgeDatabase.test.ts src/storage/knowledgeBackup.test.ts src/storage/offlineEmbedding.test.ts src/storage/pretrainedEmbedding.test.ts src/storage/learnedKnowledgeRepository.test.ts src/storage/customKnowledgeRepository.test.ts src/storage/knowledgePack.test.ts scripts/build-knowledge-pack.test.mjs && vitest run --config vitest.config.js",
     "knowledge:pack": "node scripts/build-knowledge-pack.mjs",
     "benchmark:knowledge": "node scripts/benchmark-knowledge.mjs",
@@ -16,26 +17,32 @@
     "test:embedding:browser": "node scripts/test-pretrained-embedding.browser.mjs"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
-    "react-dom": "^19.0.1",
-    "@huggingface/transformers": "^4.3.2"
+    "react-dom": "^19.0.1"
   },
   "devDependencies": {
+    "@eslint-react/eslint-plugin": "^5.30.7",
+    "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "^4.3.3",
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
-    "tailwindcss": "^4.3.3",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.0",
-    "@testing-library/react": "^16.3.0",
-    "@testing-library/user-event": "^14.6.1",
-    "jsdom": "^26.1.0",
-    "vitest": "^4.0.0",
-    "@testing-library/dom": "^10.4.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "fake-indexeddb": "^6.2.4",
-    "playwright": "^1.57.0"
+    "globals": "^17.14.0",
+    "jsdom": "^26.1.0",
+    "playwright": "^1.57.0",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^6.0.3",
+    "typescript-7": "npm:typescript@^7.0.2",
+    "vite": "^8.3.0",
+    "vitest": "^4.0.0"
   }
 }

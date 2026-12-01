@@ -5,7 +5,6 @@ import {
   deleteKnowledgeDatabase,
   getKnowledgeMetadata,
   putKnowledgeRecord,
-  setKnowledgeMetadata,
 } from './knowledgeDatabase.js';
 import {
   getAllLearnedKnowledge,

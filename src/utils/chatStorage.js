@@ -97,7 +97,7 @@ function validateNamedEntries(entries, requiredFields, collectionName) {
   }
 }
 
-export function loadCustomKnowledge(customStorage, baseSignature, baseEntries = []) {
+export function loadCustomKnowledge(customStorage, baseSignature) {
   const storage = resolveStorage(customStorage);
   if (!storage) return [];
 
@@ -361,7 +361,6 @@ export const LEARNED_KEY = 'custom_learned';
 export const UNKNOWN_QUESTIONS_KEY = 'custom_unknown_questions';
 export const LEARNING_HISTORY_KEY = 'custom_learning_history';
 export const LEARNING_SETTINGS_KEY = 'custom_learning_settings';
-export const BASE_DATA_BACKUP_KEY = 'demi_bundled_knowledge_backup_v1';
 export const BACKUP_FORMAT = 'demi-backup';
 export const BACKUP_SCHEMA_VERSION = 1;
 
@@ -590,7 +589,7 @@ function validateBackupPayload(payload) {
       storage[key] = null;
       continue;
     }
-    let valid = false;
+    let valid;
     switch (key) {
       case CHAT_STORAGE_KEY:
         valid = Array.isArray(value) && value.every((item) =>
@@ -690,7 +689,6 @@ export function restoreFullBackup(payload, customStorage) {
     key,
     backup.storage[key] === null ? null : JSON.stringify(backup.storage[key]),
   ]));
-  writes.set(BASE_DATA_BACKUP_KEY, JSON.stringify(backup.bundledKnowledge));
   let previous;
   try {
     previous = new Map([...writes.keys()].map((key) => [key, target.getItem(key)]));
@@ -709,18 +707,6 @@ export function restoreFullBackup(payload, customStorage) {
       // Best-effort rollback if the browser storage remains unavailable.
     }
     return false;
-  }
-}
-
-export function loadBundledKnowledgeBackup(fallback, customStorage) {
-  const target = resolveStorage(customStorage);
-  if (!target) return fallback;
-  try {
-    const raw = target.getItem(BASE_DATA_BACKUP_KEY);
-    if (!raw) return fallback;
-    return parseKnowledgeFile(raw);
-  } catch {
-    return fallback;
   }
 }
 
