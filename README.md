@@ -117,6 +117,14 @@ Tệp đầu vào là mảng JSON hoặc object có thuộc tính `records`. M�
 
 Builder từ chối ID trùng, nội dung trùng sau chuẩn hóa và bản ghi thiếu provenance/giấy phép. Một pack hỗ trợ tối đa 20.000 bản ghi và được xác minh bằng SHA-256.
 
+### Kho kiến thức đã học trên IndexedDB
+
+`src/storage/learnedKnowledgeRepository.js` quản lý dữ liệu học của người dùng trên IndexedDB:
+- Tự động di trú dữ liệu `custom_learned` cũ từ localStorage một lần; trạng thái di trú được lưu trong object store metadata.
+- Có API đọc trang, duyệt toàn bộ khi xuất backup, thêm/cập nhật từng bản ghi, xóa từng bản ghi và thay thế nguồn khi khôi phục.
+- IndexedDB là nơi ghi chính cho thao tác học, sửa, xóa và xóa toàn bộ; localStorage chỉ còn là bản sao tương thích trong giai đoạn chuyển đổi.
+- Nếu IndexedDB không khả dụng khi khởi động, ứng dụng nạp bản sao localStorage để giữ khả năng trả lời dự phòng.
+
 ### API phân trang kho kiến thức
 
 Lớp IndexedDB cung cấp `getKnowledgePage({ source, afterId, limit, query })` để đọc theo keyset cursor:
