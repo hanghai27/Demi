@@ -248,6 +248,7 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
 }
 
 async function addCachedPretrainedEmbeddings(records) {
+  if (typeof window !== 'undefined' && window.localStorage?.getItem('demi.pretrainedEmbeddingReady') !== 'true') return;
   try {
     const embedding = await import('./pretrainedEmbedding.js');
     const vectors = await embedding.embedTextsPretrained(records.map((record) => [
