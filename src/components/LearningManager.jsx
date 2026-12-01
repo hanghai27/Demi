@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeVietnamese } from '../utils/chatbotEngine';
 import {
   BookOpen,
@@ -72,14 +72,69 @@ export default function LearningManager({
   onClearHistory,
   onExportBackup,
   onImportBackup,
+  onLoadPage,
+  learnedTotal,
 }) {
   const [tab, setTab] = useState('knowledge');
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState(null);
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
+  const [pageRecords, setPageRecords] = useState([]);
+  const [pageCursor, setPageCursor] = useState(null);
+  const [pageHasMore, setPageHasMore] = useState(false);
+  const [pageLoading, setPageLoading] = useState(false);
+  const [pageError, setPageError] = useState('');
+  const pageRequestRef = useRef(0);
+  const PAGE_SIZE = 50;
+
+  useEffect(() => {
+    if (!onLoadPage) return undefined;
+    const requestId = ++pageRequestRef.current;
+    setPageLoading(true);
+    setPageError('');
+    onLoadPage({ query, limit: PAGE_SIZE, afterId: null })
+      .then((page) => {
+        if (pageRequestRef.current !== requestId) return;
+        setPageRecords(page.records || []);
+        setPageCursor(page.nextCursor || null);
+        setPageHasMore(Boolean(page.hasMore));
+      })
+      .catch((error) => {
+        if (pageRequestRef.current === requestId) {
+          setPageError(error instanceof Error ? error.message : 'Không tải được kiến thức.');
+        }
+      })
+      .finally(() => {
+        if (pageRequestRef.current === requestId) setPageLoading(false);
+      });
+    return () => { pageRequestRef.current += 1; };
+  }, [query, onLoadPage, learned]);
+
+  const loadMore = async () => {
+    if (!onLoadPage || !pageHasMore || pageLoading || !pageCursor) return;
+    const requestId = pageRequestRef.current;
+    setPageLoading(true);
+    setPageError('');
+    try {
+      const page = await onLoadPage({ query, limit: PAGE_SIZE, afterId: pageCursor });
+      if (pageRequestRef.current !== requestId) return;
+      setPageRecords((current) => {
+        const knownIds = new Set(current.map((item) => item.id));
+        return [...current, ...(page.records || []).filter((item) => !knownIds.has(item.id))];
+      });
+      setPageCursor(page.nextCursor || null);
+      setPageHasMore(Boolean(page.hasMore));
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : 'Không tải thêm được kiến thức.');
+    } finally {
+      if (pageRequestRef.current === requestId) setPageLoading(false);
+    }
+  };
 
   const filtered = useMemo(() => {
+    if (onLoadPage) return pageRecords;
+
     const normalizedQuery = normalizeVietnamese(query);
     if (!normalizedQuery) return learned;
 
@@ -92,7 +147,7 @@ export default function LearningManager({
 
       return normalizeVietnamese(searchableText).includes(normalizedQuery);
     });
-  }, [learned, query]);
+  }, [learned, query, onLoadPage, pageRecords]);
 
   const startEdit = (item) => {
     setEditing(item.id);
@@ -100,10 +155,10 @@ export default function LearningManager({
     setAnswer(item.answer);
   };
 
-  const saveEdit = () => {
+  const saveEdit = async () => {
     if (!question.trim() || !answer.trim()) return;
 
-    const saved = onEdit(editing, {
+    const saved = await onEdit(editing, {
       question: question.trim(),
       answer: answer.trim(),
     });
@@ -112,13 +167,13 @@ export default function LearningManager({
     setEditing(null);
   };
 
-  const deleteItem = (id) => {
-    if (window.confirm('Xóa kiến thức này?')) onDelete(id);
+  const deleteItem = async (id) => {
+    if (window.confirm('Xóa kiến thức này?')) await onDelete(id);
   };
 
-  const clearAll = () => {
+  const clearAll = async () => {
     if (window.confirm('Xóa toàn bộ kiến thức đã học và câu hỏi chưa biết? Lịch sử học được giữ lại để có thể xem và khôi phục.')) {
-      onClearAll();
+      await onClearAll();
     }
   };
 
@@ -179,7 +234,7 @@ export default function LearningManager({
               {label}
               <span className="rounded-full bg-slate-100 px-2 text-xs">
                 {id === 'knowledge'
-                  ? learned.length
+                  ? (learnedTotal ?? learned.length)
                   : id === 'unknown'
                     ? unknown.length
                     : history.length}
@@ -193,7 +248,7 @@ export default function LearningManager({
             <>
               <div className="mb-4 grid grid-cols-2 gap-3">
                 <StatCard label="Kiến thức gốc" value={originalCount} />
-                <StatCard label="Đã học" value={learned.length} />
+                <StatCard label="Đã học" value={learnedTotal ?? learned.length} />
                 <StatCard label="Câu hỏi chưa biết" value={unknown.length} />
                 <StatCard label="Tổng lượt học" value={learningCount} />
               </div>
@@ -209,7 +264,10 @@ export default function LearningManager({
                 />
               </label>
 
-              {filtered.length === 0 ? (
+              {pageError && <p role="alert" className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{pageError}</p>}
+              {pageLoading && filtered.length === 0 ? (
+                <EmptyState>Đang tải kiến thức...</EmptyState>
+              ) : filtered.length === 0 ? (
                 <EmptyState>Chưa có kiến thức phù hợp.</EmptyState>
               ) : (
                 <div className="space-y-3">
@@ -296,6 +354,13 @@ export default function LearningManager({
                       )}
                     </article>
                   ))}
+                </div>
+              )}
+              {onLoadPage && pageHasMore && (
+                <div className="mt-4 flex justify-center">
+                  <button type="button" onClick={loadMore} disabled={pageLoading} className="rounded-lg border bg-white px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50">
+                    {pageLoading ? 'Đang tải...' : 'Tải thêm kiến thức'}
+                  </button>
                 </div>
               )}
 

@@ -610,6 +610,36 @@ test('full backup exports all offline data in one versioned JSON and restores it
   assert.deepEqual(loadBundledKnowledgeBackup(null, storage), trafficSafetyData);
 });
 
+test('full backup uses authoritative IndexedDB overrides instead of stale or malformed localStorage mirrors', () => {
+  const storage = createMemoryStorage();
+  storage.setItem(CUSTOM_KNOWLEDGE_KEY, '{broken-custom-mirror');
+  storage.setItem('custom_learned', '{broken-learned-mirror');
+
+  const custom = [{
+    id: 'indexed-custom',
+    question: 'Kiến thức tùy chỉnh',
+    keywords: ['kiến thức tùy chỉnh'],
+    answer: 'Dữ liệu lấy từ IndexedDB.',
+  }];
+  const learned = [{
+    id: 'indexed-learned',
+    question: 'Kiến thức đã học',
+    keywords: ['kiến thức đã học'],
+    answer: 'Bản ghi mới nhất.',
+  }];
+
+  const backup = createFullBackup(trafficSafetyData, storage, {
+    [CUSTOM_KNOWLEDGE_KEY]: custom,
+    custom_learned: learned,
+  });
+
+  const backupStorage = backup.storage as Record<string, unknown>;
+  assert.deepEqual(backupStorage[CUSTOM_KNOWLEDGE_KEY], custom);
+  assert.deepEqual(backupStorage.custom_learned, learned);
+  const parsedStorage = parseFullBackup(JSON.stringify(backup)).storage as Record<string, unknown>;
+  assert.deepEqual(parsedStorage.custom_learned, learned);
+});
+
 test('full backup rejects unknown schema versions and malformed storage without writing', () => {
   const storage = createMemoryStorage();
   const backup = createFullBackup(trafficSafetyData, storage);
