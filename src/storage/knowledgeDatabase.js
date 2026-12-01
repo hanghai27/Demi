@@ -680,7 +680,7 @@ export async function getKnowledgePage({
 
     while (records.length <= limit && hasMoreCandidates) {
       const lower = scanAfterId === null ? prefix : prefix + encodeURIComponent(scanAfterId);
-      const range = IDBKeyRange.bound(lower, prefix + '\\uffff', scanAfterId !== null, false);
+      const range = IDBKeyRange.bound(lower, prefix + '\uffff', scanAfterId !== null, false);
       const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
       const completed = transactionResult(transaction);
       const candidates = await requestResult(
