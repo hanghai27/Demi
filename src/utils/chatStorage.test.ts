@@ -109,7 +109,7 @@ test('custom knowledge can be saved, loaded, imported, and merged by id', () => 
   assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_KEY), JSON.stringify([original]));
 });
 
-test('new base data replaces stale overrides but preserves learned entries', () => {
+test('base signature changes preserve existing user overrides and learned entries', () => {
   const storage = createMemoryStorage();
   const oldOverride = {
     id: 'existing-answer',
@@ -121,32 +121,25 @@ test('new base data replaces stale overrides but preserves learned entries', () 
     keywords: ['đường trơn'],
     answer: 'Dữ liệu đã học.',
   };
+  const savedEntries = [oldOverride, learnedEntry];
 
-  assert.equal(saveCustomKnowledge([oldOverride, learnedEntry], storage), true);
-  assert.deepEqual(
-    loadCustomKnowledge(storage, 'base-v1', [oldOverride]),
-    [learnedEntry]
-  );
+  assert.equal(saveCustomKnowledge(savedEntries, storage), true);
+  assert.deepEqual(loadCustomKnowledge(storage, 'base-v1', [oldOverride]), savedEntries);
   assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_BASE_KEY), 'base-v1');
-  assert.equal(
-    saveCustomKnowledge([oldOverride, learnedEntry], storage, 'base-v1'),
-    true
-  );
-  assert.deepEqual(
-    loadCustomKnowledge(storage, 'base-v1', [oldOverride]),
-    [oldOverride, learnedEntry]
-  );
 
-  assert.deepEqual(
-    loadCustomKnowledge(storage, 'base-v2', [oldOverride]),
-    [learnedEntry]
-  );
-  assert.deepEqual(
-    loadCustomKnowledge(storage, 'base-v3', [oldOverride, learnedEntry]),
-    []
-  );
-  assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_KEY), '[]');
+  assert.deepEqual(loadCustomKnowledge(storage, 'base-v2', [oldOverride]), savedEntries);
+  assert.deepEqual(loadCustomKnowledge(storage, 'base-v3', [oldOverride, learnedEntry]), savedEntries);
+  assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_KEY), JSON.stringify(savedEntries));
   assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_BASE_KEY), 'base-v3');
+});
+
+test('malformed custom knowledge storage is not overwritten by a later save', () => {
+  const storage = createMemoryStorage();
+  storage.setItem(CUSTOM_KNOWLEDGE_KEY, 'not json');
+
+  assert.deepEqual(loadCustomKnowledge(storage), []);
+  assert.equal(saveCustomKnowledge([], storage), false);
+  assert.equal(storage.getItem(CUSTOM_KNOWLEDGE_KEY), 'not json');
 });
 
 test('knowledge export keeps the source structure and import restores learned data', () => {
