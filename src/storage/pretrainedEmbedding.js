@@ -25,6 +25,7 @@ async function createExtractor({ allowDownload = false, onProgress } = {}) {
 }
 
 async function getExtractor({ allowDownload = false, onProgress } = {}) {
+  configureBrowserCache();
   if (!allowDownload && !extractorPromise) {
     cacheCheckPromise ??= ModelRegistry.is_pipeline_cached(
       'feature-extraction',
