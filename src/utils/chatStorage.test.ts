@@ -592,9 +592,10 @@ test('full backup exports all offline data in one versioned JSON and restores it
   assert.equal(backup.format, 'demi-backup');
   assert.equal(backup.schemaVersion, 1);
   assert.deepEqual(backup.bundledKnowledge, trafficSafetyData);
-  assert.equal(backup.storage[CHAT_STORAGE_KEY].length, 1);
-  assert.equal(backup.storage.custom_learned[0].source, 'user_learning');
-  assert.equal(backup.storage[LEARNING_SETTINGS_KEY].learningCount, 12);
+  const backupStorage = backup.storage as Record<string, any>;
+  assert.equal(backupStorage[CHAT_STORAGE_KEY].length, 1);
+  assert.equal(backupStorage.custom_learned[0].source, 'user_learning');
+  assert.equal(backupStorage[LEARNING_SETTINGS_KEY].learningCount, 12);
 
   const parsed = parseFullBackup(JSON.stringify(backup));
   saveLearnedKnowledge([], storage);
