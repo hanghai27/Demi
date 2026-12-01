@@ -12,6 +12,9 @@ import {
   findBestAnswer,
   learnFromCommand,
   extractKeywords,
+  validateLearnedKnowledge,
+  areQuestionScopesEquivalent,
+  calculateSimilarity,
 } from './utils/chatbotEngine';
 import {
   clearChatHistory,
@@ -338,11 +341,38 @@ export default function App() {
     recordLearningHistory({action:'restore',question:'Khôi phục bản sao lưu học tập',before});setLearningHistory(loadLearningHistory());
   };
   const handleEditLearned = (id, patch) => {
-    const before=createLearningSnapshot();
-    const next=learnedKnowledge.map(item=>item.id===id?{...item,...patch,keywords: extractKeywords(patch.question),updatedAt:new Date().toISOString()}:item);
-    if(!saveLearnedKnowledge(next)){appendBotReply('Không lưu được thay đổi. Hãy kiểm tra dung lượng trình duyệt.');return;}
-    setLearnedKnowledge(next); recordLearningHistory({action:'edit',id,question:patch.question,before}); setLearningHistory(loadLearningHistory());
+    const question = typeof patch?.question === 'string' ? patch.question.trim() : '';
+    const answer = typeof patch?.answer === 'string' ? patch.answer.trim() : '';
+    const validation = validateLearnedKnowledge({ question, answer });
+    if (!validation.valid) {
+      appendBotReply(validation.error);
+      return false;
+    }
+
+    const duplicate = learnedKnowledge.find((item) =>
+      item.id !== id &&
+      areQuestionScopesEquivalent(question, item.question) &&
+      calculateSimilarity(question, item.question) >= 0.58
+    );
+    if (duplicate) {
+      appendBotReply(`Câu hỏi này gần trùng với kiến thức “${duplicate.question}”. Hãy chỉnh sửa mục đã có để tránh tạo hai câu trả lời cạnh tranh.`);
+      return false;
+    }
+
+    const before = createLearningSnapshot();
+    const next = learnedKnowledge.map((item) => item.id === id
+      ? { ...item, question, answer, keywords: extractKeywords(question), updatedAt: new Date().toISOString() }
+      : item);
+    if (!next.some((item) => item.id === id) || !saveLearnedKnowledge(next)) {
+      appendBotReply('Không lưu được thay đổi. Hãy kiểm tra dữ liệu và dung lượng trình duyệt.');
+      return false;
+    }
+    setLearnedKnowledge(next);
+    recordLearningHistory({ action: 'edit', id, question, before });
+    setLearningHistory(loadLearningHistory());
+    return true;
   };
+
   const handleDeleteLearned = (id) => {
     const item=learnedKnowledge.find(x=>x.id===id); const before=createLearningSnapshot();
     if(!deleteLearnedKnowledge(id)){appendBotReply('Không thể xóa kiến thức.');return;}
