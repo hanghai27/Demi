@@ -15,6 +15,8 @@ import {
   areQuestionScopesEquivalent,
   calculateSimilarity,
 } from './utils/chatbotEngine';
+import { replaceKnowledgeSource } from './storage/knowledgeDatabase.js';
+import { createKnowledgeSearchClient } from './utils/knowledgeSearchClient.js';
 import {
   clearChatHistory,
   getKnowledgeOverrides,
@@ -56,7 +58,9 @@ export default function App() {
   });
   const { data: knowledgeData, signature: baseDataSignature } =
     knowledgeSnapshot;
-  const [customKnowledge, setCustomKnowledge] = useState([]);
+  const [customKnowledge, setCustomKnowledge] = useState(() =>
+    loadCustomKnowledge(undefined, knowledgeSnapshot.signature, knowledgeSnapshot.data.qaData)
+  );
   const [learnedKnowledge, setLearnedKnowledge] = useState(() => loadLearnedKnowledge());
   const [inputDraft, setInputDraft] = useState('');
   const [showLearningManager, setShowLearningManager] = useState(false);
@@ -74,6 +78,8 @@ export default function App() {
   const thinkingTimerRef = useRef(null);
   const streamingTimerRef = useRef(null);
   const activeBotIdRef = useRef(null);
+  const searchClientRef = useRef(null);
+  const indexReadyRef = useRef(false);
 
   const clearAllTimers = useCallback(() => {
     if (thinkingTimerRef.current) {
@@ -91,17 +97,49 @@ export default function App() {
   }, [clearAllTimers]);
 
   useEffect(() => {
-    // The bundled JSON is the authoritative offline source. Do not fetch a
-    // non-existent public JSON endpoint or require a network connection.
-    setLearnedKnowledge(loadLearnedKnowledge());
+    let cancelled = false;
+    const learned = loadLearnedKnowledge();
+    const custom = loadCustomKnowledge(undefined, baseDataSignature, knowledgeData.qaData);
+    const searchClient = createKnowledgeSearchClient();
+    searchClientRef.current = searchClient;
+
+    setLearnedKnowledge(learned);
+    setCustomKnowledge(custom);
     setUnknownQuestions(loadUnknownQuestions());
     setLearningHistory(loadLearningHistory());
+
     const storedLearningCount = Number(loadLearningSettings().learningCount);
-    setLearningCount(Number.isSafeInteger(storedLearningCount) && storedLearningCount >= 0 ? storedLearningCount : 0);
-    setCustomKnowledge(
-      loadCustomKnowledge(undefined, baseDataSignature, knowledgeData.qaData)
+    setLearningCount(
+      Number.isSafeInteger(storedLearningCount) && storedLearningCount >= 0
+        ? storedLearningCount
+        : 0
     );
-    setIsDataLoading(false);
+
+    const toRecord = (item) => ({
+      ...item,
+      question: typeof item.question === 'string' && item.question.trim()
+        ? item.question
+        : (Array.isArray(item.keywords) ? item.keywords.join(' ') : ''),
+    });
+
+    Promise.all([
+      replaceKnowledgeSource('bundled', knowledgeData.qaData),
+      replaceKnowledgeSource('custom', custom.map(toRecord)),
+      replaceKnowledgeSource('learned', learned.map(toRecord)),
+    ]).then(() => {
+      if (!cancelled) indexReadyRef.current = true;
+    }).catch((error) => {
+      console.warn('Demi: IndexedDB chưa sẵn sàng, sẽ dùng tìm kiếm dự phòng.', error);
+    }).finally(() => {
+      if (!cancelled) setIsDataLoading(false);
+    });
+
+    return () => {
+      cancelled = true;
+      indexReadyRef.current = false;
+      searchClient.dispose();
+      searchClientRef.current = null;
+    };
   }, []);
 
   // Tránh ghi localStorage ở mỗi nhịp đánh máy; lưu sau khi phản hồi hoàn tất.
@@ -237,6 +275,7 @@ export default function App() {
     }
 
     setLearnedKnowledge(next);
+    replaceKnowledgeSource('learned', next).catch((error) => console.warn('Không đồng bộ được chỉ mục kiến thức đã học.', error));
     const currentLearningCount = Number(loadLearningSettings().learningCount);
     const nextLearningCount = Number.isSafeInteger(currentLearningCount) && currentLearningCount >= 0
       ? currentLearningCount + 1
@@ -300,9 +339,14 @@ export default function App() {
       if (!restoreFullBackup(backup)) throw new Error('Không thể khôi phục an toàn. Dữ liệu hiện tại đã được giữ lại nếu rollback thành công.');
       const signature = JSON.stringify(backup.bundledKnowledge);
       setKnowledgeSnapshot({ data: backup.bundledKnowledge, signature });
-      setCustomKnowledge(loadCustomKnowledge(undefined, signature, backup.bundledKnowledge.qaData));
+      const restoredCustom = loadCustomKnowledge(undefined, signature, backup.bundledKnowledge.qaData);
+      const restoredLearned = loadLearnedKnowledge();
+      setCustomKnowledge(restoredCustom);
+      replaceKnowledgeSource('bundled', backup.bundledKnowledge.qaData).catch(console.warn);
+      replaceKnowledgeSource('custom', restoredCustom).catch(console.warn);
+      replaceKnowledgeSource('learned', restoredLearned).catch(console.warn);
       setMessages(loadChatHistory());
-      setLearnedKnowledge(loadLearnedKnowledge());
+      setLearnedKnowledge(restoredLearned);
       setUnknownQuestions(loadUnknownQuestions());
       setLearningHistory(loadLearningHistory());
       const count = Number(loadLearningSettings().learningCount);
@@ -341,6 +385,10 @@ export default function App() {
       }
 
       setCustomKnowledge(updatedKnowledge);
+      replaceKnowledgeSource('custom', updatedKnowledge.map((item) => ({
+        ...item,
+        question: (item.keywords || []).join(' '),
+      }))).catch((error) => console.warn('Không đồng bộ được chỉ mục kiến thức tùy chỉnh.', error));
       appendBotReply(
         `Đã nhập ${importedEntries.length} mục và đồng bộ kho dữ liệu cục bộ; dùng /export để tải tệp cập nhật về dự án.`
       );
@@ -495,6 +543,7 @@ export default function App() {
       return false;
     }
     setLearnedKnowledge(next);
+    replaceKnowledgeSource('learned', next).catch((error) => console.warn('Không đồng bộ được chỉ mục kiến thức đã học.', error));
     const historySaved = recordLearningHistory({ action: 'edit', id, question, before });
     setLearningHistory(loadLearningHistory());
     if (!historySaved) appendBotReply('Đã lưu kiến thức nhưng không ghi được lịch sử thao tác.');
@@ -510,7 +559,9 @@ export default function App() {
       return;
     }
 
-    setLearnedKnowledge(loadLearnedKnowledge());
+    const remainingLearned = loadLearnedKnowledge();
+    setLearnedKnowledge(remainingLearned);
+    replaceKnowledgeSource('learned', remainingLearned).catch((error) => console.warn('Không đồng bộ được chỉ mục kiến thức đã học.', error));
     const historySaved = recordLearningHistory({
       action: 'delete',
       id,
@@ -529,6 +580,7 @@ export default function App() {
     }
 
     setLearnedKnowledge([]);
+    replaceKnowledgeSource('learned', []).catch((error) => console.warn('Không đồng bộ được chỉ mục kiến thức đã học.', error));
     setUnknownQuestions([]);
     const historySaved = recordLearningHistory({
       action: 'clear',
@@ -605,10 +657,34 @@ export default function App() {
     setIsTyping(true);
 
     clearAllTimers();
-    thinkingTimerRef.current = setTimeout(() => {
-      const result = findBestAnswer(cleanText, [...learnedKnowledge, ...customKnowledge, ...knowledgeData.qaData]);
-      if (result.status === 'unknown') { recordUnknownQuestion(cleanText); setUnknownQuestions(loadUnknownQuestions()); }
-      startTypewriterReply(result.answer, result.status === 'unknown' ? { unknownQuestion: cleanText } : {});
+    thinkingTimerRef.current = setTimeout(async () => {
+      let result;
+
+      try {
+        result = indexReadyRef.current && searchClientRef.current
+          ? await searchClientRef.current.search(cleanText)
+          : findBestAnswer(cleanText, [
+              ...learnedKnowledge,
+              ...customKnowledge,
+              ...knowledgeData.qaData,
+            ]);
+      } catch (error) {
+        console.warn('Demi: tìm kiếm IndexedDB/Worker thất bại, dùng phương án dự phòng.', error);
+        result = findBestAnswer(cleanText, [
+          ...learnedKnowledge,
+          ...customKnowledge,
+          ...knowledgeData.qaData,
+        ]);
+      }
+
+      if (result.status === 'unknown') {
+        recordUnknownQuestion(cleanText);
+        setUnknownQuestions(loadUnknownQuestions());
+      }
+      startTypewriterReply(
+        result.answer,
+        result.status === 'unknown' ? { unknownQuestion: cleanText } : {}
+      );
     }, 550);
   };
 
