@@ -526,39 +526,90 @@ export async function getKnowledgePage({
   }
 
   const normalizedQuery = normalizeVietnamese(query);
-  const range = IDBKeyRange.lowerBound(
-    afterId === null ? [source, ''] : [source, afterId],
-    afterId !== null
-  );
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
-  const completed = transactionResult(transaction);
-  const request = transaction.objectStore(KNOWLEDGE_STORE).openCursor(range);
   const records = [];
 
-  const cursorTask = new Promise((resolve, reject) => {
-    request.onerror = () => reject(request.error || new Error('Không thể đọc trang kiến thức.'));
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) { resolve(); return; }
-      const record = cursor.value;
-      if (record.source !== source) { resolve(); return; }
-      const searchable = !normalizedQuery ||
-        normalizeVietnamese(`${record.question} ${record.answer} ${(record.keywords || []).join(' ')}`)
-          .includes(normalizedQuery);
-      if (record.status === 'approved' && searchable) {
-        records.push(record);
-        if (records.length > limit) { resolve(); return; }
+  if (normalizedQuery) {
+    const queryTokens = uniqueStrings(
+      normalizedQuery.split(' ').filter((token) => token.length > 1),
+      12
+    );
+    if (queryTokens.length) {
+      const countTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+      const countDone = transactionResult(countTransaction);
+      const tokenIndex = countTransaction.objectStore(KNOWLEDGE_STORE).index('tokens');
+      const counts = await Promise.all(queryTokens.map(async (token) => ({
+        token,
+        count: await requestResult(tokenIndex.count(IDBKeyRange.only(token))),
+      })));
+      await countDone;
+      const rarest = counts.filter((item) => item.count > 0)
+        .sort((a, b) => a.count - b.count || a.token.localeCompare(b.token))[0];
+      if (!rarest) return { records, nextCursor: null, hasMore: false, limit };
+
+      const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+      const completed = transactionResult(transaction);
+      const request = transaction.objectStore(KNOWLEDGE_STORE)
+        .index('tokens').openCursor(IDBKeyRange.only(rarest.token));
+      const cursorTask = new Promise((resolve, reject) => {
+        request.onerror = () => reject(request.error || new Error('Không thể tìm trang kiến thức theo chỉ mục token.'));
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) { resolve(); return; }
+          const record = cursor.value;
+          if (record.source.localeCompare(source) > 0) { resolve(); return; }
+          if (record.source === source && (!afterId || record.id > afterId)) {
+            const searchable = normalizeVietnamese(
+              `${record.question} ${record.answer} ${(record.keywords || []).join(' ')} ${(record.aliases || []).join(' ')}`
+            );
+            if (record.status === 'approved' && searchable.includes(normalizedQuery)) {
+              records.push(record);
+              if (records.length > limit) { resolve(); return; }
+            }
+          }
+          cursor.continue();
+        };
+      });
+      try {
+        await cursorTask;
+        await completed;
+      } catch (error) {
+        await completed.catch(() => {});
+        throw error;
       }
-      cursor.continue();
-    };
-  });
-  try {
-    await cursorTask;
-    await completed;
-  } catch (error) {
-    await completed.catch(() => {});
-    throw error;
+    } else {
+      // Single-character searches are rare and have no useful token posting.
+      return { records, nextCursor: null, hasMore: false, limit };
+    }
+  } else {
+    const range = IDBKeyRange.lowerBound(
+      afterId === null ? [source, ''] : [source, afterId],
+      afterId !== null
+    );
+    const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+    const completed = transactionResult(transaction);
+    const request = transaction.objectStore(KNOWLEDGE_STORE).openCursor(range);
+    const cursorTask = new Promise((resolve, reject) => {
+      request.onerror = () => reject(request.error || new Error('Không thể đọc trang kiến thức.'));
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) { resolve(); return; }
+        const record = cursor.value;
+        if (record.source !== source) { resolve(); return; }
+        if (record.status === 'approved') {
+          records.push(record);
+          if (records.length > limit) { resolve(); return; }
+        }
+        cursor.continue();
+      };
+    });
+    try {
+      await cursorTask;
+      await completed;
+    } catch (error) {
+      await completed.catch(() => {});
+      throw error;
+    }
   }
 
   const hasMore = records.length > limit;
