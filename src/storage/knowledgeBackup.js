@@ -165,6 +165,15 @@ export async function stageKnowledgeRestore(file, { batchSize = 250 } = {}) {
   let staged = [];
   const identities = new Set();
 
+  const receivingTransaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
+  const receivingDone = transactionDone(receivingTransaction);
+  receivingTransaction.objectStore(KNOWLEDGE_METADATA_STORE).put({
+    key: `restore:${restoreId}`,
+    value: { restoreId, state: 'receiving', startedAt: new Date().toISOString() },
+    updatedAt: new Date().toISOString(),
+  });
+  await receivingDone;
+
   try {
     for await (const rawLine of readLines(file)) {
       let item;
@@ -213,8 +222,9 @@ export async function stageKnowledgeRestore(file, { batchSize = 250 } = {}) {
       }
 
       if (item.type === 'end') {
+        if (end) throw new Error('Backup chứa nhiều manifest kết thúc.');
         end = item;
-        break;
+        continue;
       }
       throw new Error('Backup chứa loại dòng không được hỗ trợ.');
     }
@@ -334,4 +344,46 @@ export async function getKnowledgeRestoreStatus(restoreId) {
   });
   await done;
   return result || null;
+}
+
+
+export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60 * 60 * 1000 } = {}) {
+  if (!Number.isFinite(olderThanMs) || olderThanMs < 0) {
+    throw new RangeError('olderThanMs phải là số không âm.');
+  }
+  const database = await openKnowledgeDatabase();
+  const read = database.transaction(KNOWLEDGE_METADATA_STORE, 'readonly');
+  const readDone = transactionDone(read);
+  const all = await new Promise((resolve, reject) => {
+    const request = read.objectStore(KNOWLEDGE_METADATA_STORE).getAll();
+    request.onsuccess = () => resolve(request.result || []);
+    request.onerror = () => reject(request.error);
+  });
+  await readDone;
+  const cutoff = Date.now() - olderThanMs;
+  const staleIds = new Set(all
+    .map((entry) => entry.value)
+    .filter((value) => value?.state === 'receiving' &&
+      Date.parse(value.startedAt || '') < cutoff)
+    .map((value) => value.restoreId)
+    .filter(Boolean));
+  if (!staleIds.size) return 0;
+
+  const transaction = database.transaction(
+    [KNOWLEDGE_RESTORE_STAGING_STORE, KNOWLEDGE_METADATA_STORE],
+    'readwrite'
+  );
+  const done = transactionDone(transaction);
+  const staging = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
+  const request = staging.openCursor();
+  request.onsuccess = () => {
+    const cursor = request.result;
+    if (!cursor) return;
+    if (staleIds.has(cursor.value.restoreId)) cursor.delete();
+    cursor.continue();
+  };
+  const metadata = transaction.objectStore(KNOWLEDGE_METADATA_STORE);
+  for (const restoreId of staleIds) metadata.delete(`restore:${restoreId}`);
+  await done;
+  return staleIds.size;
 }
