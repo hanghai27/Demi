@@ -265,6 +265,7 @@ test('semantic duplicate detection matches paraphrases but separates vehicle typ
 });
 test('export conflict resolution lets the user keep either answer', () => {
  const learned=[{id:'learn-x',question:'Mức phạt xe máy vượt đèn đỏ?',keywords:['xe máy','vượt đèn đỏ'],answer:'Câu trả lời đã học'}];
+ assert.equal(semanticDuplicate({question:'Mức phạt xe máy vượt đèn đỏ?'},{question:'vượt đèn đỏ'}),true);
  const report=createKnowledgeExportReport(trafficSafetyData,learned);
  assert.ok(report.conflicts.length>0);
  const existing=resolveKnowledgeExportConflicts(trafficSafetyData,learned,['keep_existing']);
