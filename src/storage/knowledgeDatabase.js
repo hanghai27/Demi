@@ -1,7 +1,7 @@
 import { normalizeVietnamese } from '../utils/chatbotEngine.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 1;
+export const KNOWLEDGE_DB_VERSION = 2;
 export const KNOWLEDGE_STORE = 'knowledge';
 export const KNOWLEDGE_BATCH_SIZE = 250;
 export const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
@@ -51,8 +51,13 @@ export function openKnowledgeDatabase() {
       if (!store.indexNames.contains('source')) {
         store.createIndex('source', 'source', { unique: false });
       }
-      if (!store.indexNames.contains('normalizedQuestion')) {
-        store.createIndex('normalizedQuestion', 'normalizedQuestion', { unique: false });
+      if (store.indexNames.contains('normalizedQuestion')) {
+        store.deleteIndex('normalizedQuestion');
+      }
+      if (!store.indexNames.contains('normalizedQuestionSource')) {
+        store.createIndex('normalizedQuestionSource', ['normalizedQuestion', 'source'], {
+          unique: false,
+        });
       }
       if (!store.indexNames.contains('normalizedAliases')) {
         store.createIndex('normalizedAliases', 'normalizedAliases', {
@@ -319,14 +324,20 @@ export async function searchKnowledgeCandidates(query, {
   const readTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
   const readCompleted = transactionResult(readTransaction);
   const store = readTransaction.objectStore(KNOWLEDGE_STORE);
-  const exactIndex = store.index('normalizedQuestion');
+  const exactIndex = store.index('normalizedQuestionSource');
   const aliasIndex = store.index('normalizedAliases');
   const tokenIndex = store.index('tokens');
+  const sourcePriority = ['learned', 'custom', 'bundled', 'pack'];
 
-  const exactRequests = [
-    requestResult(exactIndex.getAll(IDBKeyRange.only(normalizedQuery), limitPerTerm)),
-    requestResult(aliasIndex.getAll(IDBKeyRange.only(normalizedQuery), limitPerTerm)),
-  ];
+  const exactRequests = sourcePriority.map((source) =>
+    requestResult(exactIndex.getAll(
+      IDBKeyRange.only([normalizedQuery, source]),
+      limitPerTerm
+    ))
+  );
+  exactRequests.push(
+    requestResult(aliasIndex.getAll(IDBKeyRange.only(normalizedQuery), limitPerTerm))
+  );
   const tokenCountRequests = queryTokens.map((token) =>
     requestResult(tokenIndex.count(IDBKeyRange.only(token))).then((count) => ({ token, count }))
   );
@@ -363,10 +374,11 @@ export async function searchKnowledgeCandidates(query, {
     if (!existing || priority[record.source] > priority[existing.source]) {
       byIdentity.set(identity, record);
     }
-    if (byIdentity.size >= maxCandidates) break;
   }
 
-  return [...byIdentity.values()];
+  return [...byIdentity.values()]
+    .sort((left, right) => priority[right.source] - priority[left.source])
+    .slice(0, maxCandidates);
 }
 
 export async function listKnowledgeRecords({
