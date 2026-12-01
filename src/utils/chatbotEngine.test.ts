@@ -238,3 +238,17 @@ test('does not use unapproved learned records as answers', () => {
   }]);
   assert.equal(result.status, 'unknown');
 });
+
+
+test('learn command accepts answers without a source and marks them as user-provided', () => {
+  const result = learnFromCommand(
+    'Câu hỏi không cần nguồn? | Câu trả lời do người dùng dạy.',
+    []
+  );
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.equal(result.entry.source, 'user_learning');
+    assert.equal(result.entry.status, 'approved');
+    assert.equal(result.entry.answer, 'Câu trả lời do người dùng dạy.');
+  }
+});

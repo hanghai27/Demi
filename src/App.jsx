@@ -47,7 +47,6 @@ import {
 } from './utils/chatStorage';
 
 const MAX_IMPORT_SIZE_BYTES = 32 * 1024 * 1024;
-const BASE_DATA_SIGNATURE = JSON.stringify(trafficSafetyData);
 
 export default function App() {
   const [messages, setMessages] = useState(() => loadChatHistory());
@@ -100,7 +99,7 @@ export default function App() {
     const storedLearningCount = Number(loadLearningSettings().learningCount);
     setLearningCount(Number.isSafeInteger(storedLearningCount) && storedLearningCount >= 0 ? storedLearningCount : 0);
     setCustomKnowledge(
-      loadCustomKnowledge(undefined, BASE_DATA_SIGNATURE, trafficSafetyData.qaData)
+      loadCustomKnowledge(undefined, baseDataSignature, knowledgeData.qaData)
     );
     setIsDataLoading(false);
   }, []);
@@ -589,7 +588,7 @@ export default function App() {
 
       if (command === 'help' || command === 'lenh') {
         appendBotReply(
-          'Lệnh hỗ trợ:\n/learn từ khóa 1, từ khóa 2 | nội dung trả lời\n/import — chọn trafficSafetyData.json; đồng bộ kho cục bộ theo nội dung tệp\n/export — tải trafficSafetyData.json gồm dữ liệu gốc và dữ liệu đã học\n/help — xem hướng dẫn\n\nDữ liệu /learn chỉ lưu trên trình duyệt hiện tại. Muốn cập nhật GitHub Pages, hãy /export, kiểm tra nội dung rồi đưa tệp vào dự án và deploy lại.'
+          'Lệnh hỗ trợ:\n/learn từ khóa 1, từ khóa 2 | nội dung trả lời\n/import — chọn trafficSafetyData.json; đồng bộ kho cục bộ theo nội dung tệp\n/export — tải trafficSafetyData.json gồm dữ liệu gốc và dữ liệu đã học\n\nDùng Export Backup / Import Backup trong mục Học tập để sao lưu hoặc khôi phục toàn bộ dữ liệu bằng một tệp JSON.\n/help — xem hướng dẫn\n\nDữ liệu /learn chỉ lưu trên trình duyệt hiện tại. Muốn cập nhật GitHub Pages, hãy /export, kiểm tra nội dung rồi đưa tệp vào dự án và deploy lại.'
         );
       } else if (command === 'learn') {
         handleLearnCommand(cleanText.slice(command.length + 1).trim());
