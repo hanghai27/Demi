@@ -55,6 +55,10 @@ export function openKnowledgeDatabase() {
       if (!database.objectStoreNames.contains(KNOWLEDGE_RESTORE_STAGING_STORE)) {
         database.createObjectStore(KNOWLEDGE_RESTORE_STAGING_STORE, { keyPath: 'key' });
       }
+      const restoreStaging = request.transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
+      if (!restoreStaging.indexNames.contains('restoreId')) {
+        restoreStaging.createIndex('restoreId', 'restoreId', { unique: false });
+      }
 
       if (!store.indexNames.contains('source')) {
         store.createIndex('source', 'source', { unique: false });
