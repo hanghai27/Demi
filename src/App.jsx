@@ -34,7 +34,6 @@ import { createKnowledgeSearchClient } from './utils/knowledgeSearchClient.js';
 import { MAX_KNOWLEDGE_PACK_BYTES } from './storage/knowledgePack.js';
 import {
   clearChatHistory,
-  loadCustomKnowledge,
   saveCustomKnowledge,
   getKnowledgeOverrides,
   loadChatHistory,
