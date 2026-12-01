@@ -15,7 +15,7 @@ const PROVENANCE_TYPES = new Set([
   'expert_review',
 ]);
 
-export function validatePackRecords(records) {
+export function validatePackRecords(records, packId = '') {
   if (!Array.isArray(records) || records.length === 0 || records.length > MAX_PACK_RECORDS) {
     throw new Error(`Nguồn dữ liệu phải có từ 1 đến ${MAX_PACK_RECORDS} bản ghi.`);
   }
@@ -34,7 +34,8 @@ export function validatePackRecords(records) {
     const content = typeof record.content === 'string' ? record.content.trim() :
       (typeof record.answer === 'string' ? record.answer.trim() : '');
 
-    if (!id || id.length > 160 || ids.has(id)) {
+    const maxRawIdLength = packId ? 159 - packId.length : 160;
+    if (!id || id.length > maxRawIdLength || ids.has(id)) {
       throw new Error(`ID bản ghi ${index + 1} bị thiếu hoặc trùng: "${id}".`);
     }
     if (!title || !content) {
@@ -83,7 +84,7 @@ export function buildKnowledgePack(records, {
   if (typeof locale !== 'string' || !locale.trim()) throw new Error('locale không hợp lệ.');
   if (typeof categoryId !== 'string' || !categoryId.trim()) throw new Error('categoryId không hợp lệ.');
 
-  validatePackRecords(records);
+  validatePackRecords(records, packId);
   const jsonl = records.map((record) => JSON.stringify({
     ...record,
     locale: record.locale || locale,
