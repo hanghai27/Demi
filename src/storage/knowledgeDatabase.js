@@ -1,7 +1,8 @@
 import { normalizeVietnamese } from '../utils/chatbotEngine.js';
+import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from './offlineEmbedding.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 6;
+export const KNOWLEDGE_DB_VERSION = 7;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
@@ -80,6 +81,9 @@ export function openKnowledgeDatabase() {
       if (!store.indexNames.contains('tokens')) {
         store.createIndex('tokens', 'tokens', { unique: false, multiEntry: true });
       }
+      if (!store.indexNames.contains('vectorKeys')) {
+        store.createIndex('vectorKeys', 'vectorKeys', { unique: false, multiEntry: true });
+      }
       if (!store.indexNames.contains('categoryId')) {
         store.createIndex('categoryId', 'categoryId', { unique: false });
       }
@@ -92,6 +96,23 @@ export function openKnowledgeDatabase() {
 
       // Rebuild the multi-entry token index in-place so searches can match
       // answer text as well as questions and aliases without a full-store scan.
+      if (event.oldVersion < 7) {
+        const vectorMigration = store.openCursor();
+        vectorMigration.onsuccess = () => {
+          const cursor = vectorMigration.result;
+          if (!cursor) return;
+          const record = cursor.value;
+          record.vectorKeys = getOfflineVectorKeys([
+            record.question || '',
+            record.answer || '',
+            ...(Array.isArray(record.aliases) ? record.aliases : []),
+            ...(Array.isArray(record.keywords) ? record.keywords : []),
+          ].join(' '));
+          cursor.update(record);
+          cursor.continue();
+        };
+      }
+
       if (event.oldVersion < 5) {
         const migration = store.openCursor();
         migration.onsuccess = () => {
@@ -205,6 +226,7 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     normalizedQuestion,
     normalizedAliases,
     tokens,
+    vectorKeys: getOfflineVectorKeys([question, answer, ...aliases].join(' ')),
     locale: typeof record.locale === 'string' ? record.locale : 'vi',
     categoryId: typeof record.categoryId === 'string'
       ? record.categoryId
