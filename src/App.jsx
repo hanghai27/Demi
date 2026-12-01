@@ -23,7 +23,6 @@ import {
   getKnowledgeOverrides,
   loadCustomKnowledge,
   loadChatHistory,
-  parseKnowledgeFile,
   parseKnowledgeImport,
   saveCustomKnowledge,
   saveChatHistory,
