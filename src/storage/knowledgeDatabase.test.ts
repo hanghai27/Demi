@@ -41,6 +41,21 @@ test('imports legacy traffic records that only contain keywords and answers', as
   assert.equal(results[0].question, 'xe máy đội mũ bảo hiểm');
 });
 
+test('keeps draft, rejected, and archived knowledge out of published search', async () => {
+  await putKnowledgeRecords([
+    { id: 'draft', question: 'Bản nháp kiến thức', answer: 'Nội dung nháp', status: 'draft' },
+    { id: 'rejected', question: 'Kiến thức bị từ chối', answer: 'Nội dung bị từ chối', status: 'rejected' },
+    { id: 'published', question: 'Kiến thức đã duyệt', answer: 'Nội dung đã duyệt', status: 'approved' },
+  ], { source: 'pack' });
+
+  const draft = await searchKnowledgeCandidates('Bản nháp kiến thức');
+  const rejected = await searchKnowledgeCandidates('Kiến thức bị từ chối');
+  const published = await searchKnowledgeCandidates('Kiến thức đã duyệt');
+  assert.equal(draft.length, 0);
+  assert.equal(rejected.length, 0);
+  assert.equal(published.length, 1);
+});
+
 test('stores and retrieves records by exact question, aliases, and indexed tokens', async () => {
   await putKnowledgeRecords([
     {
@@ -94,6 +109,10 @@ test('rejects invalid records before writing any data', async () => {
     /ID hợp lệ/
   );
   assert.equal(await countKnowledgeRecords(), 0);
+  await assert.rejects(
+    putKnowledgeRecords([{ id: '   ', question: 'Không có ID', answer: 'Không hợp lệ' }]),
+    /ID không được để trống/
+  );
 });
 
 test('prefers learned overrides when multiple sources share an ID', async () => {
