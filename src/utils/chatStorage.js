@@ -357,7 +357,7 @@ export function semanticDuplicate(left,right){
  if(na.join('|')!==nb.join('|')&&(na.length||nb.length))return false;
  const ta=new Set(a.split(' ').filter(x=>x.length>2)),tb=new Set(b.split(' ').filter(x=>x.length>2));
  const overlap=[...ta].filter(x=>tb.has(x)).length/Math.max(1,new Set([...ta,...tb]).size);
- return a===b||a.includes(b)||b.includes(a)||overlap>=0.5;
+ const aTokens=a.split(' ').filter(x=>x.length>2),bTokens=b.split(' ').filter(x=>x.length>2);return a===b||(Math.min(aTokens.length,bTokens.length)>=3&&(a.includes(b)||b.includes(a)))||overlap>=0.5;
 }
 export function createKnowledgeExportReport(baseData,learnedEntries){
  if(!baseData||!Array.isArray(baseData.qaData))throw new Error('Dữ liệu gốc không hợp lệ.');
@@ -365,7 +365,7 @@ export function createKnowledgeExportReport(baseData,learnedEntries){
  for(const e of Array.isArray(learnedEntries)?learnedEntries:[]){
   if(!e||typeof e.question!=='string'||!e.question.trim()||typeof e.answer!=='string'||!e.answer.trim()){conflicts.push({entry:e,reason:'Câu hỏi hoặc câu trả lời rỗng'});continue;}
   const candidate={id:e.id,question:e.question,keywords:[...new Set([e.question,...(e.keywords||[])])],answer:e.answer};
-  const same=[...base,...added].find(x=>semanticDuplicate(candidate,{question:(x.keywords||[]).join(' '),answer:x.answer}));
+  const same=[...base,...added].find(x=>(x.keywords||[]).some(keyword=>semanticDuplicate(candidate,{question:keyword,answer:x.answer})));
   if(same){if(same.answer===candidate.answer)duplicates.push(e);else conflicts.push({entry:e,existing:same,reason:'Câu hỏi có ngữ nghĩa gần giống nhưng câu trả lời khác'});continue;}
   added.push({id:candidate.id,keywords:candidate.keywords,answer:candidate.answer});
  }
@@ -378,7 +378,7 @@ export function resolveKnowledgeExportConflicts(baseData,learnedEntries,resoluti
  report.conflicts.forEach((conflict,index)=>{
   const choice=choices[index];if(!choice||choice==='skip'||choice==='keep_existing')return;
   if(choice==='keep_learned'&&conflict.entry?.question&&conflict.entry?.answer){
-   const match=accepted.findIndex(x=>semanticDuplicate(conflict.entry,{question:(x.keywords||[]).join(' '),answer:x.answer}));
+   const match=accepted.findIndex(x=>(x.keywords||[]).some(keyword=>semanticDuplicate(conflict.entry,{question:keyword,answer:x.answer})));
    const record={id:conflict.entry.id,keywords:[...new Set([conflict.entry.question,...(conflict.entry.keywords||[])])],answer:conflict.entry.answer};
    if(match>=0)accepted[match]=record;else accepted.push(record);
   }
