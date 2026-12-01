@@ -60,7 +60,7 @@ test('upgrades an existing version-one index without losing knowledge', async ()
   });
 
   const database = await openKnowledgeDatabase();
-  assert.equal(database.version, 4);
+  assert.equal(database.version, 5);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
     .indexNames.contains('normalizedQuestionSource'), true);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
@@ -442,4 +442,30 @@ test('rejects invalid page cursors and page sizes', async () => {
     getKnowledgePage({ source: 'learned', limit: 201 }),
     /Kích thước trang/
   );
+});
+
+
+test('uses the token index for answer-text search and stable filtered pagination', async () => {
+  await putKnowledgeRecords([
+    { id: 'a', question: 'Câu hỏi thứ nhất', answer: 'Nội dung về phanh ABS an toàn.' },
+    { id: 'b', question: 'Câu hỏi thứ hai', answer: 'Nội dung không liên quan.' },
+    { id: 'c', question: 'Câu hỏi thứ ba', answer: 'Phanh ABS giúp kiểm soát xe.' },
+  ], { source: 'learned' });
+
+  const first = await getKnowledgePage({
+    source: 'learned',
+    query: 'phanh ABS',
+    limit: 1,
+  });
+  const second = await getKnowledgePage({
+    source: 'learned',
+    query: 'phanh ABS',
+    afterId: first.nextCursor,
+    limit: 1,
+  });
+
+  assert.deepEqual(first.records.map((record) => record.id), ['a']);
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(second.records.map((record) => record.id), ['c']);
+  assert.equal(second.hasMore, false);
 });
