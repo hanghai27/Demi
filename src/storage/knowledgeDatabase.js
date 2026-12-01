@@ -455,9 +455,32 @@ export async function searchKnowledgeCandidates(query, {
     }
   }
 
-  return [...byIdentity.values()]
-    .sort((left, right) => priority[right.source] - priority[left.source])
-    .slice(0, maxCandidates);
+  const rankedCandidates = [...byIdentity.values()].map((record) => {
+    const recordTokens = new Set(record.tokens || []);
+    const matchedTokenCount = queryTokens.reduce(
+      (count, token) => count + Number(recordTokens.has(token)),
+      0
+    );
+    return {
+      record,
+      exactQuestion: Number(record.normalizedQuestion === normalizedQuery),
+      exactAlias: Number(record.normalizedAliases?.includes(normalizedQuery)),
+      matchedTokenCount,
+      tokenCoverage: matchedTokenCount / Math.max(1, queryTokens.length),
+    };
+  });
+
+  return rankedCandidates
+    .sort((left, right) =>
+      right.exactQuestion - left.exactQuestion ||
+      right.exactAlias - left.exactAlias ||
+      right.tokenCoverage - left.tokenCoverage ||
+      right.matchedTokenCount - left.matchedTokenCount ||
+      priority[right.record.source] - priority[left.record.source] ||
+      left.record.id.localeCompare(right.record.id)
+    )
+    .slice(0, maxCandidates)
+    .map(({ record }) => record);
 }
 
 export async function getKnowledgePage({
