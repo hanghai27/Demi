@@ -104,7 +104,7 @@
         "mức 2 nồng độ cồn",
         "mức 3 nồng độ cồn"
       ],
-      "answer": "Theo Nghị định 168/2024/NĐ-CP (hiệu lực từ 01/01/2025), mức xử phạt nồng độ cồn:\nXe mô tô, xe gắn máy:\n• Mức 1 (không quá 50 mg/100 ml máu hoặc 0,25 mg/lít khí thở): phạt 2.000.000–3.000.000 đồng, trừ 04 điểm giấy phép lái xe.\n• Mức 2 (trên 50 đến 80 mg/100 ml máu hoặc trên 0,25 đến 0,4 mg/lít khí thở): phạt 6.000.000–8.000.000 đồng, trừ 10 điểm giấy phép lái xe.\n• Mức 3 (trên 80 mg/100 ml máu hoặc trên 0,4 mg/lít khí thở): phạt 8.000.000–10.000.000 đồng, tước giấy phép lái xe 22–24 tháng.\nÔ tô:\n• Mức 1: phạt 6.000.000–8.000.000 đồng, trừ 04 điểm giấy phép lái xe.\n• Mức 2: phạt 18.000.000–20.000.000 đồng, trừ 10 điểm giấy phép lái xe.\n• Mức 3: phạt 30.000.000–40.000.000 đồng, tước giấy phép lái xe 22–24 tháng.\nĐã uống rượu, bia thì không lái xe. Hãy chọn phương tiện thay thế an toàn."
+      "answer": "Theo Điều 6 và Điều 7 Nghị định 168/2024/NĐ-CP, mức phạt phụ thuộc loại phương tiện và nồng độ cồn:\n• Xe mô tô, xe gắn máy: có nồng độ cồn nhưng chưa vượt quá 50 mg/100 ml máu hoặc 0,25 mg/l khí thở: 2–3 triệu đồng, trừ 02 điểm GPLX.\n• Xe mô tô, xe gắn máy: trên 50 đến 80 mg/100 ml hoặc trên 0,25 đến 0,4 mg/l: 6–8 triệu đồng, trừ 06 điểm GPLX.\n• Xe mô tô, xe gắn máy: trên 80 mg/100 ml hoặc trên 0,4 mg/l: 8–10 triệu đồng và tước GPLX 22–24 tháng.\n• Ô tô: có nồng độ cồn nhưng chưa vượt quá 50 mg/100 ml hoặc 0,25 mg/l: 6–8 triệu đồng, trừ 04 điểm GPLX.\n• Ô tô: trên 50 đến 80 mg/100 ml hoặc trên 0,25 đến 0,4 mg/l: 18–20 triệu đồng, trừ 10 điểm GPLX.\n• Ô tô: trên 80 mg/100 ml hoặc trên 0,4 mg/l: 30–40 triệu đồng và tước GPLX 22–24 tháng.\nLưu ý: “có nồng độ cồn nhưng chưa vượt ngưỡng” không đồng nghĩa với nồng độ bằng 0. Phải phân biệt số điểm trừ với hình thức tước GPLX; không tự gán thêm điểm trừ khi điều khoản không quy định."
     },
     {
       "id": "underage",
@@ -193,7 +193,7 @@
         "vượt tốc độ",
         "phạt tốc độ"
       ],
-      "answer": "Mức phạt xe mô tô, xe gắn máy chạy quá tốc độ theo thông tin Nghị định 168/2024/NĐ-CP:\n• Quá từ 05 đến dưới 10 km/h: phạt 400.000–600.000 đồng.\n• Quá từ 10 đến 20 km/h: phạt 800.000–1.000.000 đồng, trừ 02 điểm giấy phép lái xe.\n• Quá trên 20 km/h: phạt 6.000.000–8.000.000 đồng, trừ 04 điểm giấy phép lái xe."
+      "answer": "Theo Nghị định 168/2024/NĐ-CP, mức phạt tốc độ phụ thuộc phương tiện và mức vượt:\n• Xe mô tô, xe gắn máy: vượt từ 05 đến dưới 10 km/h: 400.000–600.000 đồng.\n• Xe mô tô, xe gắn máy: vượt từ 10 đến 20 km/h: 800.000–1.000.000 đồng.\n• Xe mô tô, xe gắn máy: vượt trên 20 km/h: 6.000.000–8.000.000 đồng và trừ 04 điểm GPLX.\n• Ô tô: vượt từ 05 đến dưới 10 km/h: 800.000–1.000.000 đồng.\n• Ô tô: vượt từ 10 đến 20 km/h: 4.000.000–6.000.000 đồng và trừ 02 điểm GPLX.\n• Ô tô: vượt trên 20 đến 35 km/h: 6.000.000–8.000.000 đồng và trừ 04 điểm GPLX.\n• Ô tô: vượt trên 35 km/h: 12.000.000–14.000.000 đồng và trừ 06 điểm GPLX.\nKhông áp dụng hình thức tước GPLX 2–4 tháng theo quy định cũ cho các mức vi phạm này; cần phân biệt mức phạt hiện hành và số điểm bị trừ."
     },
     {
       "id": "wrong-way",
@@ -203,7 +203,7 @@
         "biển cấm đi ngược chiều",
         "phạt đi ngược chiều"
       ],
-      "answer": "Điều khiển xe mô tô, xe gắn máy đi ngược chiều đường một chiều hoặc đường có biển cấm đi ngược chiều bị phạt 4.000.000–6.000.000 đồng và trừ 04 điểm giấy phép lái xe."
+      "answer": "Theo Nghị định 168/2024/NĐ-CP:\n• Xe mô tô, xe gắn máy đi ngược chiều đường một chiều hoặc đường có biển “Cấm đi ngược chiều”: phạt 4.000.000–6.000.000 đồng và trừ 02 điểm GPLX.\n• Ô tô đi ngược chiều đường một chiều hoặc đường có biển “Cấm đi ngược chiều”: phạt 18.000.000–20.000.000 đồng và trừ 04 điểm GPLX.\n• Nếu hành vi gây tai nạn, áp dụng mức xử phạt riêng cao hơn theo điều khoản tương ứng. Không áp dụng nhầm mức phạt hoặc số điểm giữa ô tô và xe máy."
     },
     {
       "id": "reckless-driving",
@@ -214,7 +214,7 @@
         "nẹt pô",
         "bóp còi gây ồn"
       ],
-      "answer": "Điều khiển xe mô tô, xe gắn máy lạng lách, đánh võng, rú ga liên tục hoặc bóp còi, nẹt pô gây tiếng ồn bị phạt 8.000.000–10.000.000 đồng và tước quyền sử dụng giấy phép lái xe từ 02 đến 04 tháng."
+      "answer": "Hành vi lạng lách, đánh võng:\n• Xe mô tô, xe gắn máy: phạt 8.000.000–10.000.000 đồng; tước GPLX 10–12 tháng và trừ 10 điểm GPLX.\n• Ô tô: phạt 40.000.000–50.000.000 đồng; tước GPLX 10–12 tháng. Điều khoản về hành vi này không quy định thêm số điểm trừ riêng trong Nghị định 168/2024/NĐ-CP.\nTái phạm hành vi lạng lách, đánh võng bằng xe mô tô có thể bị tịch thu phương tiện theo điều khoản tương ứng. Phải phân biệt phương tiện và hành vi tái phạm."
     },
     {
       "id": "seatbelt",
@@ -234,7 +234,7 @@
         "dừng đỗ trên cao tốc",
         "phạt dừng xe cao tốc"
       ],
-      "answer": "Ô tô dừng, đỗ trên đường cao tốc không đúng quy định bị phạt 12.000.000–14.000.000 đồng và trừ 06 điểm giấy phép lái xe."
+      "answer": "Đường cao tốc chỉ dành cho phương tiện được phép lưu thông và phải tuân thủ quy định dừng, đỗ:\n• Xe mô tô, xe gắn máy đi vào đường cao tốc: phạt 4.000.000–6.000.000 đồng và trừ 06 điểm GPLX, trừ phương tiện phục vụ quản lý, bảo trì đường cao tốc.\n• Ô tô dừng, đỗ trên đường cao tốc không đúng nơi quy định: phạt 12.000.000–14.000.000 đồng và trừ 06 điểm GPLX.\nKhi buộc phải dừng do sự cố hoặc bất khả kháng, người lái phải bật đèn cảnh báo, đặt cảnh báo phía sau xe đúng khoảng cách và thực hiện các biện pháp an toàn theo quy định. Không nhầm lỗi đi vào cao tốc với lỗi dừng, đỗ trên cao tốc."
     },
     {
       "id": "accident-duties",
@@ -254,7 +254,7 @@
         "không cứu người bị nạn",
         "bỏ mặc người bị nạn"
       ],
-      "answer": "Người lái ô tô gây tai nạn giao thông nhưng không dừng lại, không cứu giúp người bị nạn bị phạt 16.000.000–18.000.000 đồng và tước quyền sử dụng giấy phép lái xe từ 06 đến 08 tháng. Khi xảy ra tai nạn, hãy dừng xe, hỗ trợ cấp cứu và báo cơ quan chức năng."
+      "answer": "Người điều khiển phương tiện có liên quan trực tiếp đến tai nạn phải dừng xe, giữ nguyên hiện trường, trợ giúp người bị nạn và thực hiện nghĩa vụ trình báo theo quy định.\n• Xe mô tô, xe gắn máy: không dừng ngay, không giữ nguyên hiện trường, không trợ giúp, không ở lại hoặc không trình báo theo quy định: phạt 8.000.000–10.000.000 đồng và trừ 06 điểm GPLX.\n• Ô tô: thực hiện hành vi tương ứng sau khi gây tai nạn: phạt 16.000.000–18.000.000 đồng và trừ 06 điểm GPLX.\nKhông tự gán hình thức tước GPLX 2–4 tháng hoặc 6–8 tháng cho các hành vi này nếu điều khoản hiện hành không quy định."
     },
     {
       "id": "safe-distance",
