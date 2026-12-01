@@ -254,12 +254,13 @@ export default function App() {
   };
 
   const handleLearnCommand = (payload) => {
+    const before = createLearningSnapshot();
     const result = learnFromCommand(payload, learnedKnowledge);
     if (!result.ok) { appendBotReply(result.error); return; }
     const next = result.updated ? learnedKnowledge.map(item => item.id === result.entry.id ? result.entry : item) : [result.entry, ...learnedKnowledge];
     if (!saveLearnedKnowledge(next)) { appendBotReply('Không lưu được kiến thức. Hãy kiểm tra dung lượng localStorage.'); return; }
     setLearnedKnowledge(next);
-    recordLearningHistory({action: result.updated ? 'update' : 'learn', id: result.entry.id, question: result.entry.question});
+    recordLearningHistory({action: result.updated ? 'update' : 'learn', id: result.entry.id, question: result.entry.question, before});
     setLearningHistory(loadLearningHistory());
     appendBotReply(result.updated ? 'Đã cập nhật kiến thức đã học thành công.' : 'Đã học câu hỏi mới thành công! Kiến thức được sử dụng ngay.');
     return;
@@ -390,9 +391,10 @@ export default function App() {
     downloadKnowledgeFile(report.data); setExportReview(null); setShowLearningManager(false);
   };
   const handleRestoreLearning = (snapshot) => {
+    const before=createLearningSnapshot();
     if(!restoreLearningSnapshot(snapshot)){appendBotReply('Không thể khôi phục dữ liệu học.');return;}
     setLearnedKnowledge(loadLearnedKnowledge());setUnknownQuestions(loadUnknownQuestions());setLearningHistory(loadLearningHistory());
-    recordLearningHistory({action:'restore',question:'Khôi phục bản sao lưu học tập'});setLearningHistory(loadLearningHistory());
+    recordLearningHistory({action:'restore',question:'Khôi phục bản sao lưu học tập',before});setLearningHistory(loadLearningHistory());
   };
   const handleEditLearned = (id, patch) => {
     const before=createLearningSnapshot();
@@ -407,7 +409,7 @@ export default function App() {
   };
   const handleClearLearned = () => {
     const before=createLearningSnapshot(); if(!clearLearnedKnowledge()){appendBotReply('Không thể xóa dữ liệu học.');return;}
-    setLearnedKnowledge([]);setUnknownQuestions([]);setLearningHistory([]);setExportReview(null); appendBotReply('Đã xóa toàn bộ dữ liệu học trên trình duyệt.');
+    setLearnedKnowledge([]);setUnknownQuestions([]);setLearningHistory([]);recordLearningHistory({action:'clear',question:'Xóa toàn bộ dữ liệu học',before});setLearningHistory(loadLearningHistory());setExportReview(null); appendBotReply('Đã xóa toàn bộ dữ liệu học trên trình duyệt.');
   };
 
   const handleImportButtonClick = () => {
