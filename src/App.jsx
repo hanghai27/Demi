@@ -31,6 +31,7 @@ import {
   replaceAllCustomKnowledge,
 } from './storage/customKnowledgeRepository.js';
 import { createKnowledgeSearchClient } from './utils/knowledgeSearchClient.js';
+import { cleanupIncompleteKnowledgeRestores } from './storage/knowledgeBackup.js';
 import { MAX_KNOWLEDGE_PACK_BYTES } from './storage/knowledgePack.js';
 import {
   clearChatHistory,
@@ -142,6 +143,7 @@ export default function App() {
         baseEntries: knowledgeData.qaData,
       }),
       initializeLearnedKnowledgeRepository(),
+      cleanupIncompleteKnowledgeRestores(),
     ]).then(async () => {
       const [learnedPage, learnedCount] = await Promise.all([
         getLearnedKnowledgePage({ limit: 50 }),
