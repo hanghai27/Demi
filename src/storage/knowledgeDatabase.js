@@ -601,17 +601,23 @@ export async function searchKnowledgeVectors(query, {
 }
 
 export async function searchKnowledgeHybridCandidates(query, options = {}) {
+  const maxCandidates = options.maxCandidates || 1200;
+  const vectorLimit = Math.min(maxCandidates, 200);
+  const lexicalLimit = Math.max(1, maxCandidates - vectorLimit);
   const [lexical, vector] = await Promise.all([
-    searchKnowledgeCandidates(query, options),
+    searchKnowledgeCandidates(query, { ...options, maxCandidates: lexicalLimit }),
     searchKnowledgeVectors(query, {
-      limit: Math.min(options.maxCandidates || 1200, 200),
-      candidateLimit: Math.min(options.limitPerTerm || 120, 1000),
+      limit: vectorLimit,
+      candidateLimit: Math.min(options.limitPerTerm || 500, 1000),
     }),
   ]);
   const merged = new Map();
-  for (const record of lexical) merged.set(record.source + '\u0000' + record.id, record);
   for (const item of vector) merged.set(item.record.source + '\u0000' + item.record.id, item.record);
-  return [...merged.values()].slice(0, options.maxCandidates || 1200);
+  for (const record of lexical) {
+    const identity = record.source + '\u0000' + record.id;
+    if (!merged.has(identity)) merged.set(identity, record);
+  }
+  return [...merged.values()].slice(0, maxCandidates);
 }
 
 export async function getKnowledgePage({
