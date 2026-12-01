@@ -17,7 +17,7 @@ import {
 } from './utils/chatbotEngine';
 import { replaceKnowledgeSource } from './storage/knowledgeDatabase.js';
 import { createKnowledgeSearchClient } from './utils/knowledgeSearchClient.js';
-import { installKnowledgePack, MAX_KNOWLEDGE_PACK_BYTES } from './storage/knowledgePack.js';
+import { MAX_KNOWLEDGE_PACK_BYTES } from './storage/knowledgePack.js';
 import {
   clearChatHistory,
   getKnowledgeOverrides,
@@ -427,7 +427,8 @@ export default function App() {
 
       setIsDataLoading(true);
       const manifest = JSON.parse(await manifestFile.text());
-      const result = await installKnowledgePack({ manifest, file: dataFile });
+      if (!searchClientRef.current) throw new Error('Bộ tìm kiếm cục bộ chưa sẵn sàng.');
+      const result = await searchClientRef.current.installPack(manifest, dataFile);
       appendBotReply(
         `Đã cài gói kiến thức "${result.packId}" với ${result.written.toLocaleString('vi-VN')} bản ghi. Gói được lưu cục bộ và có thể tìm kiếm offline.`
       );
