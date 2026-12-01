@@ -109,7 +109,7 @@ export default function LearningManager({
         if (pageRequestRef.current === requestId) setPageLoading(false);
       });
     return () => { pageRequestRef.current += 1; };
-  }, [query, onLoadPage, learned]);
+  }, [query, onLoadPage]);
 
   const loadMore = async () => {
     if (!onLoadPage || !pageHasMore || pageLoading || !pageCursor) return;
