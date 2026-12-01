@@ -5,8 +5,8 @@ import { chromium } from 'playwright';
 
 const port = Number.parseInt(process.env.DEMI_MODEL_TEST_PORT || '4175', 10);
 const url = `http://127.0.0.1:${port}`;
-const server = spawn('npx', ['vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-  stdio: 'ignore',
+const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+  stdio: 'inherit',
   env: { ...process.env, DISABLE_HMR: 'true', GITHUB_ACTIONS: 'false', GITHUB_REPOSITORY: '' },
 });
 let browser;
