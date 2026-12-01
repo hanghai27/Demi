@@ -302,9 +302,14 @@ export function loadChatHistory(customStorage) {
  */
 export function saveChatHistory(messages, customStorage) {
   const storage = resolveStorage(customStorage);
-  if (!storage || !Array.isArray(messages)) {
-    return false;
-  }
+  if (!storage || !Array.isArray(messages) ||
+    !canReplaceStoredValue(storage, CHAT_STORAGE_KEY, (value) =>
+      Array.isArray(value) && value.every((item) =>
+        item && typeof item.id === 'string' &&
+        (item.sender === 'user' || item.sender === 'bot') &&
+        typeof item.text === 'string'
+      )
+    )) return false;
 
   try {
     const serializable = messages.map((msg) => ({
