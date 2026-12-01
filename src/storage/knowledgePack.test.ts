@@ -52,7 +52,7 @@ test('rejects invalid JSONL, unsupported format, and mismatched record counts', 
 test('verifies checksum and installs a knowledge pack into IndexedDB', async () => {
   const contents = [
     JSON.stringify({
-      id: 'greeting-1',
+      id: 'communication.vi:greeting-1',
       title: 'Chào hỏi',
       content: 'Khi gặp người khác, có thể mở đầu bằng lời chào phù hợp.',
     }),
@@ -80,12 +80,12 @@ test('verifies checksum and installs a knowledge pack into IndexedDB', async () 
   assert.equal(installed.packId, 'communication.vi');
 
   const results = await searchKnowledgeCandidates('Chào hỏi');
-  assert.equal(results.some((record) => record.id === 'greeting-1'), true);
+  assert.equal(results.some((record) => record.id === 'communication.vi:greeting-1'), true);
 });
 
 test('rejects a corrupted pack before replacing installed records', async () => {
   const contents = JSON.stringify({
-    id: 'greeting-1',
+    id: 'communication.vi:greeting-1',
     title: 'Chào hỏi',
     content: 'Nội dung đúng.',
   });
