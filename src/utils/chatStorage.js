@@ -336,16 +336,53 @@ export function recordLearningHistory(event,customStorage){const s=resolveStorag
 export function deleteLearnedKnowledge(id,customStorage){return saveLearnedKnowledge(loadLearnedKnowledge(customStorage).filter(x=>x.id!==id),customStorage);}
 export function clearLearnedKnowledge(customStorage){const s=resolveStorage(customStorage);if(!s)return false;try{for(const k of [LEARNED_KEY,UNKNOWN_QUESTIONS_KEY,LEARNING_HISTORY_KEY])s.removeItem(k);return true;}catch{return false;}}
 export function updateLearnedKnowledge(id,patch,customStorage){const a=loadLearnedKnowledge(customStorage),i=a.findIndex(x=>x.id===id);if(i<0)return false;a[i]={...a[i],...patch,updatedAt:new Date().toISOString()};return saveLearnedKnowledge(a,customStorage);}
+
+export function loadLearningSettings(customStorage){const value=safeRead(resolveStorage(customStorage),LEARNING_SETTINGS_KEY,{});return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}
+export function saveLearningSettings(settings,customStorage){const store=resolveStorage(customStorage);return !!store&&safeWrite(store,LEARNING_SETTINGS_KEY,settings);}
+export function createLearningSnapshot(customStorage){return {learned:loadLearnedKnowledge(customStorage),unknown:loadUnknownQuestions(customStorage),history:loadLearningHistory(customStorage)};}
+export function restoreLearningSnapshot(snapshot,customStorage){if(!snapshot||!Array.isArray(snapshot.learned)||!Array.isArray(snapshot.unknown)||!Array.isArray(snapshot.history))return false;const store=resolveStorage(customStorage);if(!store)return false;try{store.setItem(LEARNED_KEY,JSON.stringify(snapshot.learned));store.setItem(UNKNOWN_QUESTIONS_KEY,JSON.stringify(snapshot.unknown));store.setItem(LEARNING_HISTORY_KEY,JSON.stringify(snapshot.history));return true;}catch{return false;}}
+export function semanticDuplicate(left,right){
+ const norm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').replace(/đ/g,'d').replace(/[^a-z0-9\\s]/g,' ').replace(/\\s+/g,' ').trim();
+ const a=norm(left.question||''),b=norm(right.question||'');if(!a||!b)return false;
+ const vehicles=['xe may','mo to','xe gan may','o to','oto','xe tai','xe khach','xe dap dien'];
+ const va=vehicles.filter(x=>a.includes(x)),vb=vehicles.filter(x=>b.includes(x));
+ if(va.length&&vb.length&&!va.some(x=>vb.includes(x)))return false;
+ const actions=['vuot den do','nong do con','khong doi mu','doi mu','su dung dien thoai','di nguoc chieu','chay qua toc do','cho qua so nguoi'];
+ const aa=actions.filter(x=>a.includes(x)),ba=actions.filter(x=>b.includes(x));
+ if(aa.length&&ba.length&&!aa.some(x=>ba.includes(x)))return false;
+ const yearsA=(a.match(/\\b20\\d{2}\\b/g)||[]),yearsB=(b.match(/\\b20\\d{2}\\b/g)||[]);
+ if(yearsA.length&&yearsB.length&&!yearsA.some(x=>yearsB.includes(x)))return false;
+ const negatives=['khong','chua','duoc','khong duoc','chua duoc'];
+ const na=negatives.filter(x=>new RegExp('(^| )'+x+'( |$)').test(a)),nb=negatives.filter(x=>new RegExp('(^| )'+x+'( |$)').test(b));
+ if(na.join('|')!==nb.join('|')&&(na.length||nb.length))return false;
+ const ta=new Set(a.split(' ').filter(x=>x.length>2)),tb=new Set(b.split(' ').filter(x=>x.length>2));
+ const overlap=[...ta].filter(x=>tb.has(x)).length/Math.max(1,new Set([...ta,...tb]).size);
+ return a===b||a.includes(b)||b.includes(a)||overlap>=0.55;
+}
 export function createKnowledgeExportReport(baseData,learnedEntries){
  if(!baseData||!Array.isArray(baseData.qaData))throw new Error('Dữ liệu gốc không hợp lệ.');
  const base=baseData.qaData,added=[],conflicts=[],duplicates=[];
- const norm=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim();
  for(const e of Array.isArray(learnedEntries)?learnedEntries:[]){
-  if(!e||!e.question?.trim()||!e.answer?.trim()){conflicts.push({entry:e,reason:'Câu hỏi hoặc câu trả lời rỗng'});continue;}
-  const q=norm(e.question),same=base.find(x=>(x.keywords||[]).some(k=>norm(k)===q))||added.find(x=>(x.keywords||[]).some(k=>norm(k)===q));
-  if(same){if(same.answer!==e.answer)conflicts.push({entry:e,existing:same,reason:'Trùng câu hỏi nhưng câu trả lời khác'});else duplicates.push(e);continue;}
-  added.push({id:e.id,keywords:[...new Set([e.question,...(e.keywords||[])])],answer:e.answer});
+  if(!e||typeof e.question!=='string'||!e.question.trim()||typeof e.answer!=='string'||!e.answer.trim()){conflicts.push({entry:e,reason:'Câu hỏi hoặc câu trả lời rỗng'});continue;}
+  const candidate={id:e.id,question:e.question,keywords:[...new Set([e.question,...(e.keywords||[])])],answer:e.answer};
+  const same=[...base,...added].find(x=>semanticDuplicate(candidate,{question:(x.keywords||[]).join(' '),answer:x.answer}));
+  if(same){if(same.answer===candidate.answer)duplicates.push(e);else conflicts.push({entry:e,existing:same,reason:'Câu hỏi có ngữ nghĩa gần giống nhưng câu trả lời khác'});continue;}
+  added.push({id:candidate.id,keywords:candidate.keywords,answer:candidate.answer});
  }
  const data={...baseData,qaData:[...base,...added]};
  return {data,conflicts,stats:{original:base.length,learned:(learnedEntries||[]).length,added:added.length,duplicates:duplicates.length,conflicts:conflicts.length,total:data.qaData.length}};
+}
+export function resolveKnowledgeExportConflicts(baseData,learnedEntries,resolutions){
+ const report=createKnowledgeExportReport(baseData,learnedEntries);if(!report.conflicts.length)return report;
+ const choices=Array.isArray(resolutions)?resolutions:[],accepted=[...report.data.qaData];
+ report.conflicts.forEach((conflict,index)=>{
+  const choice=choices[index];if(!choice||choice==='skip'||choice==='keep_existing')return;
+  if(choice==='keep_learned'&&conflict.entry?.question&&conflict.entry?.answer){
+   const match=accepted.findIndex(x=>semanticDuplicate(conflict.entry,{question:(x.keywords||[]).join(' '),answer:x.answer}));
+   const record={id:conflict.entry.id,keywords:[...new Set([conflict.entry.question,...(conflict.entry.keywords||[])])],answer:conflict.entry.answer};
+   if(match>=0)accepted[match]=record;else accepted.push(record);
+  }
+ });
+ const data={...baseData,qaData:accepted};
+ return {data,conflicts:[],stats:{...report.stats,added:accepted.length-baseData.qaData.length,conflicts:0,total:accepted.length}};
 }
