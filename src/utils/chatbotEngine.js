@@ -228,6 +228,7 @@ export function findBestAnswer(question, entries = [], options = {}) {
   let bestScore = 0;
   let bestNeedsClarification = false;
   let bestHasSemanticOverlap = false;
+  let bestSpecificity = -1;
 
   for (const item of entries) {
     if (!item || typeof item.answer !== 'string' || !item.answer.trim()) continue;
@@ -281,11 +282,19 @@ export function findBestAnswer(question, entries = [], options = {}) {
       queryDimensions.actions.some((value) => entryDimensions.actions.includes(value)) ||
       queryDimensions.vehicles.some((value) => entryVehicles.includes(value));
 
-    if (score > bestScore) {
+    const specificity = queryDimensions.vehicles.length && entryVehicles.length
+      ? queryDimensions.vehicles.length / entryVehicles.length
+      : 0;
+    const isBetterMatch =
+      score > bestScore ||
+      (Math.abs(score - bestScore) < 0.000001 && specificity > bestSpecificity);
+
+    if (isBetterMatch) {
       bestScore = score;
       bestMatch = item;
       bestNeedsClarification = needsClarification;
       bestHasSemanticOverlap = hasSemanticOverlap;
+      bestSpecificity = specificity;
     }
   }
 
