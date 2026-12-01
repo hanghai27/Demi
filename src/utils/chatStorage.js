@@ -637,17 +637,21 @@ function validateBackupPayload(payload) {
 export function createFullBackup(bundledKnowledge, customStorage, storageOverrides = {}) {
   const target = resolveStorage(customStorage);
   if (!target) throw new Error('Không thể truy cập bộ nhớ trình duyệt để tạo backup.');
-  const storage = {};
-  for (const key of BACKUP_STORAGE_KEYS) {
-    const raw = target.getItem(key);
-    storage[key] = raw === null ? null : JSON.parse(raw);
-  }
-
-  for (const [key, value] of Object.entries(storageOverrides)) {
+  const overrideKeys = Object.keys(storageOverrides);
+  for (const key of overrideKeys) {
     if (!BACKUP_STORAGE_KEYS.includes(key)) {
       throw new Error(`Trường backup không được hỗ trợ: ${key}.`);
     }
-    storage[key] = value;
+  }
+
+  const storage = {};
+  for (const key of BACKUP_STORAGE_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(storageOverrides, key)) {
+      storage[key] = storageOverrides[key];
+      continue;
+    }
+    const raw = target.getItem(key);
+    storage[key] = raw === null ? null : JSON.parse(raw);
   }
 
   return validateBackupPayload({
