@@ -366,7 +366,7 @@ export function semanticDuplicate(left,right){
  const ta=new Set(a.split(' ').filter(value=>value.length>2)),tb=new Set(b.split(' ').filter(value=>value.length>2));
  const overlap=[...ta].filter(value=>tb.has(value)).length/Math.max(1,new Set([...ta,...tb]).size);
  const at=a.split(' ').filter(value=>value.length>2),bt=b.split(' ').filter(value=>value.length>2);
- return a===b||(Math.min(at.length,bt.length)>=3&&(a.includes(b)||b.includes(a)))||overlap>=0.5;
+ return a===b||(Math.min(at.length,bt.length)>=2&&(a.includes(b)||b.includes(a)))||overlap>=0.5;
 }
 export function createKnowledgeExportReport(baseData,learnedEntries){
  if(!baseData||!Array.isArray(baseData.qaData))throw new Error('Dữ liệu gốc không hợp lệ.');
