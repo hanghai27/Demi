@@ -48,6 +48,7 @@ export function findBestAnswer(question,entries=[],options={}) {
     const normalizedQuestion=normalizeVietnamese(question);
     let s=0;for(const c of candidates){const normalizedCandidate=normalizeVietnamese(c);s=Math.max(s,calculateSimilarity(question,c),normalizedQuestion===normalizedCandidate?1:0);}
     const keys=extractKeywords(question),known=(item.keywords||[]).flatMap(extractKeywords),overlap=keys.filter(k=>known.includes(k)).length/Math.max(1,keys.length);
+    if(keys.length&&overlap===0)continue;
     s=Math.max(s,s*.72+overlap*.28);if(s>score){score=s;best=item;}
   }
   if(best&&score>=(options.highThreshold??.52))return {status:'matched',answer:best.answer,entry:best,score,question};
