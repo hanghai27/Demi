@@ -108,9 +108,11 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
   }
 
   const id = typeof record.id === 'string' ? record.id.trim() : '';
-  const question = typeof record.question === 'string'
+  const question = typeof record.question === 'string' && record.question.trim()
     ? record.question.trim()
-    : (typeof record.title === 'string' ? record.title.trim() : '');
+    : (typeof record.title === 'string' && record.title.trim()
+      ? record.title.trim()
+      : (Array.isArray(record.keywords) ? record.keywords.join(' ').trim() : ''));
   const answer = typeof record.answer === 'string'
     ? record.answer.trim()
     : (typeof record.content === 'string' ? record.content.trim() : '');
