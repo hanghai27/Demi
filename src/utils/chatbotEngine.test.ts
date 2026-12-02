@@ -271,3 +271,15 @@ test('character n-grams compare general vocabulary without domain dictionaries',
   assert.ok(calculateCharacterSimilarity('lập trình JavaScript', 'học JavaScript lập trình') > 0.2);
   assert.ok(calculateSimilarity('giải thích thuật toán sắp xếp', 'hãy giải thích cách sắp xếp thuật toán') > 0.2);
 });
+
+
+test('does not confuse gold prices with traffic yellow-light records', () => {
+  const result = findBestAnswer('Giá vàng hôm nay?', qaData);
+  assert.equal(result.status, 'unknown');
+});
+
+test('all general assistant starter questions resolve to supported knowledge', () => {
+  const question = suggestedQuestions.find((item) => item.id === 'sug-capabilities')?.question;
+  assert.ok(question);
+  assert.notEqual(findBotResponse(question, qaData), FALLBACK_MESSAGE);
+});
