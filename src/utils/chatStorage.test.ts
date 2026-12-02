@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import trafficSafetyData from '../data/trafficSafetyData.json' with {
+import demiKnowledgeData from '../data/demiKnowledgeData.json' with {
   type: 'json',
 };
 import {
@@ -109,7 +109,7 @@ test('custom knowledge can be saved, loaded, imported, and merged by id', () => 
   assert.deepEqual(loadCustomKnowledge(storage), [original]);
 
   const imported = parseKnowledgeImport(
-    JSON.stringify({ ...trafficSafetyData, qaData: [updated] })
+    JSON.stringify({ ...demiKnowledgeData, qaData: [updated] })
   );
   assert.deepEqual(mergeKnowledgeEntries(loadCustomKnowledge(storage), imported), [
     updated,
@@ -161,7 +161,7 @@ test('malformed custom knowledge storage is not overwritten by a later save', ()
 });
 
 test('knowledge export keeps the source structure and import restores learned data', () => {
-  const originalEntry = trafficSafetyData.qaData[0];
+  const originalEntry = demiKnowledgeData.qaData[0];
   const updatedBaseEntry = {
     ...originalEntry,
     answer: `${originalEntry.answer} Nội dung đã cập nhật.`,
@@ -171,31 +171,31 @@ test('knowledge export keeps the source structure and import restores learned da
     keywords: ['đường trơn'],
     answer: 'Giảm tốc độ và giữ khoảng cách.',
   };
-  const exportData = createKnowledgeExport(trafficSafetyData, [
+  const exportData = createKnowledgeExport(demiKnowledgeData, [
     updatedBaseEntry,
     learnedEntry,
   ]);
 
-  assert.deepEqual(Object.keys(exportData), Object.keys(trafficSafetyData));
+  assert.deepEqual(Object.keys(exportData), Object.keys(demiKnowledgeData));
   assert.deepEqual(
     exportData.suggestedQuestions,
-    trafficSafetyData.suggestedQuestions
+    demiKnowledgeData.suggestedQuestions
   );
-  assert.deepEqual(exportData.legalSources, trafficSafetyData.legalSources);
+  assert.deepEqual(exportData.legalSources, demiKnowledgeData.legalSources);
   assert.deepEqual(
     Object.keys(exportData.qaData[0]),
-    Object.keys(trafficSafetyData.qaData[0])
+    Object.keys(demiKnowledgeData.qaData[0])
   );
   assert.equal(
     exportData.qaData.length,
-    trafficSafetyData.qaData.length + 1
+    demiKnowledgeData.qaData.length + 1
   );
 
   const importedFile = parseKnowledgeFile(JSON.stringify(exportData));
   assert.deepEqual(importedFile, exportData);
   const importedEntries = importedFile.qaData;
   const restoredOverrides = getKnowledgeOverrides(
-    trafficSafetyData.qaData,
+    demiKnowledgeData.qaData,
     importedEntries
   );
   assert.deepEqual(restoredOverrides, [updatedBaseEntry, learnedEntry]);
@@ -210,8 +210,8 @@ test('knowledge export keeps the source structure and import restores learned da
   assert.deepEqual(loadCustomKnowledge(storage), restoredOverrides);
 
   const resetOverrides = getKnowledgeOverrides(
-    trafficSafetyData.qaData,
-    trafficSafetyData.qaData
+    demiKnowledgeData.qaData,
+    demiKnowledgeData.qaData
   );
   assert.deepEqual(resetOverrides, []);
   assert.equal(saveCustomKnowledge(resetOverrides, storage), true);
@@ -236,10 +236,10 @@ test('knowledge import rejects malformed or unsafe entries', () => {
     () =>
       parseKnowledgeImport(
         JSON.stringify({
-          ...trafficSafetyData,
+          ...demiKnowledgeData,
           suggestedQuestions: [
-            trafficSafetyData.suggestedQuestions[0],
-            trafficSafetyData.suggestedQuestions[0],
+            demiKnowledgeData.suggestedQuestions[0],
+            demiKnowledgeData.suggestedQuestions[0],
           ],
         })
       ),
@@ -260,10 +260,10 @@ test('learned and unknown questions persist without duplicate unknown records', 
 });
 test('smart export preserves root schema and reports conflicting answers', () => {
   const learned = [{id:'learn1',question:'Mức phạt nồng độ cồn?',keywords:['nồng độ cồn'],answer:'Câu trả lời khác'}];
-  const report = createKnowledgeExportReport(trafficSafetyData, learned);
-  assert.deepEqual(Object.keys(report.data), Object.keys(trafficSafetyData));
-  assert.deepEqual(report.data.legalSources, trafficSafetyData.legalSources);
-  assert.equal(report.stats.original, trafficSafetyData.qaData.length);
+  const report = createKnowledgeExportReport(demiKnowledgeData, learned);
+  assert.deepEqual(Object.keys(report.data), Object.keys(demiKnowledgeData));
+  assert.deepEqual(report.data.legalSources, demiKnowledgeData.legalSources);
+  assert.equal(report.stats.original, demiKnowledgeData.qaData.length);
   assert.ok(report.stats.conflicts >= 0);
 });
 
@@ -277,11 +277,11 @@ test('semantic duplicate detection matches paraphrases but separates vehicle typ
 test('export conflict resolution lets the user keep either answer', () => {
  const learned=[{id:'learn-x',question:'Mức phạt xe máy vượt đèn đỏ?',keywords:['xe máy','vượt đèn đỏ'],answer:'Câu trả lời đã học'}];
  assert.equal(semanticDuplicate({question:'Mức phạt xe máy vượt đèn đỏ?'},{question:'vượt đèn đỏ'}),true);
- const report=createKnowledgeExportReport(trafficSafetyData,learned);
+ const report=createKnowledgeExportReport(demiKnowledgeData,learned);
  assert.ok(report.conflicts.length>0);
- const existing=resolveKnowledgeExportConflicts(trafficSafetyData,learned,['keep_existing']);
+ const existing=resolveKnowledgeExportConflicts(demiKnowledgeData,learned,['keep_existing']);
  assert.equal(existing.conflicts.length,0);
- const replacement=resolveKnowledgeExportConflicts(trafficSafetyData,learned,report.conflicts.map(()=>'keep_learned'));
+ const replacement=resolveKnowledgeExportConflicts(demiKnowledgeData,learned,report.conflicts.map(()=>'keep_learned'));
  assert.equal(replacement.conflicts.length,0);
 });
 test('learning snapshots can restore learned, unknown and history data', () => {
@@ -311,7 +311,7 @@ test('malformed localStorage values are handled safely', () => {
 
 test('ID-based legacy merge preserves fields not present in an incoming update', () => {
   const original = {
-    ...trafficSafetyData.qaData[0],
+    ...demiKnowledgeData.qaData[0],
     legalNote: 'Phần mở rộng cần giữ nguyên',
   };
   const merged = mergeKnowledgeEntries(
@@ -331,7 +331,7 @@ test('ID-based legacy merge preserves fields not present in an incoming update',
 
 test('choosing a narrower learned legal scope never overwrites a broader multi-vehicle answer', () => {
   const base = {
-    ...trafficSafetyData,
+    ...demiKnowledgeData,
     qaData: [{
       id: 'redlight-all-vehicles',
       keywords: ['vượt đèn đỏ', 'xe máy vượt đèn đỏ', 'ô tô vượt đèn đỏ'],
@@ -383,9 +383,9 @@ test('rejects learned entries that are not approved', () => {
 
 test('rejects malformed legal source URLs and effective dates on JSON import', () => {
   const badUrl = {
-    ...trafficSafetyData,
+    ...demiKnowledgeData,
     legalSources: [{
-      ...trafficSafetyData.legalSources[0],
+      ...demiKnowledgeData.legalSources[0],
       id: 'bad-url',
       url: 'file:///local-law.pdf',
     }],
@@ -393,9 +393,9 @@ test('rejects malformed legal source URLs and effective dates on JSON import', (
   assert.throws(() => parseKnowledgeFile(JSON.stringify(badUrl)), /URL HTTP\(S\)/);
 
   const badDate = {
-    ...trafficSafetyData,
+    ...demiKnowledgeData,
     legalSources: [{
-      ...trafficSafetyData.legalSources[0],
+      ...demiKnowledgeData.legalSources[0],
       id: 'bad-date',
       effectiveDate: '15-08-2026',
     }],
@@ -417,9 +417,9 @@ test('learning settings persist the lifetime learning counter and protect malfor
 
 test('source JSON root, QA extensions and original record fields survive parsing and export', () => {
   const source = {
-    ...trafficSafetyData,
+    ...demiKnowledgeData,
     extraRootMetadata: { version: 2, preserved: true },
-    qaData: trafficSafetyData.qaData.map((item, index) =>
+    qaData: demiKnowledgeData.qaData.map((item, index) =>
       index === 0 ? { ...item, legalNote: 'Giữ trường mở rộng', keywords: ['  từ khóa nguyên gốc  '] , answer: '  câu trả lời nguyên gốc  ' } : item
     ),
   };
@@ -461,7 +461,7 @@ test('chat history preserves original unknown-question metadata after reload', (
 
 test('export refuses unresolved choices and preserves extension fields on selected replacement', () => {
   const base = {
-    ...trafficSafetyData,
+    ...demiKnowledgeData,
     qaData: [{
       id: 'extended-redlight',
       keywords: ['xe máy vượt đèn đỏ'],
@@ -586,10 +586,10 @@ test('full backup exports all offline data in one versioned JSON and restores it
   recordLearningHistory({ action: 'learn', question: 'Câu hỏi được dạy?' }, storage);
   saveLearningSettings({ learningCount: 12 }, storage);
 
-  const backup = createFullBackup(trafficSafetyData, storage);
+  const backup = createFullBackup(demiKnowledgeData, storage);
   assert.equal(backup.format, 'demi-backup');
   assert.equal(backup.schemaVersion, 1);
-  assert.deepEqual(backup.bundledKnowledge, trafficSafetyData);
+  assert.deepEqual(backup.bundledKnowledge, demiKnowledgeData);
   const backupStorage = backup.storage as Record<string, any>;
   assert.equal(backupStorage[CHAT_STORAGE_KEY].length, 1);
   assert.equal(backupStorage.custom_learned[0].source, 'user_learning');
@@ -625,7 +625,7 @@ test('full backup uses authoritative IndexedDB overrides instead of stale or mal
     answer: 'Bản ghi mới nhất.',
   }];
 
-  const backup = createFullBackup(trafficSafetyData, storage, {
+  const backup = createFullBackup(demiKnowledgeData, storage, {
     [CUSTOM_KNOWLEDGE_KEY]: custom,
     custom_learned: learned,
   });
@@ -639,7 +639,7 @@ test('full backup uses authoritative IndexedDB overrides instead of stale or mal
 
 test('full backup rejects unknown schema versions and malformed storage without writing', () => {
   const storage = createMemoryStorage();
-  const backup = createFullBackup(trafficSafetyData, storage);
+  const backup = createFullBackup(demiKnowledgeData, storage);
   assert.throws(
     () => parseFullBackup(JSON.stringify({ ...backup, schemaVersion: 999 })),
     /phiên bản backup/
@@ -670,7 +670,7 @@ test('full backup restore rolls back all earlier storage writes on quota failure
     keywords: ['dữ liệu mới'],
     answer: 'Câu trả lời mới.',
   }], backupStorage);
-  const backup = createFullBackup(trafficSafetyData, backupStorage);
+  const backup = createFullBackup(demiKnowledgeData, backupStorage);
   let failOnce = true;
   const storage = {
     getItem: (key: string) => backing.getItem(key),
@@ -710,7 +710,7 @@ test('legacy storage and backup validation no longer truncate learned/custom dat
   assert.equal(saveCustomKnowledge(custom, storage), true);
   assert.equal(loadCustomKnowledge(storage).length, 501);
 
-  const backup = createFullBackup(trafficSafetyData, storage);
+  const backup = createFullBackup(demiKnowledgeData, storage);
   const parsed = parseFullBackup(JSON.stringify(backup));
   const parsedStorage = parsed.storage as Record<string, any>;
   assert.equal(parsedStorage.custom_learned.length, 1001);
