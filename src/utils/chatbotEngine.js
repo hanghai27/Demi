@@ -356,7 +356,7 @@ export function findBestAnswer(question, entries = [], options = {}) {
   const highThreshold = options.highThreshold ?? 0.62;
   const mediumThreshold = options.mediumThreshold ?? 0.38;
 
-  if (bestMatch && bestScore >= highThreshold && !bestNeedsClarification) {
+  if (bestMatch && bestScore >= highThreshold && !bestNeedsClarification && bestHasSemanticOverlap) {
     return {
       status: 'matched',
       answer: bestMatch.answer,
