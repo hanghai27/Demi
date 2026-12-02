@@ -14,7 +14,7 @@ PR #14 được tạo từ commit mới nhất của `main`. Không ghi commit t
 
 ## 2. Kết quả rà soát
 
-Đã rà soát cấu trúc repository, cấu hình npm, workflow triển khai, workflow benchmark Chromium, mã khởi tạo PWA và các luồng kiểm thử trình duyệt có liên quan.
+Đã rà soát cấu trúc repository, cấu hình npm, workflow triển khai, workflow benchmark Chromium và các luồng kiểm thử trình duyệt có liên quan. Bản cập nhật tiếp theo loại bỏ PWA/Service Worker theo yêu cầu và sửa đường dẫn favicon.
 
 ### Lỗi và rủi ro được xử lý
 
@@ -67,7 +67,7 @@ Trạng thái tại thời điểm tạo báo cáo: đang chạy. Chỉ cập nh
 
 - Chất lượng câu trả lời và tốc độ sinh token của model Qwen trên từng cấu hình thiết bị.
 - RAM/VRAM đỉnh khi chạy WebGPU hoặc WASM.
-- Cài đặt PWA, cập nhật Service Worker và phục hồi điều hướng trên từng trình duyệt/điện thoại.
+- Kiểm tra favicon trên từng trình duyệt và thiết bị; việc gỡ Service Worker cũ phụ thuộc trình duyệt hoàn tất vòng đời các tab đang được worker cũ kiểm soát.
 - Độ chính xác tri thức với mọi lĩnh vực và mọi ngôn ngữ. Không có bộ dữ liệu nào bao phủ mọi câu hỏi; câu trả lời quan trọng vẫn cần nguồn kiểm chứng.
 
 ## 6. Đề xuất trước khi hợp nhất
@@ -76,3 +76,13 @@ Trạng thái tại thời điểm tạo báo cáo: đang chạy. Chỉ cập nh
 2. Thử nạp model, sinh câu trả lời, Stop và giải phóng model trên ít nhất một máy tính và một thiết bị di động.
 3. Kiểm tra cài đặt PWA và tải lại trang sau lần truy cập đầu.
 4. Chỉ hợp nhất PR #14 khi mọi workflow bắt buộc đều xanh và không còn lỗi tái hiện được.
+
+
+## 7. Cập nhật favicon và loại bỏ PWA
+
+Theo yêu cầu tiếp theo:
+- Xóa `public/manifest.webmanifest` và `public/sw.js`.
+- Gỡ liên kết manifest và metadata cài đặt web app khỏi `index.html`.
+- Sửa favicon thành đường dẫn `%BASE_URL%favicon.svg?v=2` để hoạt động cả khi triển khai dưới `/Demi/` và khi mở URL con; query version giúp trình duyệt làm mới favicon đã cache.
+- Khi ứng dụng tải, kiểm tra và unregister đúng Service Worker cũ có script `<BASE_URL>sw.js`; chỉ xóa Cache Storage có tiền tố `demi-shell-`. Không xóa cache Transformers.js, IndexedDB hoặc dữ liệu học của người dùng.
+- Bỏ kiểm tra cú pháp tệp Service Worker khỏi lệnh lint vì tệp đã được loại bỏ.
