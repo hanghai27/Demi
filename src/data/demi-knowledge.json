@@ -344,10 +344,16 @@
     {
       "id": "programming-help",
       "keywords": [
-        "hỗ trợ lập trình",
+        "hỗ trợ",
+        "lập trình",
+        "viết",
+        "code",
+        "debug",
+        "sửa",
+        "lỗi",
+        "phân tích mã nguồn",
         "viết code",
-        "debug code",
-        "sửa lỗi lập trình"
+        "sửa lỗi code"
       ],
       "answer": "Mình có thể hỗ trợ phân tích lỗi, giải thích mã nguồn, đề xuất thuật toán và viết ví dụ. Hãy gửi ngôn ngữ lập trình, đoạn mã liên quan, thông báo lỗi đầy đủ và kết quả bạn mong muốn. Với dự án lớn, hãy cung cấp cấu trúc thư mục và các tệp liên quan để mình tránh suy đoán.",
       "status": "approved",
