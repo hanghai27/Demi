@@ -620,7 +620,7 @@ export default function App() {
     );
     if (!confirmed) return false;
 
-    downloadJsonFile(report.data, 'trafficSafetyData.json');
+    downloadJsonFile(report.data, 'demi-knowledge.json');
     return true;
   };
 
@@ -635,11 +635,11 @@ export default function App() {
 
     const { original, learned, added, duplicates, skipped, total } = report.stats;
     const confirmed = window.confirm(
-      `Đã xử lý xung đột.\nBản ghi gốc: ${original} · Đã học: ${learned} · Mới: ${added} · Trùng: ${duplicates} · Bỏ qua: ${skipped} · Tổng: ${total}\nTải trafficSafetyData.json?`
+      `Đã xử lý xung đột.\nBản ghi gốc: ${original} · Đã học: ${learned} · Mới: ${added} · Trùng: ${duplicates} · Bỏ qua: ${skipped} · Tổng: ${total}\nTải demi-knowledge.json?`
     );
     if (!confirmed) return;
 
-    downloadJsonFile(report.data, 'trafficSafetyData.json');
+    downloadJsonFile(report.data, 'demi-knowledge.json');
     setExportReview(null);
     setShowLearningManager(false);
   };
@@ -792,7 +792,7 @@ export default function App() {
 
   const handleImportButtonClick = () => {
     appendBotReply(
-      'Chọn tệp trafficSafetyData.json có đủ suggestedQuestions, legalSources và qaData để nhập.'
+      'Chọn tệp JSON kho kiến thức Demi có đủ suggestedQuestions và qaData để nhập.'
     );
     knowledgeImportInputRef.current?.click();
   };
@@ -801,7 +801,7 @@ export default function App() {
     try {
       if (await exportKnowledge()) {
         appendBotReply(
-          'Đã xuất tệp trafficSafetyData.json. Hãy kiểm tra nội dung trước khi cập nhật dự án.'
+          'Đã xuất kho kiến thức Demi. Hãy kiểm tra nội dung trước khi cập nhật dự án.'
         );
       }
     } catch (error) {
@@ -834,7 +834,7 @@ export default function App() {
 
       if (command === 'help' || command === 'lenh') {
         appendBotReply(
-          'Lệnh hỗ trợ:\n/learn từ khóa 1, từ khóa 2 | nội dung trả lời\n/import — chọn trafficSafetyData.json; đồng bộ kho cục bộ theo nội dung tệp\n/export — tải trafficSafetyData.json gồm dữ liệu gốc và dữ liệu đã học\n\nDùng Export Backup / Import Backup trong mục Học tập để sao lưu hoặc khôi phục toàn bộ dữ liệu bằng một tệp JSON.\n/help — xem hướng dẫn\n\nDữ liệu /learn chỉ lưu trên trình duyệt hiện tại. Muốn cập nhật GitHub Pages, hãy /export, kiểm tra nội dung rồi đưa tệp vào dự án và deploy lại.'
+          'Lệnh hỗ trợ:\n/learn [câu hỏi] | [câu trả lời]\n/import — chọn demi-knowledge.json; đồng bộ kho cục bộ theo nội dung tệp\n/export — tải demi-knowledge.json gồm dữ liệu gốc và dữ liệu đã học\n\nDùng Export Backup / Import Backup trong mục Học tập để sao lưu hoặc khôi phục toàn bộ dữ liệu bằng một tệp JSON.\n/help — xem hướng dẫn\n\nDữ liệu /learn chỉ lưu trên trình duyệt hiện tại. Muốn cập nhật GitHub Pages, hãy /export, kiểm tra nội dung rồi đưa tệp vào dự án và deploy lại.'
         );
       } else if (command === 'learn') {
         handleLearnCommand(cleanText.slice(command.length + 1).trim());
