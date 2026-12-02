@@ -74,31 +74,19 @@ export function normalizeVietnamese(text) {
     .trim();
 }
 
+/**
+ * Extract individual Unicode word/number tokens instead of relying on a
+ * manually curated dictionary of joined phrases. Short alphabetic tokens and
+ * identifiers (A1, C++, node.js-like fragments) remain searchable.
+ */
 export function extractKeywords(text) {
   const value = normalizeVietnamese(text);
   if (!value) return [];
-
-  const phrases = [
-    'giay phep lai xe', 'nong do con', 'den do', 'xe may', 'o to',
-    'mu bao hiem', 'vuot den do', 'tin hieu den', 'chua du tuoi',
-    'khong doi mu', 'khong duoc', 'chua duoc', 'xe dap dien',
-    'di nguoc chieu', 'su dung dien thoai', 'chay qua toc do',
-    'khong', 'chua', 'duoc', 'co tai nan', 'khong co tai nan',
-    'gay tai nan', 'khong gay tai nan', 'duoi 18 tuoi', 'duoi 16 tuoi',
-    'duoi 50cc', 'tren 50cc',
-  ];
-  const keywords = phrases.filter((phrase) => hasPhrase(value, phrase));
-
-  for (const token of value.split(' ')) {
-    if (
-      (token.length > 2 || PRESERVED_SHORT_TERMS.has(token) || /^\d+(cc|cm3|mg|ml|kmh)$/.test(token)) &&
-      !STOPWORDS.has(token)
-    ) {
-      keywords.push(token);
-    }
-  }
-
-  return [...new Set(keywords)];
+  const tokens = value.match(/[\\p{L}\\p{N}]+(?:[._+#-][\\p{L}\\p{N}]+)*/gu) || [];
+  return [...new Set(tokens.filter((token) =>
+    !STOPWORDS.has(token) &&
+    (Array.from(token).length > 1 || PRESERVED_SHORT_TERMS.has(token) || /^\\d+$/u.test(token))
+  ))];
 }
 
 export function getQuestionDimensions(text) {
