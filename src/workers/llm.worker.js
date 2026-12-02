@@ -150,7 +150,15 @@ async function generate(requestId, payload) {
   });
   try {
     await generator(getMessages(payload), {
-      max_new_tokens: Math.max(32, Math.min(Number(payload.maxNewTokens) || 384, 768)),
+      max_new_tokens: Math.max(
+        32,
+        Math.min(
+          Number(payload.maxNewTokens) ||
+            LLM_MODEL_CATALOG.find((item) => item.id === activeModelId)?.maxNewTokens ||
+            384,
+          768
+        )
+      ),
       do_sample: true,
       temperature: Math.max(0.1, Math.min(Number(payload.temperature) || 0.65, 1.2)),
       repetition_penalty: 1.08,
