@@ -119,7 +119,7 @@ export default function App() {
       : 0;
   });
   const [embeddingState, setEmbeddingState] = useState({ status: 'not-installed', progress: null, error: '' });
-  const [llmState, setLLMState] = useState({ status: 'not-loaded', progress: null, error: '', modelId: DEFAULT_LLM_MODEL_ID, device: null, dtype: null });
+  const [llmState, setLLMState] = useState({ status: 'not-loaded', progress: null, error: '', modelId: DEFAULT_LLM_MODEL_ID, device: null, dtype: null, cached: null });
   const [exportReview, setExportReview] = useState(null);
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [isTyping, setIsTyping] = useState(false);
@@ -1034,6 +1034,7 @@ export default function App() {
         modelId: result.modelId,
         device: result.device,
         dtype: result.dtype,
+        cached: result.cached,
       });
       scheduleLLMIdleUnload();
     } catch (error) {
@@ -1075,6 +1076,7 @@ export default function App() {
         modelId: DEFAULT_LLM_MODEL_ID,
         device: null,
         dtype: null,
+        cached: null,
       });
     } catch (error) {
       setLLMState((current) => ({
