@@ -1,17 +1,23 @@
 import {
   KNOWLEDGE_METADATA_STORE,
+  KNOWLEDGE_REVIEWS_STORE,
   KNOWLEDGE_RESTORE_STAGING_STORE,
   KNOWLEDGE_STORE,
+  KNOWLEDGE_VERSIONS_STORE,
   openKnowledgeDatabase,
   normalizeKnowledgeRecord,
   getKnowledgePage,
+  getKnowledgeReviewPage,
+  getKnowledgeVersionPage,
 } from './knowledgeDatabase.js';
 import { requestResult, transactionResult } from './indexedDbUtils.js';
 
 export const KNOWLEDGE_BACKUP_FORMAT = 'demi-knowledge-stream';
-export const KNOWLEDGE_BACKUP_VERSION = 1;
+export const KNOWLEDGE_BACKUP_VERSION = 2;
 export const KNOWLEDGE_BACKUP_CHUNK_SIZE = 250;
 const SOURCES = ['bundled', 'custom', 'learned', 'pack'];
+const VERSION_STATUSES = ['active', 'superseded'];
+const REVIEW_STATUSES = ['pending_review', 'accepted', 'rejected', 'stale'];
 
 function requireCrypto() {
   if (!globalThis.crypto?.subtle) {
@@ -41,6 +47,7 @@ async function* backupLines({ chunkSize = KNOWLEDGE_BACKUP_CHUNK_SIZE } = {}) {
     createdAt: new Date().toISOString(),
     chunkSize,
     sources: SOURCES,
+    includesHistory: true,
   });
 
   let chunkIndex = 0;
@@ -72,6 +79,42 @@ async function* backupLines({ chunkSize = KNOWLEDGE_BACKUP_CHUNK_SIZE } = {}) {
       afterId = page.nextCursor;
     }
   }
+  let afterKey = null;
+  while (true) {
+    const page = await getKnowledgeVersionPage({ afterKey, limit: 200 });
+    for (const version of page.records) {
+      batch.push({
+        backupType: 'knowledge-version',
+        source: 'version',
+        id: JSON.stringify([version.source, version.recordId, version.versionId]),
+        version,
+      });
+      if (batch.length >= chunkSize) {
+        yield* emitChunk(batch);
+        batch = [];
+      }
+    }
+    if (!page.hasMore) break;
+    afterKey = page.nextCursor;
+  }
+  let afterId = null;
+  while (true) {
+    const page = await getKnowledgeReviewPage({ afterId, limit: 200 });
+    for (const proposal of page.records) {
+      batch.push({
+        backupType: 'knowledge-review',
+        source: 'review',
+        id: proposal.proposalId,
+        proposal,
+      });
+      if (batch.length >= chunkSize) {
+        yield* emitChunk(batch);
+        batch = [];
+      }
+    }
+    if (!page.hasMore) break;
+    afterId = page.nextCursor;
+  }
   if (batch.length) yield* emitChunk(batch);
   yield line({ type: 'end', chunks: chunkIndex, records: totalRecords, rootChecksum: chain });
 }
@@ -96,6 +139,34 @@ export function createKnowledgeBackupStream(options) {
 
 function makeRestoreId() {
   return `restore-${Date.now().toString(36)}-${globalThis.crypto.randomUUID()}`;
+}
+
+function validVersionRecord(version) {
+  return Boolean(version && SOURCES.includes(version.source) &&
+    typeof version.recordId === 'string' && version.recordId &&
+    typeof version.versionId === 'string' && version.versionId &&
+    version.content && typeof version.content === 'object' &&
+    version.content.id === version.recordId &&
+    typeof version.content.question === 'string' &&
+    typeof version.content.answer === 'string' &&
+    VERSION_STATUSES.includes(version.status) &&
+    typeof version.createdAt === 'string' && !Number.isNaN(Date.parse(version.createdAt)) &&
+    typeof version.recordedAt === 'string' && !Number.isNaN(Date.parse(version.recordedAt)));
+}
+
+function validReviewProposal(proposal) {
+  return Boolean(proposal && typeof proposal.proposalId === 'string' && proposal.proposalId &&
+    SOURCES.includes(proposal.source) && typeof proposal.recordId === 'string' &&
+    proposal.recordId && proposal.originalRecord && proposal.proposedRecord &&
+    typeof proposal.originalRecord.question === 'string' &&
+    typeof proposal.originalRecord.answer === 'string' &&
+    proposal.originalRecord.id === proposal.recordId &&
+    typeof proposal.proposedRecord.question === 'string' &&
+    typeof proposal.proposedRecord.answer === 'string' &&
+    proposal.proposedRecord.id === proposal.recordId &&
+    typeof proposal.basedOnVersionId === 'string' && proposal.basedOnVersionId &&
+    REVIEW_STATUSES.includes(proposal.status) &&
+    typeof proposal.createdAt === 'string' && !Number.isNaN(Date.parse(proposal.createdAt)));
 }
 
 async function putStagedBatch(database, restoreId, startIndex, records) {
@@ -174,10 +245,13 @@ export async function stageKnowledgeRestore(file, { batchSize = 250 } = {}) {
 
       if (!header) {
         if (item.type !== 'header' || item.format !== KNOWLEDGE_BACKUP_FORMAT ||
-          item.version !== KNOWLEDGE_BACKUP_VERSION ||
+          ![1, KNOWLEDGE_BACKUP_VERSION].includes(item.version) ||
           !Array.isArray(item.sources) ||
           SOURCES.some((source) => !item.sources.includes(source))) {
           throw new Error('Định dạng hoặc phiên bản backup không được hỗ trợ.');
+        }
+        if (item.version === KNOWLEDGE_BACKUP_VERSION && item.includesHistory !== true) {
+          throw new Error('Backup streaming thiếu lịch sử phiên bản và rà soát.');
         }
         header = item;
         continue;
@@ -196,10 +270,28 @@ export async function stageKnowledgeRestore(file, { batchSize = 250 } = {}) {
         if (chain !== item.chain) throw new Error(`Chuỗi checksum chunk ${chunkIndex} không khớp.`);
 
         for (const rawRecord of item.records) {
+          if (rawRecord?.backupType === 'knowledge-version' && header.version >= 2) {
+            if (rawRecord.source !== 'version' || !validVersionRecord(rawRecord.version) ||
+              rawRecord.id !== JSON.stringify([
+                rawRecord.version.source,
+                rawRecord.version.recordId,
+                rawRecord.version.versionId,
+              ])) {
+              throw new Error('Backup chứa phiên bản kiến thức không hợp lệ.');
+            }
+            staged.push(rawRecord);
+          } else if (rawRecord?.backupType === 'knowledge-review' && header.version >= 2) {
+            if (rawRecord.source !== 'review' || !validReviewProposal(rawRecord.proposal) ||
+              rawRecord.id !== rawRecord.proposal.proposalId) {
+              throw new Error('Backup chứa đề xuất rà soát không hợp lệ.');
+            }
+            staged.push(rawRecord);
+          } else {
           const source = rawRecord?.source;
           if (!SOURCES.includes(source)) throw new Error('Backup chứa nguồn kiến thức không hợp lệ.');
           const record = normalizeKnowledgeRecord(rawRecord, source);
           staged.push(record);
+          }
           if (staged.length >= batchSize) {
             await putStagedBatch(database, restoreId, totalRecords, staged);
             totalRecords += staged.length;
@@ -232,7 +324,14 @@ export async function stageKnowledgeRestore(file, { batchSize = 250 } = {}) {
     const done = transactionResult(transaction);
     transaction.objectStore(KNOWLEDGE_METADATA_STORE).put({
       key: `restore:${restoreId}`,
-      value: { restoreId, state: 'staged', records: totalRecords, chunks: chunkIndex, rootChecksum: chain },
+      value: {
+        restoreId,
+        state: 'staged',
+        version: header.version,
+        records: totalRecords,
+        chunks: chunkIndex,
+        rootChecksum: chain,
+      },
       updatedAt: new Date().toISOString(),
     });
     await done;
@@ -270,11 +369,19 @@ export async function commitStagedKnowledgeRestore(restoreId) {
   }
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_RESTORE_STAGING_STORE, KNOWLEDGE_METADATA_STORE],
+    [
+      KNOWLEDGE_STORE,
+      KNOWLEDGE_VERSIONS_STORE,
+      KNOWLEDGE_REVIEWS_STORE,
+      KNOWLEDGE_RESTORE_STAGING_STORE,
+      KNOWLEDGE_METADATA_STORE,
+    ],
     'readwrite'
   );
   const done = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
+  const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
+  const reviews = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE);
   const staging = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
   const metadata = transaction.objectStore(KNOWLEDGE_METADATA_STORE);
   const journalRequest = metadata.get(`restore:${restoreId}`);
@@ -308,9 +415,29 @@ export async function commitStagedKnowledgeRestore(restoreId) {
             metadata.delete(`restore:${restoreId}`);
             return;
           }
-          knowledge.put(cursor.value.record);
-          cursor.delete();
-          cursor.continue();
+          const stagedRecord = cursor.value.record;
+          if (stagedRecord.backupType === 'knowledge-version') {
+            const version = stagedRecord.version;
+            const key = [version.source, version.recordId, version.versionId];
+            const request = versions.get(key);
+            request.onsuccess = () => {
+              if (!request.result) versions.add(version);
+              cursor.delete();
+              cursor.continue();
+            };
+          } else if (stagedRecord.backupType === 'knowledge-review') {
+            const proposal = stagedRecord.proposal;
+            const request = reviews.get(proposal.proposalId);
+            request.onsuccess = () => {
+              if (!request.result) reviews.add(proposal);
+              cursor.delete();
+              cursor.continue();
+            };
+          } else {
+            knowledge.put(stagedRecord);
+            cursor.delete();
+            cursor.continue();
+          }
         };
         cursorRequest.onerror = () => transaction.abort();
       };

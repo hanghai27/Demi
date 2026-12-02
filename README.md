@@ -13,8 +13,8 @@ Luồng chat tìm kiếm tri thức trước. Câu trả lời có độ tin c�
 
 ## Tính năng
 
-- Hỗ trợ nhiều lĩnh vực; dữ liệu an toàn giao thông vẫn được giữ như một bộ kiến thức chuyên biệt.
-- Chuẩn hóa tiếng Việt, token Unicode, so khớp ký tự n-gram và xếp hạng ứng viên.
+- Hỗ trợ hội thoại đa ngôn ngữ; kho kiến thức mẫu tập trung vào các tác vụ tổng quát và bảng chữ cái tiếng Anh A–Z.
+- Chuẩn hóa Unicode NFC, tìm kiếm không phân biệt dấu Latin, token Unicode, so khớp ký tự n-gram và xếp hạng ứng viên.
 - Tìm kiếm lai bằng chỉ mục token, embedding pretrained tùy chọn và phương án dự phòng.
 - Nạp model hội thoại Qwen2.5 0.5B Instruct thông qua Transformers.js.
 - Tách LLM khỏi Main Thread bằng Worker riêng; thử WebGPU và chuyển sang WASM khi cần.

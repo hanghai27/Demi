@@ -1,5 +1,5 @@
 import { replaceKnowledgePack } from './knowledgeDatabase.js';
-import { normalizeVietnamese } from '../utils/chatbotEngine.js';
+import { normalizeText } from '../utils/chatbotEngine.js';
 
 export const KNOWLEDGE_PACK_SCHEMA_VERSION = 1;
 export const MAX_KNOWLEDGE_PACK_BYTES = 32 * 1024 * 1024;
@@ -76,7 +76,7 @@ export function parseKnowledgePackJsonl(text, manifest) {
       throw new Error(`Bản ghi dòng ${index + 1} thiếu ID/tiêu đề/nội dung hoặc có ID trùng.`);
     }
 
-    const fingerprint = `${normalizeVietnamese(title)}\n${normalizeVietnamese(content)}`;
+    const fingerprint = `${normalizeText(title)}\n${normalizeText(content)}`;
     if (fingerprints.has(fingerprint)) {
       throw new Error(`Bản ghi dòng ${index + 1} trùng nội dung đã chuẩn hóa.`);
     }

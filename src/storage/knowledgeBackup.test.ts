@@ -6,6 +6,10 @@ import {
   putKnowledgeRecords,
   countKnowledgeRecords,
   searchKnowledgeCandidates,
+  createKnowledgeReviewProposal,
+  getKnowledgeReviewProposals,
+  getKnowledgeVersions,
+  openKnowledgeDatabase,
 } from './knowledgeDatabase.js';
 import {
   createKnowledgeBackupStream,
@@ -69,6 +73,62 @@ test('restores an empty snapshot without leaving old records', async () => {
   assert.equal(staged.records, 0);
   await commitStagedKnowledgeRestore(staged.restoreId);
   assert.equal(await countKnowledgeRecords(), 0);
+});
+
+test('streams and restores version history and review proposals without dropping local history', async () => {
+  await putKnowledgeRecords([
+    { id: 'versioned', question: 'Câu hỏi phiên bản?', answer: 'Câu trả lời gốc.' },
+  ], { source: 'learned' });
+  await createKnowledgeReviewProposal({
+    recordId: 'versioned',
+    source: 'learned',
+    proposedRecord: {
+      id: 'versioned',
+      question: 'Câu hỏi phiên bản?',
+      answer: 'Câu trả lời đề xuất.',
+    },
+    similarity: 0.9,
+  });
+  const backup = await backupText();
+  const parsedLines = backup.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  assert.equal(parsedLines[0].version, 2);
+  assert.equal(parsedLines.some((item) =>
+    item.records?.some((record: { backupType?: string }) => record.backupType === 'knowledge-version')
+  ), true);
+  assert.equal(parsedLines.some((item) =>
+    item.records?.some((record: { backupType?: string }) => record.backupType === 'knowledge-review')
+  ), true);
+
+  const database = await openKnowledgeDatabase();
+  const clearHistory = database.transaction(['knowledgeVersions', 'knowledgeReviews'], 'readwrite');
+  clearHistory.objectStore('knowledgeVersions').clear();
+  clearHistory.objectStore('knowledgeReviews').clear();
+  await new Promise((resolve, reject) => {
+    clearHistory.oncomplete = resolve;
+    clearHistory.onerror = () => reject(clearHistory.error);
+    clearHistory.onabort = () => reject(clearHistory.error);
+  });
+  await putKnowledgeRecords([
+    { id: 'local-only', question: 'Lịch sử chỉ có tại máy?', answer: 'Không bị xóa.' },
+  ], { source: 'learned' });
+  await createKnowledgeReviewProposal({
+    recordId: 'local-only',
+    source: 'learned',
+    proposedRecord: {
+      id: 'local-only',
+      question: 'Lịch sử chỉ có tại máy?',
+      answer: 'Đề xuất cục bộ.',
+    },
+    similarity: 0.9,
+  });
+
+  const staged = await stageKnowledgeRestore(new Blob([backup]));
+  await commitStagedKnowledgeRestore(staged.restoreId);
+  assert.equal((await getKnowledgeVersions('versioned', { source: 'learned' })).length, 1);
+  assert.equal((await getKnowledgeVersions('local-only', { source: 'learned' })).length, 1);
+  const proposals = await getKnowledgeReviewProposals({ status: 'pending_review' });
+  assert.equal(proposals.length, 2);
+  assert.ok(proposals.some((proposal: { recordId: string }) => proposal.recordId === 'local-only'));
 });
 
 

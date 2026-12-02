@@ -1,59 +1,36 @@
 import {
   countKnowledgeRecords,
-  getKnowledgeMetadata,
-  getKnowledgeRecordsByIds,
   getKnowledgePage,
-  putKnowledgeRecords,
   replaceKnowledgeSource,
-  setKnowledgeMetadata,
 } from './knowledgeDatabase.js';
 import { loadCustomKnowledge } from '../utils/chatStorage.js';
+import {
+  createInitializationGate,
+  getAllKnowledgeRecords,
+  migrateLegacyKnowledgeRecords,
+} from './knowledgeRepositoryUtils.js';
 
 const MIGRATION_KEY = 'legacy-custom-migration-v1';
 const PAGE_SIZE = 200;
-let initializationPromise;
+const runInitialization = createInitializationGate();
 
 /**
  * @param {{ legacyEntries?: Array<{ id: string, [key: string]: unknown }>, baseSignature?: string }} [options]
  */
-export async function initializeCustomKnowledgeRepository({
+export function initializeCustomKnowledgeRepository({
   legacyEntries,
   baseSignature,
 } = {}) {
-  if (initializationPromise) return initializationPromise;
-
-  initializationPromise = (async () => {
-    const migration = await getKnowledgeMetadata(MIGRATION_KEY);
-    if (!migration?.completed) {
-      const entriesToMigrate = legacyEntries
-        ?? loadCustomKnowledge(undefined, baseSignature);
-      const existing = entriesToMigrate.length
-        ? await getKnowledgeRecordsByIds(
-          entriesToMigrate.map((entry) => entry.id),
-          { source: 'custom' }
-        )
-        : [];
-      const existingIds = new Set(existing.map((entry) => entry.id));
-      const missingEntries = entriesToMigrate.filter((entry) => !existingIds.has(entry.id));
-
-      if (missingEntries.length > 0) {
-        await putKnowledgeRecords(missingEntries, { source: 'custom' });
-      }
-
-      await setKnowledgeMetadata(MIGRATION_KEY, {
-        completed: true,
-        imported: missingEntries.length,
-        completedAt: new Date().toISOString(),
-        baseSignature: baseSignature ?? null,
-      });
-    }
-
+  return runInitialization(async () => {
+    await migrateLegacyKnowledgeRecords({
+      migrationKey: MIGRATION_KEY,
+      source: 'custom',
+      loadEntries: () => legacyEntries
+        ?? loadCustomKnowledge(undefined, baseSignature),
+      metadata: { baseSignature: baseSignature ?? null },
+    });
     return getCustomKnowledgeCount();
-  })().finally(() => {
-    initializationPromise = undefined;
   });
-
-  return initializationPromise;
 }
 
 export async function getCustomKnowledgeCount() {
@@ -76,19 +53,7 @@ export async function getCustomKnowledgePage({
 
 export async function getAllCustomKnowledge() {
   await initializeCustomKnowledgeRepository();
-  const records = [];
-  let afterId = null;
-
-  while (true) {
-    const page = await getKnowledgePage({
-      source: 'custom',
-      afterId,
-      limit: PAGE_SIZE,
-    });
-    records.push(...page.records);
-    if (!page.hasMore) return records;
-    afterId = page.nextCursor;
-  }
+  return getAllKnowledgeRecords('custom', PAGE_SIZE);
 }
 
 export async function replaceAllCustomKnowledge(entries) {

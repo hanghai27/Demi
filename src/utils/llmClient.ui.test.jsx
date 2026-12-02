@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_LLM_MODEL } from '../llm/modelCatalog.js';
 import { createLLMClient } from './llmClient.js';
 
 class MockWorker {
@@ -46,21 +47,22 @@ describe('LLM client worker bridge', () => {
 
   it('correlates model loading responses with the request', async () => {
     const client = createLLMClient();
-    const promise = client.load('test/model');
+    const promise = client.load(DEFAULT_LLM_MODEL);
     const worker = MockWorker.instances[0];
     const request = worker.messages[0];
 
+    expect(request.model).toBe(DEFAULT_LLM_MODEL);
     worker.emit('message', {
       requestId: request.requestId,
       type: 'loaded',
-      modelId: 'test/model',
+      modelId: DEFAULT_LLM_MODEL.id,
       device: 'wasm',
       dtype: 'q4',
     });
 
     await expect(promise).resolves.toMatchObject({
       type: 'loaded',
-      modelId: 'test/model',
+      modelId: DEFAULT_LLM_MODEL.id,
       device: 'wasm',
     });
     client.dispose();
@@ -120,6 +122,98 @@ describe('LLM client worker bridge', () => {
     });
 
     await expect(promise).rejects.toThrow('Model load failed');
+    client.dispose();
+  });
+
+  it('cancels the active generation using its original request id', async () => {
+    const client = createLLMClient();
+    const generation = client.generate({ prompt: 'test' });
+    const worker = MockWorker.instances[0];
+    const request = worker.messages[0];
+
+    const cancellation = client.stop();
+
+    expect(worker.messages[1]).toEqual({
+      requestId: request.requestId,
+      type: 'cancel',
+    });
+    worker.emit('message', {
+      requestId: request.requestId,
+      type: 'cancelled',
+      text: 'partial',
+    });
+
+    await expect(generation).resolves.toMatchObject({ type: 'cancelled', text: 'partial' });
+    await expect(cancellation).resolves.toMatchObject({ type: 'cancelled' });
+  });
+
+  it('sends only one cancellation when stop is called repeatedly', async () => {
+    const client = createLLMClient();
+    const generation = client.generate({ prompt: 'test' });
+    const worker = MockWorker.instances[0];
+
+    const firstStop = client.stop();
+    const secondStop = client.stop();
+
+    expect(worker.messages.filter((message) => message.type === 'cancel')).toHaveLength(1);
+    worker.emit('message', {
+      requestId: worker.messages[0].requestId,
+      type: 'cancelled',
+      text: '',
+    });
+    await Promise.all([generation, firstStop, secondStop]);
+  });
+
+  it('ignores a token that arrives after the generation terminal event', async () => {
+    const onToken = vi.fn();
+    const client = createLLMClient();
+    const generation = client.generate({ prompt: 'test' }, { onToken });
+    const worker = MockWorker.instances[0];
+    const requestId = worker.messages[0].requestId;
+
+    worker.emit('message', { requestId, type: 'cancelled', text: '' });
+    worker.emit('message', { requestId, type: 'token', token: 'late' });
+
+    await expect(generation).resolves.toMatchObject({ type: 'cancelled' });
+    expect(onToken).not.toHaveBeenCalled();
+  });
+
+  it('does not send a cancellation for an unknown generation id', async () => {
+    const client = createLLMClient();
+
+    await expect(client.cancel(999)).resolves.toBeUndefined();
+    expect(MockWorker.instances).toHaveLength(0);
+  });
+
+  it('settles an active generation as cancelled when disposed', async () => {
+    const client = createLLMClient();
+    const generation = client.generate({ prompt: 'test' });
+    const worker = MockWorker.instances[0];
+    const requestId = worker.messages[0].requestId;
+
+    client.dispose();
+
+    await expect(generation).resolves.toMatchObject({ requestId, type: 'cancelled' });
+    expect(worker.terminated).toBe(true);
+  });
+
+  it('rejects a generation on worker failure and accepts requests after recreation', async () => {
+    const client = createLLMClient();
+    const firstGeneration = client.generate({ prompt: 'first' });
+    const firstWorker = MockWorker.instances[0];
+
+    firstWorker.emit('error', { message: 'worker crashed' });
+    await expect(firstGeneration).rejects.toThrow('worker crashed');
+
+    const nextGeneration = client.generate({ prompt: 'next' });
+    const nextWorker = MockWorker.instances[1];
+    expect(nextWorker).not.toBe(firstWorker);
+    nextWorker.emit('message', {
+      requestId: nextWorker.messages[0].requestId,
+      type: 'complete',
+      text: 'recovered',
+    });
+    await expect(nextGeneration).resolves.toMatchObject({ text: 'recovered' });
     client.dispose();
   });
 });

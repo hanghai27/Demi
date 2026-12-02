@@ -1,39 +1,21 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import {
+  closeBrowserTest,
+  startViteServer,
+  waitForServer,
+} from './browserTestUtils.mjs';
 
 const port = Number.parseInt(process.env.DEMI_MODEL_TEST_PORT || '4175', 10);
 const url = `http://127.0.0.1:${port}`;
 
-async function stopServer(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const exited = new Promise((resolve) => child.once('exit', resolve));
-  child.kill('SIGTERM');
-  const stopped = await Promise.race([exited.then(() => true), delay(5000).then(() => false)]);
-  if (!stopped) {
-    child.kill('SIGKILL');
-    await exited;
-  }
-}
-const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-  stdio: 'inherit',
-  env: { ...process.env, DISABLE_HMR: 'true', GITHUB_ACTIONS: 'false', GITHUB_REPOSITORY: '' },
-});
+const server = startViteServer(port);
 let browser;
 try {
-  let ready = false;
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    if (server.exitCode !== null) throw new Error('Vite server exited before model test.');
-    try {
-      const response = await fetch(url);
-      if (response.ok) { ready = true; break; }
-    } catch {
-      // The local server may still be starting; retry on the next interval.
-    }
-    await delay(500);
-  }
-  if (!ready) throw new Error('Timed out waiting for Vite model-test server.');
+  await waitForServer(server, url, {
+    exitMessage: 'Vite server exited before model test.',
+    timeoutMessage: 'Timed out waiting for Vite model-test server.',
+  });
 
   browser = await chromium.launch({ headless: true, args: ['--enable-precise-memory-info'] });
   const context = await browser.newContext();
@@ -59,9 +41,9 @@ try {
       }
     });
     const texts = [
-      'Người điều khiển xe mô tô phải đội mũ bảo hiểm đúng quy chuẩn khi tham gia giao thông.',
-      'Người lái xe máy cần đội mũ bảo hiểm đạt chuẩn khi lưu thông trên đường.',
-      'Cây xanh cần được tưới nước đều đặn vào buổi sáng để phát triển.',
+      'A recursive function calls itself with a smaller input until it reaches a base case.',
+      'Hàm đệ quy gọi lại chính nó với đầu vào nhỏ hơn cho đến khi gặp điều kiện dừng.',
+      'Cây xanh phát triển khỏe mạnh khi được tưới nước đều đặn.',
     ];
     const vectors = await model.embedTextsPretrained(texts);
     const database = await import('/src/storage/knowledgeDatabase.js');
@@ -74,14 +56,14 @@ try {
     });
     await database.putKnowledgeRecords([
       {
-        id: 'helmet-rule-1',
-        question: 'Quy định đội mũ bảo hiểm xe máy',
+        id: 'recursion-english',
+        question: 'How does a recursive function work?',
         answer: texts[0],
         status: 'approved',
       },
       {
-        id: 'helmet-rule-2',
-        question: 'Bắt buộc đội mũ bảo hiểm khi đi xe máy',
+        id: 'recursion-vietnamese',
+        question: 'Hàm đệ quy hoạt động như thế nào?',
         answer: texts[1],
         status: 'approved',
       },
@@ -120,9 +102,9 @@ try {
   assert.deepEqual(online.dimensions, [384, 384, 384]);
   assert.ok(Number.isFinite(online.relatedCosine) && Number.isFinite(online.unrelatedCosine));
   assert.ok(online.relatedCosine > online.unrelatedCosine,
-    'Vietnamese semantically related sentences should rank above unrelated text');
-  assert.equal(online.vectorSearchIds[0], 'helmet-rule-1',
-    'Indexed pretrained Vector Search should rank the matching safety record first');
+    'Related English and Vietnamese explanations should rank above unrelated text');
+  assert.equal(online.vectorSearchIds[0], 'recursion-english',
+    'Indexed pretrained vector search should rank the matching concept first');
 
   await context.route('**/*', async (route) => {
     const requestUrl = route.request().url();
@@ -136,12 +118,12 @@ try {
   const offline = await page.evaluate(async () => {
     const model = await import('/src/storage/pretrainedEmbedding.js');
     const vectors = await model.embedTextsPretrained([
-      'Người đi xe máy phải đội mũ bảo hiểm.',
-      'Một câu kiểm tra mô hình đã cache.',
+      'Hàm đệ quy tự gọi lại để giải quyết bài toán nhỏ hơn.',
+      'A separate cached-model verification sentence.',
     ]);
     const database = await import('/src/storage/knowledgeDatabase.js');
     const vectorResults = await database.searchPretrainedKnowledgeVectors(
-      'Người điều khiển xe mô tô phải đội mũ bảo hiểm đúng quy chuẩn khi tham gia giao thông.',
+      'A recursive function calls itself with a smaller input until it reaches a base case.',
       { source: 'learned', limit: 5, candidateLimit: 100, minScore: -1 }
     );
     return {
@@ -154,7 +136,7 @@ try {
   if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
   assert.equal(offline.available, true, 'Cached model must load with all external network requests blocked');
   assert.deepEqual(offline.dimensions, [384, 384]);
-  assert.equal(offline.vectorSearchIds[0], 'helmet-rule-1',
+  assert.equal(offline.vectorSearchIds[0], 'recursion-english',
     'Pretrained vector search must still work with all external requests blocked');
 
   const report = {
@@ -186,6 +168,5 @@ try {
   console.error(error);
   process.exitCode = 1;
 } finally {
-  await browser?.close();
-  await stopServer(server);
+  await closeBrowserTest(browser, server);
 }

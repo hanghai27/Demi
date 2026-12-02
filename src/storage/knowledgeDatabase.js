@@ -1,12 +1,14 @@
-import { normalizeVietnamese } from '../utils/chatbotEngine.js';
+import { normalizeSearchText, normalizeText } from '../utils/chatbotEngine.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from './offlineEmbedding.js';
 import { requestResult, transactionResult } from './indexedDbUtils.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 11;
+export const KNOWLEDGE_DB_VERSION = 13;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
+export const KNOWLEDGE_VERSIONS_STORE = 'knowledgeVersions';
+export const KNOWLEDGE_REVIEWS_STORE = 'knowledgeReviews';
 export const KNOWLEDGE_BATCH_SIZE = 250;
 export const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
 
@@ -39,6 +41,27 @@ export function openKnowledgeDatabase() {
       }
       if (!database.objectStoreNames.contains(KNOWLEDGE_METADATA_STORE)) {
         database.createObjectStore(KNOWLEDGE_METADATA_STORE, { keyPath: 'key' });
+      }
+      const versions = database.objectStoreNames.contains(KNOWLEDGE_VERSIONS_STORE)
+        ? request.transaction.objectStore(KNOWLEDGE_VERSIONS_STORE)
+        : database.createObjectStore(KNOWLEDGE_VERSIONS_STORE, {
+            keyPath: ['source', 'recordId', 'versionId'],
+          });
+      if (!versions.indexNames.contains('sourceRecord')) {
+        versions.createIndex('sourceRecord', ['source', 'recordId'], { unique: false });
+      }
+      if (!versions.indexNames.contains('recordId')) {
+        versions.createIndex('recordId', 'recordId', { unique: false });
+      }
+
+      const reviews = database.objectStoreNames.contains(KNOWLEDGE_REVIEWS_STORE)
+        ? request.transaction.objectStore(KNOWLEDGE_REVIEWS_STORE)
+        : database.createObjectStore(KNOWLEDGE_REVIEWS_STORE, { keyPath: 'proposalId' });
+      if (!reviews.indexNames.contains('status')) {
+        reviews.createIndex('status', 'status', { unique: false });
+      }
+      if (!reviews.indexNames.contains('sourceRecord')) {
+        reviews.createIndex('sourceRecord', ['source', 'recordId'], { unique: false });
       }
       // Staging records use a source-scoped unique key, so duplicate detection
       // stays inside IndexedDB instead of retaining every imported ID in RAM.
@@ -94,30 +117,19 @@ export function openKnowledgeDatabase() {
         store.createIndex('status', 'status', { unique: false });
       }
 
-      // Rebuild all derived search fields in one cursor pass. A single cursor
-      // prevents parallel migrations from overwriting each other's updates.
-      if (event.oldVersion < 11) {
+      if (event.oldVersion < 13) {
         const migration = store.openCursor();
         migration.onsuccess = () => {
           const cursor = migration.result;
           if (!cursor) return;
           const record = cursor.value;
-          const tokenText = normalizeVietnamese([
-            record.question || '',
-            record.answer || '',
-            ...(Array.isArray(record.aliases) ? record.aliases : []),
-            ...(Array.isArray(record.keywords) ? record.keywords : []),
-            record.title || '',
-            ...(Array.isArray(record.tags) ? record.tags : []),
-          ].join(' '));
-          record.tokens = uniqueStrings(tokenText.split(' ').filter((token) => token.length > 1), 80);
-          record.sourceTokenIds = record.tokens.map((token) => record.source + '|' + token + '|' + encodeURIComponent(record.id));
-          record.vectorKeys = getOfflineVectorKeys([
-            record.question || '',
-            record.answer || '',
-            ...(Array.isArray(record.aliases) ? record.aliases : []),
-            ...(Array.isArray(record.keywords) ? record.keywords : []),
-          ].join(' '));
+          Object.assign(record, buildKnowledgeSearchFields(record));
+          if (event.oldVersion < 12) {
+            versions.put(createKnowledgeVersion(record, record.source, {
+              versionId: 'baseline-v11',
+              status: 'active',
+            }));
+          }
           cursor.update(record);
           cursor.continue();
         };
@@ -153,6 +165,113 @@ function uniqueStrings(values, maxItems = 100) {
     .filter((value) => typeof value === 'string')
     .map((value) => value.trim())
     .filter(Boolean))].slice(0, maxItems);
+}
+
+function buildKnowledgeSearchFields(record) {
+  const aliases = uniqueStrings([
+    ...(Array.isArray(record.aliases) ? record.aliases : []),
+    ...(Array.isArray(record.keywords) ? record.keywords : []),
+  ], 100);
+  const normalizedQuestion = normalizeText(record.question || '');
+  const normalizedAliases = uniqueStrings(
+    aliases.map(normalizeText).filter((value) => value && value !== normalizedQuestion),
+    100
+  );
+  const tokenText = [
+    record.question || '',
+    record.answer || '',
+    ...aliases,
+    record.title || '',
+    ...(Array.isArray(record.tags) ? record.tags : []),
+  ].join(' ');
+  const tokens = uniqueStrings([
+    ...normalizeText(tokenText).split(' '),
+    ...normalizeSearchText(tokenText).split(' '),
+  ].filter(Boolean), 160);
+
+  return {
+    normalizedQuestion,
+    normalizedAliases,
+    tokens,
+    sourceTokenIds: tokens.map((token) =>
+      record.source + '|' + token + '|' + encodeURIComponent(record.id)
+    ),
+    vectorKeys: getOfflineVectorKeys([
+      record.question || '',
+      record.answer || '',
+      ...aliases,
+    ].join(' ')),
+  };
+}
+
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.keys(value).sort().map((key) => [key, canonicalize(value[key])])
+  );
+}
+
+function versionSnapshot(record) {
+  const derivedFields = new Set([
+    'normalizedQuestion',
+    'normalizedAliases',
+    'tokens',
+    'sourceTokenIds',
+    'vectorKeys',
+    'pretrainedVector',
+    'pretrainedEmbedding',
+    'updatedAt',
+  ]);
+  return canonicalize(Object.fromEntries(
+    Object.entries(record).filter(([key]) => !derivedFields.has(key))
+  ));
+}
+
+function createKnowledgeVersion(record, source, {
+  versionId = globalThis.crypto?.randomUUID?.() ||
+    `version-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+  status = 'active',
+  basedOnVersionId,
+} = {}) {
+  const now = new Date().toISOString();
+  return {
+    source,
+    recordId: record.id,
+    versionId,
+    content: versionSnapshot(record),
+    createdAt: typeof record.createdAt === 'string'
+      ? record.createdAt
+      : (typeof record.updatedAt === 'string' ? record.updatedAt : now),
+    recordedAt: now,
+    status,
+    ...(basedOnVersionId ? { basedOnVersionId } : {}),
+  };
+}
+
+function queueVersionChange(versionStore, existingVersions, current, next, source) {
+  const currentSignature = current ? JSON.stringify(versionSnapshot(current)) : null;
+  const nextContent = versionSnapshot(next);
+  const nextSignature = JSON.stringify(nextContent);
+  let baseVersion = currentSignature
+    ? existingVersions.find((version) => JSON.stringify(version.content) === currentSignature)
+    : null;
+
+  if (current && !baseVersion) {
+    baseVersion = createKnowledgeVersion(current, source, { status: 'superseded' });
+    versionStore.put(baseVersion);
+    existingVersions.push(baseVersion);
+  }
+
+  if (currentSignature === nextSignature) return;
+  for (const version of existingVersions) {
+    if (version.status === 'active') {
+      versionStore.put({ ...version, status: 'superseded' });
+    }
+  }
+  versionStore.put(createKnowledgeVersion(next, source, {
+    basedOnVersionId: baseVersion?.versionId,
+  }));
 }
 
 export function normalizeKnowledgeRecord(record, source = 'pack') {
@@ -192,17 +311,14 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     ...(Array.isArray(record.aliases) ? record.aliases : []),
     ...(Array.isArray(record.keywords) ? record.keywords : []),
   ], 100);
-  const normalizedQuestion = normalizeVietnamese(question);
-  const normalizedAliases = uniqueStrings(
-    aliases.map(normalizeVietnamese).filter((value) => value && value !== normalizedQuestion),
-    100
-  );
-  const tokens = uniqueStrings(
-    normalizeVietnamese([question, answer, ...aliases, record.title || '', ...(Array.isArray(record.tags) ? record.tags : [])].join(' '))
-      .split(' ')
-      .filter((token) => token.length > 1),
-    80
-  );
+  const searchFields = buildKnowledgeSearchFields({
+    ...record,
+    id,
+    source,
+    question,
+    answer,
+    aliases,
+  });
 
   return {
     ...record,
@@ -213,11 +329,7 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
     answer,
     keywords: uniqueStrings(record.keywords || aliases, 100),
     aliases,
-    normalizedQuestion,
-    normalizedAliases,
-    tokens,
-    sourceTokenIds: tokens.map((token) => source + '|' + token + '|' + encodeURIComponent(id)),
-    vectorKeys: getOfflineVectorKeys([question, answer, ...aliases].join(' ')),
+    ...searchFields,
     locale: typeof record.locale === 'string' ? record.locale : 'vi',
     categoryId: typeof record.categoryId === 'string'
       ? record.categoryId
@@ -363,11 +475,337 @@ export async function putKnowledgeRecord(record, { source = 'learned' } = {}) {
   const normalized = normalizeKnowledgeRecord(record, source);
   await addCachedPretrainedEmbeddings([normalized]);
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+  const transaction = database.transaction(
+    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
+    'readwrite'
+  );
   const completed = transactionResult(transaction);
-  transaction.objectStore(KNOWLEDGE_STORE).put(normalized);
+  const store = transaction.objectStore(KNOWLEDGE_STORE);
+  const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
+  const currentRequest = store.get([source, normalized.id]);
+  currentRequest.onsuccess = () => {
+    const current = currentRequest.result || null;
+    const versionsRequest = versions.index('sourceRecord').getAll([source, normalized.id]);
+    versionsRequest.onsuccess = () => {
+      queueVersionChange(versions, versionsRequest.result, current, normalized, source);
+      store.put(normalized);
+    };
+    versionsRequest.onerror = () => transaction.abort();
+  };
+  currentRequest.onerror = () => transaction.abort();
   await completed;
   return normalized;
+}
+
+export async function getKnowledgeVersions(recordId, { source = 'learned' } = {}) {
+  if (typeof recordId !== 'string' || !recordId.trim()) {
+    throw new TypeError('ID kiến thức cần xem phiên bản không hợp lệ.');
+  }
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_VERSIONS_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const request = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE)
+    .index('sourceRecord').getAll([source, recordId]);
+  const versions = await requestResult(request);
+  await completed;
+  return versions.sort((left, right) => left.recordedAt.localeCompare(right.recordedAt));
+}
+
+export async function getAllKnowledgeVersions() {
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_VERSIONS_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const versions = await requestResult(transaction.objectStore(KNOWLEDGE_VERSIONS_STORE).getAll());
+  await completed;
+  return versions;
+}
+
+export async function getKnowledgeVersionPage({ afterKey = null, limit = 200 } = {}) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
+    (afterKey !== null && (!Array.isArray(afterKey) || afterKey.length !== 3 ||
+      afterKey.some((part) => typeof part !== 'string')))) {
+    throw new RangeError('Trang phiên bản kiến thức không hợp lệ.');
+  }
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_VERSIONS_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const store = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
+  const range = afterKey ? IDBKeyRange.lowerBound(afterKey, true) : undefined;
+  const request = store.openCursor(range);
+  const records = [];
+  let nextCursor = null;
+  let hasMore = false;
+  const cursorDone = new Promise((resolve, reject) => {
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) {
+        resolve();
+        return;
+      }
+      if (records.length === limit) {
+        hasMore = true;
+        resolve();
+        return;
+      }
+      records.push(cursor.value);
+      nextCursor = cursor.primaryKey;
+      cursor.continue();
+    };
+    request.onerror = () => reject(request.error || new Error('Không thể đọc trang phiên bản.'));
+  });
+  await Promise.all([cursorDone, completed]);
+  return { records, nextCursor, hasMore };
+}
+
+export async function getKnowledgeReviewProposals({ status = 'pending_review' } = {}) {
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_REVIEWS_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const request = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE).index('status').getAll(status);
+  const proposals = await requestResult(request);
+  await completed;
+  return proposals.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+}
+
+export async function getKnowledgeReviewPage({ afterId = null, limit = 200 } = {}) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
+    (afterId !== null && typeof afterId !== 'string')) {
+    throw new RangeError('Trang đề xuất rà soát không hợp lệ.');
+  }
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(KNOWLEDGE_REVIEWS_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const range = afterId ? IDBKeyRange.lowerBound(afterId, true) : undefined;
+  const request = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE).openCursor(range);
+  const records = [];
+  let nextCursor = null;
+  let hasMore = false;
+  const cursorDone = new Promise((resolve, reject) => {
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) {
+        resolve();
+        return;
+      }
+      if (records.length === limit) {
+        hasMore = true;
+        resolve();
+        return;
+      }
+      records.push(cursor.value);
+      nextCursor = cursor.primaryKey;
+      cursor.continue();
+    };
+    request.onerror = () => reject(request.error || new Error('Không thể đọc trang đề xuất rà soát.'));
+  });
+  await Promise.all([cursorDone, completed]);
+  return { records, nextCursor, hasMore };
+}
+
+/**
+ * @param {{ versions?: Record<string, unknown>[], reviews?: Record<string, unknown>[] }} [history]
+ */
+export async function mergeKnowledgeHistory({ versions = [], reviews = [] } = {}) {
+  const validVersions = Array.isArray(versions) && versions.every((version) =>
+    version && typeof version.source === 'string' &&
+    typeof version.recordId === 'string' && typeof version.versionId === 'string'
+  );
+  const validReviews = Array.isArray(reviews) && reviews.every((proposal) =>
+    proposal && typeof proposal.proposalId === 'string'
+  );
+  if (!validVersions || !validReviews) {
+    throw new TypeError('Lịch sử kiến thức trong backup không hợp lệ.');
+  }
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(
+    [KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE],
+    'readwrite'
+  );
+  const completed = transactionResult(transaction);
+  const versionStore = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
+  const reviewStore = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE);
+  for (const version of versions) {
+    const key = [version.source, version.recordId, version.versionId];
+    const request = versionStore.get(key);
+    request.onsuccess = () => {
+      const existing = request.result;
+      if (!existing) versionStore.add(version);
+      else if (JSON.stringify(existing) !== JSON.stringify(version)) transaction.abort();
+    };
+  }
+  for (const proposal of reviews) {
+    const request = reviewStore.get(proposal.proposalId);
+    request.onsuccess = () => {
+      const existing = request.result;
+      if (!existing) reviewStore.add(proposal);
+    };
+  }
+  await completed;
+  return true;
+}
+
+/**
+ * @param {{ recordId: string, source?: string, proposedRecord: Record<string, unknown>, similarity?: number }} input
+ * @returns {Promise<{
+ *   proposalId: string,
+ *   source: string,
+ *   recordId: string,
+ *   originalRecord: Record<string, unknown>,
+ *   proposedRecord: Record<string, unknown>,
+ *   basedOnVersionId: string,
+ *   similarity: number | null,
+ *   status: string,
+ *   createdAt: string
+ * }>}
+ */
+export async function createKnowledgeReviewProposal({
+  recordId,
+  source = 'learned',
+  proposedRecord,
+  similarity,
+}) {
+  if (typeof recordId !== 'string' || !recordId.trim()) {
+    throw new TypeError('ID kiến thức cần rà soát không hợp lệ.');
+  }
+  const proposed = normalizeKnowledgeRecord({ ...proposedRecord, id: recordId }, source);
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(
+    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE],
+    'readwrite'
+  );
+  const completed = transactionResult(transaction);
+  const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
+  const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
+  const reviews = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE);
+  const currentRequest = knowledge.get([source, recordId]);
+  let createdProposal;
+
+  currentRequest.onsuccess = () => {
+    const current = currentRequest.result;
+    if (!current) {
+      transaction.abort();
+      return;
+    }
+    const versionsRequest = versions.index('sourceRecord').getAll([source, recordId]);
+    versionsRequest.onsuccess = () => {
+      let base = versionsRequest.result.find((version) =>
+        JSON.stringify(version.content) === JSON.stringify(versionSnapshot(current))
+      );
+      if (!base) {
+        base = createKnowledgeVersion(current, source);
+        versions.put(base);
+      }
+      const proposal = {
+        proposalId: `review-${globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`,
+        source,
+        recordId,
+        originalRecord: current,
+        proposedRecord: proposed,
+        basedOnVersionId: base.versionId,
+        similarity: Number.isFinite(similarity) ? similarity : null,
+        status: 'pending_review',
+        createdAt: new Date().toISOString(),
+      };
+      reviews.add(proposal);
+      createdProposal = proposal;
+    };
+    versionsRequest.onerror = () => transaction.abort();
+  };
+  currentRequest.onerror = () => transaction.abort();
+  await completed;
+  return createdProposal;
+}
+
+/**
+ * @returns {Promise<
+ *   { status: 'rejected' | 'stale' } |
+ *   { status: 'accepted', record: Record<string, unknown> } |
+ *   undefined
+ * >}
+ */
+export async function resolveKnowledgeReviewProposal(proposalId, decision) {
+  if (typeof proposalId !== 'string' || !proposalId.trim() ||
+    !['accept', 'reject'].includes(decision)) {
+    throw new TypeError('Quyết định rà soát kiến thức không hợp lệ.');
+  }
+
+  let acceptedRecord = null;
+  if (decision === 'accept') {
+    const readDatabase = await openKnowledgeDatabase();
+    const readTransaction = readDatabase.transaction(KNOWLEDGE_REVIEWS_STORE, 'readonly');
+    const readCompleted = transactionResult(readTransaction);
+    const proposal = await requestResult(
+      readTransaction.objectStore(KNOWLEDGE_REVIEWS_STORE).get(proposalId)
+    );
+    await readCompleted;
+    if (!proposal || proposal.status !== 'pending_review') {
+      throw new Error('Đề xuất không còn chờ rà soát.');
+    }
+    acceptedRecord = normalizeKnowledgeRecord({
+      ...proposal.proposedRecord,
+      status: 'approved',
+      updatedAt: new Date().toISOString(),
+    }, proposal.source);
+    await addCachedPretrainedEmbeddings([acceptedRecord]);
+  }
+
+  const database = await openKnowledgeDatabase();
+  const transaction = database.transaction(
+    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE],
+    'readwrite'
+  );
+  const completed = transactionResult(transaction);
+  const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
+  const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
+  const reviews = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE);
+  const proposalRequest = reviews.get(proposalId);
+  let resolution;
+
+  proposalRequest.onsuccess = () => {
+    const proposal = proposalRequest.result;
+    if (!proposal || proposal.status !== 'pending_review') {
+      transaction.abort();
+      return;
+    }
+    if (decision === 'reject') {
+      reviews.put({ ...proposal, status: 'rejected', reviewedAt: new Date().toISOString() });
+      resolution = { status: 'rejected' };
+      return;
+    }
+
+    const currentRequest = knowledge.get([proposal.source, proposal.recordId]);
+    currentRequest.onsuccess = () => {
+      const current = currentRequest.result;
+      if (!current ||
+        JSON.stringify(versionSnapshot(current)) !== JSON.stringify(versionSnapshot(proposal.originalRecord))) {
+        reviews.put({
+          ...proposal,
+          status: 'stale',
+          reviewedAt: new Date().toISOString(),
+        });
+        resolution = { status: 'stale' };
+        return;
+      }
+      const versionsRequest = versions.index('sourceRecord').getAll([proposal.source, proposal.recordId]);
+      versionsRequest.onsuccess = () => {
+        queueVersionChange(
+          versions,
+          versionsRequest.result,
+          current,
+          acceptedRecord,
+          proposal.source
+        );
+        knowledge.put(acceptedRecord);
+        reviews.put({ ...proposal, status: 'accepted', reviewedAt: new Date().toISOString() });
+        resolution = { status: 'accepted', record: acceptedRecord };
+      };
+      versionsRequest.onerror = () => transaction.abort();
+    };
+    currentRequest.onerror = () => transaction.abort();
+  };
+  proposalRequest.onerror = () => transaction.abort();
+  await completed;
+  return resolution;
 }
 
 export async function deleteKnowledgeRecord(id, { source = 'learned' } = {}) {
@@ -379,9 +817,27 @@ export async function deleteKnowledgeRecord(id, { source = 'learned' } = {}) {
   }
 
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+  const transaction = database.transaction(
+    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
+    'readwrite'
+  );
   const completed = transactionResult(transaction);
-  transaction.objectStore(KNOWLEDGE_STORE).delete([source, id]);
+  const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
+  const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
+  const currentRequest = knowledge.get([source, id]);
+  currentRequest.onsuccess = () => {
+    knowledge.delete([source, id]);
+    const versionsRequest = versions.index('sourceRecord').getAll([source, id]);
+    versionsRequest.onsuccess = () => {
+      for (const version of versionsRequest.result) {
+        if (version.status === 'active') {
+          versions.put({ ...version, status: 'superseded' });
+        }
+      }
+    };
+    versionsRequest.onerror = () => transaction.abort();
+  };
+  currentRequest.onerror = () => transaction.abort();
   await completed;
   return true;
 }
@@ -402,16 +858,41 @@ export async function replaceKnowledgeSource(source, records) {
   }
   await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+  const transaction = database.transaction(
+    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
+    'readwrite'
+  );
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
-  const keysRequest = store.index('source').getAllKeys(IDBKeyRange.only(source));
+  const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
+  const recordsRequest = store.index('source').getAll(IDBKeyRange.only(source));
 
-  keysRequest.onsuccess = () => {
-    for (const key of keysRequest.result) store.delete(key);
-    for (const record of normalized) store.put(record);
+  recordsRequest.onsuccess = () => {
+    const currentById = new Map(recordsRequest.result.map((record) => [record.id, record]));
+    const nextById = new Map(normalized.map((record) => [record.id, record]));
+    const recordIds = new Set([...currentById.keys(), ...nextById.keys()]);
+
+    for (const current of recordsRequest.result) store.delete([source, current.id]);
+    for (const id of recordIds) {
+      const current = currentById.get(id) || null;
+      const next = nextById.get(id) || null;
+      const versionRequest = versions.index('sourceRecord').getAll([source, id]);
+      versionRequest.onsuccess = () => {
+        if (next) {
+          queueVersionChange(versions, versionRequest.result, current, next, source);
+          store.put(next);
+          return;
+        }
+        for (const version of versionRequest.result) {
+          if (version.status === 'active') {
+            versions.put({ ...version, status: 'superseded' });
+          }
+        }
+      };
+      versionRequest.onerror = () => transaction.abort();
+    }
   };
-  keysRequest.onerror = () => transaction.abort();
+  recordsRequest.onerror = () => transaction.abort();
 
   await completed;
   return { written: normalized.length };
@@ -436,14 +917,42 @@ export async function replaceKnowledgePack(packId, records) {
 
   await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+  const transaction = database.transaction(
+    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
+    'readwrite'
+  );
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
+  const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
   const keysRequest = store.index('packId').getAllKeys(IDBKeyRange.only(packId));
 
   keysRequest.onsuccess = () => {
-    for (const key of keysRequest.result) store.delete(key);
-    for (const record of normalized) store.put(record);
+    const currentRequest = store.index('packId').getAll(IDBKeyRange.only(packId));
+    currentRequest.onsuccess = () => {
+      const currentById = new Map(currentRequest.result.map((record) => [record.id, record]));
+      const nextById = new Map(normalized.map((record) => [record.id, record]));
+      const recordIds = new Set([...currentById.keys(), ...nextById.keys()]);
+      for (const key of keysRequest.result) store.delete(key);
+      for (const id of recordIds) {
+        const current = currentById.get(id) || null;
+        const next = nextById.get(id) || null;
+        const versionRequest = versions.index('sourceRecord').getAll(['pack', id]);
+        versionRequest.onsuccess = () => {
+          if (next) {
+            queueVersionChange(versions, versionRequest.result, current, next, 'pack');
+            store.put(next);
+            return;
+          }
+          for (const version of versionRequest.result) {
+            if (version.status === 'active') {
+              versions.put({ ...version, status: 'superseded' });
+            }
+          }
+        };
+        versionRequest.onerror = () => transaction.abort();
+      }
+    };
+    currentRequest.onerror = () => transaction.abort();
   };
   keysRequest.onerror = () => transaction.abort();
 
@@ -454,15 +963,29 @@ export async function replaceKnowledgePack(packId, records) {
 export async function removeKnowledgePack(packId) {
   if (typeof packId !== 'string' || !packId.trim()) return false;
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+  const transaction = database.transaction(
+    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
+    'readwrite'
+  );
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
-  const keysRequest = store.index('packId').getAllKeys(IDBKeyRange.only(packId));
-
-  keysRequest.onsuccess = () => {
-    for (const key of keysRequest.result) store.delete(key);
+  const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
+  const recordsRequest = store.index('packId').getAll(IDBKeyRange.only(packId));
+  recordsRequest.onsuccess = () => {
+    for (const record of recordsRequest.result) {
+      store.delete(['pack', record.id]);
+      const versionsRequest = versions.index('sourceRecord').getAll(['pack', record.id]);
+      versionsRequest.onsuccess = () => {
+        for (const version of versionsRequest.result) {
+          if (version.status === 'active') {
+            versions.put({ ...version, status: 'superseded' });
+          }
+        }
+      };
+      versionsRequest.onerror = () => transaction.abort();
+    }
   };
-  keysRequest.onerror = () => transaction.abort();
+  recordsRequest.onerror = () => transaction.abort();
 
   await completed;
   return true;
@@ -473,7 +996,7 @@ export async function searchKnowledgeCandidates(query, {
   maxCandidates = 1200,
   maxIndexedTerms = 6,
 } = {}) {
-  const normalizedQuery = normalizeVietnamese(query);
+  const normalizedQuery = normalizeText(query);
   if (!normalizedQuery) return [];
   if (!Number.isInteger(limitPerTerm) || limitPerTerm < 1 || limitPerTerm > 5000 ||
     !Number.isInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > 10000 ||
@@ -483,7 +1006,7 @@ export async function searchKnowledgeCandidates(query, {
 
   const database = await openKnowledgeDatabase();
   const queryTokens = uniqueStrings(
-    normalizedQuery.split(' ').filter((token) => token.length > 1),
+    normalizedQuery.split(' ').filter(Boolean),
     12
   );
   const readTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
@@ -833,13 +1356,13 @@ export async function getKnowledgePage({
     throw new RangeError('Kích thước trang phải từ 1 đến 200.');
   }
 
-  const normalizedQuery = normalizeVietnamese(query);
+  const normalizedQuery = normalizeText(query);
   const database = await openKnowledgeDatabase();
   const records = [];
 
   if (normalizedQuery) {
     const queryTokens = uniqueStrings(
-      normalizedQuery.split(' ').filter((token) => token.length > 1),
+      normalizedQuery.split(' ').filter(Boolean),
       12
     );
     if (!queryTokens.length) {
@@ -886,10 +1409,11 @@ export async function getKnowledgePage({
       scanAfterId = candidates[candidates.length - 1].id;
       for (const record of candidates) {
         if (record.source !== source || record.status !== 'approved') continue;
-        const searchable = normalizeVietnamese(
-          `${record.question} ${record.answer} ${(record.keywords || []).join(' ')} ${(record.aliases || []).join(' ')}`
-        );
-        if (searchable.includes(normalizedQuery)) {
+        const searchable = `${record.question} ${record.answer} ${(record.keywords || []).join(' ')} ${(record.aliases || []).join(' ')}`;
+        const foldedSearchable = normalizeSearchText(searchable);
+        const foldedQuery = normalizeSearchText(query);
+        if (normalizeText(searchable).includes(normalizedQuery) ||
+          foldedSearchable.includes(foldedQuery)) {
           records.push(record);
           if (records.length > limit) break;
         }
@@ -949,7 +1473,7 @@ export async function listKnowledgeRecords({
     throw new RangeError('Phân trang yêu cầu offset không âm và limit từ 1 đến 200.');
   }
 
-  const normalizedQuery = normalizeVietnamese(query);
+  const normalizedQuery = normalizeText(query);
   if (normalizedQuery) {
     let afterId = null;
     let total = 0;
@@ -992,7 +1516,7 @@ export async function listKnowledgeRecords({
       if (!cursor) { resolve(); return; }
       const record = cursor.value;
       const searchable = normalizedQuery
-        ? normalizeVietnamese(`${record.question} ${record.answer} ${(record.keywords || []).join(' ')}`).includes(normalizedQuery)
+        ? normalizeText(`${record.question} ${record.answer} ${(record.keywords || []).join(' ')}`).includes(normalizedQuery)
         : true;
       if (record.status === 'approved' && searchable) {
         if (matched >= offset && records.length < limit) records.push(record);
