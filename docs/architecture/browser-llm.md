@@ -76,6 +76,21 @@ Add an optional multilingual text-generation layer without replacing the existin
 - Measure on a low-memory phone, mid-range phone and desktop GPU.
 - Mock the worker in ordinary CI. Heavy model download and inference belong in a separate manually triggered or scheduled workflow.
 
-## Scope note
+## Integration status
 
-This document is an architecture and implementation plan. It does not claim that model controls, chat routing, a PWA service worker, or production performance are already implemented.
+The current feature branch now includes:
+
+- A dedicated LLM Worker and a request-correlated client bridge.
+- A separate model-management card in Learning Manager, with load, unload and cache-removal actions.
+- Retrieval-first chat routing. High-confidence knowledge answers remain immediate; unknown or low-confidence open questions use the LLM only when it is loaded. Ambiguous scope-sensitive questions remain clarification requests.
+- Token streaming directly into the chat, generation IDs to ignore stale output, a Stop action, and an idle unload timer.
+- Bounded character budgets for history, retrieved references and the current prompt.
+
+The following are still not production-verified:
+
+- Real-device inference quality, latency, peak RAM/VRAM and WebGPU/WASM stability.
+- Browser tests for cold download, warm cache, interruption, reload, cache eviction and cache removal.
+- PWA Service Worker installation and app-shell behavior.
+- Whether the browser reliably releases all GPU memory after pipeline disposal.
+
+Treat the LLM integration as an opt-in feature under validation until those checks pass. The existing knowledge search must continue to work when the model cannot load or the LLM Worker fails.
