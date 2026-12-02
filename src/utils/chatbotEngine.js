@@ -82,10 +82,10 @@ export function normalizeVietnamese(text) {
 export function extractKeywords(text) {
   const value = normalizeVietnamese(text);
   if (!value) return [];
-  const tokens = value.match(/[\\p{L}\\p{N}]+(?:[._+#-][\\p{L}\\p{N}]+)*/gu) || [];
+  const tokens = value.match(/[\p{L}\p{N}]+(?:[._+#-][\p{L}\p{N}]+)*/gu) || [];
   return [...new Set(tokens.filter((token) =>
     !STOPWORDS.has(token) &&
-    (Array.from(token).length > 1 || PRESERVED_SHORT_TERMS.has(token) || /^\\d+$/u.test(token))
+    (Array.from(token).length > 1 || PRESERVED_SHORT_TERMS.has(token) || /^\d+$/u.test(token))
   ))];
 }
 
@@ -180,7 +180,7 @@ export function calculateLevenshtein(left, right) {
 export function extractCharacterNgrams(text, size = 3) {
   const value = normalizeVietnamese(text);
   if (!value) return [];
-  const characters = Array.from(value.replace(/\\s+/g, ' '));
+  const characters = Array.from(value.replace(/\s+/g, ' '));
   const width = Math.max(1, Math.min(5, Math.trunc(size) || 3));
   if (characters.length <= width) return [characters.join('')];
   const grams = new Set();
