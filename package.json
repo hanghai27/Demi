@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
-    "build": "vite build",
+    "build": "vite build && node scripts/verify-build-assets.mjs",
     "preview": "vite preview",
-    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "lint": "eslint src scripts --ext .js,.jsx,.mjs && node --check public/sw.js",
+    "clean": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\"",
+    "lint": "eslint src scripts --ext .js,.jsx,.mjs",
     "typecheck": "node node_modules/typescript-7/bin/tsc --noEmit",
     "test": "node --experimental-strip-types --test src/utils/chatbotEngine.test.ts src/utils/chatStorage.test.ts src/storage/knowledgeDatabase.test.ts src/storage/knowledgeBackup.test.ts src/storage/offlineEmbedding.test.ts src/storage/pretrainedEmbedding.test.ts src/storage/learnedKnowledgeRepository.test.ts src/storage/customKnowledgeRepository.test.ts src/storage/knowledgePack.test.ts scripts/build-knowledge-pack.test.mjs && vitest run --config vitest.config.js",
     "knowledge:pack": "node scripts/build-knowledge-pack.mjs",

@@ -40,9 +40,10 @@ try {
 
   browser = await chromium.launch({ headless: true, args: ['--enable-precise-memory-info'] });
   const page = await browser.newPage();
+  const pageErrors = [];
   page.setDefaultTimeout(30 * 60 * 1000);
   page.on('console', (message) => process.stdout.write('[browser] ' + message.text() + '\\n'));
-  page.on('pageerror', (error) => process.stderr.write('[browser error] ' + error.message + '\\n'));
+  page.on('pageerror', (error) => pageErrors.push(error.message));
   await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
   const cdp = await page.context().newCDPSession(page);
   let defaultQuota = null;
@@ -167,11 +168,14 @@ try {
     };
   }, { total, defaultQuota });
 
+  if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
+
   result.nodeProcessMemory = process.memoryUsage();
   await writeFile('browser-knowledge-benchmark.json', JSON.stringify(result, null, 2));
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (result.recordsCounted !== total || result.recordsWritten !== total ||
-    result.firstPageRecords !== Math.min(50, total)) process.exitCode = 1;
+    result.firstPageRecords !== Math.min(50, total) ||
+    result.randomReadRecords !== Math.min(100, total) || result.searchCandidates < 1) process.exitCode = 1;
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

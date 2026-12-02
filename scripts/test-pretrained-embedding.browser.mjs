@@ -38,11 +38,12 @@ try {
   browser = await chromium.launch({ headless: true, args: ['--enable-precise-memory-info'] });
   const context = await browser.newContext();
   const page = await context.newPage();
+  const pageErrors = [];
   page.setDefaultTimeout(30 * 60 * 1000);
   page.on('console', (message) => {
     if (/modelProgress|semanticCheck/.test(message.text())) process.stdout.write('[browser] ' + message.text() + '\\n');
   });
-  page.on('pageerror', (error) => process.stderr.write('[browser error] ' + error.message + '\\n'));
+  page.on('pageerror', (error) => pageErrors.push(error.message));
   await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
 
   const online = await page.evaluate(async () => {
@@ -114,6 +115,7 @@ try {
       userAgent: navigator.userAgent,
     };
   });
+  if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
   assert.equal(online.installed.ready, true);
   assert.deepEqual(online.dimensions, [384, 384, 384]);
   assert.ok(Number.isFinite(online.relatedCosine) && Number.isFinite(online.unrelatedCosine));
@@ -149,6 +151,7 @@ try {
       vectorSearchScores: vectorResults.map((item) => item.score),
     };
   });
+  if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
   assert.equal(offline.available, true, 'Cached model must load with all external network requests blocked');
   assert.deepEqual(offline.dimensions, [384, 384]);
   assert.equal(offline.vectorSearchIds[0], 'helmet-rule-1',
