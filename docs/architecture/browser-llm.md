@@ -62,10 +62,11 @@ Add an optional multilingual text-generation layer without replacing the existin
 
 ## PWA and deployment
 
-- Cache the app shell and versioned ONNX Runtime WASM assets through the service worker.
-- Keep model cache lifecycle under Transformers.js ModelRegistry.
+- `public/manifest.webmanifest` and `public/sw.js` provide install metadata and a scoped app-shell cache.
+- The worker caches the app shell during installation and same-origin JS/CSS/WASM assets after the first successful visit. Navigation is network-first with a cached `index.html` fallback.
+- Only same-origin app assets are handled by this Service Worker. Model weights remain under the separate Transformers.js cache key and ModelRegistry lifecycle.
 - GitHub Pages is a static host; first-time model downloads require network access. Cached models can be reused later subject to browser eviction, quota and origin rules.
-- A service worker cannot guarantee permanent retention of multi-hundred-megabyte model files.
+- Browser verification is still required for installation, subpath scope, asset precaching, updates and navigation fallback.
 
 ## Verification gates
 
@@ -90,7 +91,7 @@ The following are still not production-verified:
 
 - Real-device inference quality, latency, peak RAM/VRAM and WebGPU/WASM stability.
 - Browser tests for cold download, warm cache, interruption, reload, cache eviction and cache removal.
-- PWA Service Worker installation and app-shell behavior.
+- Browser verification of PWA installation, GitHub Pages subpath scope, first-visit asset precaching, navigation fallback and cache updates.
 - Whether the browser reliably releases all GPU memory after pipeline disposal.
 
 Treat the LLM integration as an opt-in feature under validation until those checks pass. The existing knowledge search must continue to work when the model cannot load or the LLM Worker fails.
