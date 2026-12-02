@@ -36,6 +36,8 @@ import {
   replaceAllCustomKnowledge,
 } from './storage/customKnowledgeRepository.js';
 import { createKnowledgeSearchClient } from './utils/knowledgeSearchClient.js';
+import { createLLMClient } from './utils/llmClient.js';
+import { DEFAULT_LLM_MODEL_ID, LLM_IDLE_UNLOAD_MS } from './llm/modelCatalog.js';
 import {
   cleanupIncompleteKnowledgeRestores,
   createKnowledgeBackupStream,
@@ -117,6 +119,7 @@ export default function App() {
       : 0;
   });
   const [embeddingState, setEmbeddingState] = useState({ status: 'not-installed', progress: null, error: '' });
+  const [llmState, setLLMState] = useState({ status: 'not-loaded', progress: null, error: '', modelId: DEFAULT_LLM_MODEL_ID, device: null, dtype: null });
   const [exportReview, setExportReview] = useState(null);
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [isTyping, setIsTyping] = useState(false);
@@ -131,6 +134,9 @@ export default function App() {
   const streamingTimerRef = useRef(null);
   const activeBotIdRef = useRef(null);
   const searchClientRef = useRef(null);
+  const llmClientRef = useRef(null);
+  const llmIdleTimerRef = useRef(null);
+  const llmGenerationRef = useRef(0);
   const indexReadyRef = useRef(false);
 
   const refreshLearnedKnowledge = async () => {
@@ -165,6 +171,16 @@ export default function App() {
   useEffect(() => {
     return () => clearAllTimers();
   }, [clearAllTimers]);
+
+  useEffect(() => {
+    const client = createLLMClient();
+    llmClientRef.current = client;
+    return () => {
+      if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
+      client.dispose();
+      llmClientRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -229,6 +245,15 @@ export default function App() {
 
   const stopStreamingCleanly = useCallback(() => {
     clearAllTimers();
+    llmGenerationRef.current += 1;
+    if (llmIdleTimerRef.current) {
+      clearTimeout(llmIdleTimerRef.current);
+      llmIdleTimerRef.current = null;
+    }
+    if (llmClientRef.current && llmState.status === 'generating') {
+      llmClientRef.current.stop().catch(() => {});
+      setLLMState((current) => ({ ...current, status: 'loaded' }));
+    }
     const activeId = activeBotIdRef.current;
     if (activeId) {
       setMessages((prev) =>
@@ -240,7 +265,7 @@ export default function App() {
     }
     setIsTyping(false);
     setIsStreaming(false);
-  }, [clearAllTimers]);
+  }, [clearAllTimers, llmState.status]);
 
   const startTypewriterReply = useCallback(
     (fullText, metadata = {}) => {
@@ -878,6 +903,77 @@ export default function App() {
     }, 550);
   };
 
+  const handleLoadLLM = async () => {
+    const client = llmClientRef.current;
+    if (!client || ['loading', 'generating', 'removing'].includes(llmState.status)) return;
+    setLLMState((current) => ({ ...current, status: 'loading', progress: null, error: '' }));
+    try {
+      const result = await client.load(DEFAULT_LLM_MODEL_ID, {
+        onProgress: (progress) => setLLMState((current) => ({
+          ...current,
+          status: 'loading',
+          progress,
+          error: '',
+        })),
+      });
+      setLLMState({
+        status: 'loaded',
+        progress: null,
+        error: '',
+        modelId: result.modelId,
+        device: result.device,
+        dtype: result.dtype,
+      });
+    } catch (error) {
+      setLLMState((current) => ({
+        ...current,
+        status: 'error',
+        progress: null,
+        error: error instanceof Error ? error.message : 'Không thể nạp mô hình AI.',
+      }));
+    }
+  };
+
+  const handleUnloadLLM = async () => {
+    const client = llmClientRef.current;
+    if (!client) return;
+    if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
+    llmGenerationRef.current += 1;
+    try {
+      await client.unload();
+      setLLMState((current) => ({ ...current, status: 'not-loaded', progress: null, error: '' }));
+    } catch (error) {
+      setLLMState((current) => ({ ...current, status: 'error', error: error instanceof Error ? error.message : 'Không thể giải phóng mô hình.' }));
+    }
+  };
+
+  const handleRemoveLLM = async () => {
+    const client = llmClientRef.current;
+    if (!client) return;
+    if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
+    llmGenerationRef.current += 1;
+    setLLMState((current) => ({ ...current, status: 'removing', error: '', progress: null }));
+    try {
+      await client.unload();
+      const result = await client.removeCache(DEFAULT_LLM_MODEL_ID);
+      setLLMState({
+        status: 'not-loaded',
+        progress: null,
+        error: '',
+        modelId: DEFAULT_LLM_MODEL_ID,
+        device: null,
+        dtype: null,
+        removedFiles: result.result?.filesDeleted ?? null,
+      });
+    } catch (error) {
+      setLLMState((current) => ({
+        ...current,
+        status: 'error',
+        error: error instanceof Error ? error.message : 'Không thể gỡ dữ liệu mô hình.',
+      }));
+    }
+  };
+
   const handleInstallEmbeddingModel = async () => {
     if (!searchClientRef.current || ['downloading', 'indexing', 'removing'].includes(embeddingState.status)) return;
     setEmbeddingState({ status: 'downloading', progress: null, error: '' });
@@ -969,7 +1065,7 @@ export default function App() {
         }
         isDataLoading={isDataLoading}
       />
-      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} learningCount={learningCount} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onExportStreamingBackup={handleStreamingBackupExport} onImportStreamingBackup={handleStreamingBackupImportButtonClick} onLoadPage={getLearnedKnowledgePage} learnedTotal={learnedTotal} onInstallEmbeddingModel={handleInstallEmbeddingModel} onRemoveEmbeddingModel={handleRemoveEmbeddingModel} embeddingState={embeddingState} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
+      {showLearningManager && <LearningManager llmState={llmState} onLoadLLM={handleLoadLLM} onUnloadLLM={handleUnloadLLM} onRemoveLLM={handleRemoveLLM} learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} learningCount={learningCount} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onExportStreamingBackup={handleStreamingBackupExport} onImportStreamingBackup={handleStreamingBackupImportButtonClick} onLoadPage={getLearnedKnowledgePage} learnedTotal={learnedTotal} onInstallEmbeddingModel={handleInstallEmbeddingModel} onRemoveEmbeddingModel={handleRemoveEmbeddingModel} embeddingState={embeddingState} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
       <input ref={backupImportInputRef} type="file" accept=".json,application/json" aria-label="Nhập backup Demi" className="hidden" onChange={handleBackupImport} />
       <input ref={streamBackupInputRef} type="file" accept=".ndjson,application/x-ndjson" aria-label="Nhập backup kiến thức streaming" className="hidden" onChange={handleStreamingBackupImport} />
       <input ref={knowledgePackInputRef} type="file" multiple accept=".json,.jsonl,application/json,application/x-ndjson" aria-label="Nhập gói kiến thức Demi" className="hidden" onChange={handleKnowledgePackImport} />
