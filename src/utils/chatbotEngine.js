@@ -77,7 +77,7 @@ export function normalizeVietnamese(text) {
 /**
  * Extract individual Unicode word/number tokens instead of relying on a
  * manually curated dictionary of joined phrases. Short alphabetic tokens and
- * identifiers (A1, C++, node.js-like fragments) remain searchable.
+ * compact alphanumeric labels such as A1 remain searchable.
  */
 export function extractKeywords(text) {
   const value = normalizeVietnamese(text);
