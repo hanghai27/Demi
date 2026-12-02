@@ -8,7 +8,7 @@ import {
 } from '../storage/knowledgeDatabase.js';
 
 self.addEventListener('message', async (event) => {
-  const { requestId, type, query, manifest, buffer } = event.data || {};
+  const { requestId, type, query, manifest, buffer, includeCandidates } = event.data || {};
   if (type !== 'search' && type !== 'install-pack' &&
     type !== 'install-embedding-model' && type !== 'remove-embedding-model') return;
 
@@ -60,7 +60,21 @@ self.addEventListener('message', async (event) => {
     if (typeof query !== 'string') return;
     const candidates = await searchKnowledgeHybridCandidates(query);
     const result = findBestAnswer(query, candidates);
-    self.postMessage({ requestId, result, candidateCount: candidates.length });
+    const context = includeCandidates
+      ? candidates.slice(0, 3).map((item) => ({
+          id: item.id,
+          question: item.question || '',
+          keywords: Array.isArray(item.keywords) ? item.keywords.slice(0, 12) : [],
+          answer: typeof item.answer === 'string' ? item.answer.slice(0, 2400) : '',
+          category: item.category || '',
+        }))
+      : undefined;
+    self.postMessage({
+      requestId,
+      result,
+      candidateCount: candidates.length,
+      ...(context ? { candidates: context } : {}),
+    });
   } catch (error) {
     self.postMessage({
       requestId,
