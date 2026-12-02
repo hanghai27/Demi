@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import trafficSafetyData from '../data/trafficSafetyData.json' with {
+import trafficSafetyData from '../data/demi-knowledge.json' with {
   type: 'json',
 };
 import {
