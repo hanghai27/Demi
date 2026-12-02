@@ -56,8 +56,8 @@
       "question": "Demi có thể hỗ trợ những lĩnh vực nào?"
     },
     {
-      "id": "sug-offline",
-      "topic": "Chế độ offline",
+      "id": "sug-privacy",
+      "topic": "Quyền riêng tư",
       "question": "Dữ liệu trò chuyện của Demi được xử lý ở đâu?"
     }
   ],
@@ -334,9 +334,10 @@
       "keywords": [
         "bạn làm được gì",
         "khả năng của demi",
-        "giới thiệu demi"
+        "giới thiệu demi",
+        "Demi có thể hỗ trợ những lĩnh vực nào?"
       ],
-      "answer": "Mình là Demi, trợ lý AI offline đa lĩnh vực. Mình có thể tra cứu kho kiến thức đã cài, giải thích khái niệm, hỗ trợ lập trình, viết và biên tập nội dung, dịch thuật, học tập, tư duy ý tưởng và thực hiện phép tính cơ bản. Khả năng trả lời phụ thuộc vào kiến thức có sẵn và mô hình ngôn ngữ được cài trên thiết bị.",
+      "answer": "Mình là Demi, trợ lý AI đa lĩnh vực. Mình có thể tra cứu kho kiến thức đã cài, giải thích khái niệm, hỗ trợ lập trình, viết và biên tập nội dung, dịch thuật, học tập, tư duy ý tưởng và thực hiện phép tính cơ bản. Khả năng trả lời phụ thuộc vào kiến thức có sẵn và mô hình ngôn ngữ được cài trên thiết bị.",
       "status": "approved",
       "category": "general",
       "source": "bundled_general_knowledge"
@@ -423,13 +424,13 @@
       "source": "bundled_general_knowledge"
     },
     {
-      "id": "offline-privacy",
+      "id": "privacy-local-processing",
       "keywords": [
-        "demi có offline không",
+        "Demi xử lý dữ liệu thế nào",
         "dữ liệu có gửi lên mạng không",
         "quyền riêng tư demi"
       ],
-      "answer": "Demi được thiết kế ưu tiên xử lý cục bộ: hội thoại và kiến thức cá nhân được lưu trong bộ nhớ trình duyệt/thiết bị. Một số mô hình ngôn ngữ hoặc embedding có thể cần tải lần đầu; sau khi tải và cache thành công, suy luận có thể chạy offline. Hãy kiểm tra trạng thái model và quyền mạng của trình duyệt để xác nhận chế độ offline.",
+      "answer": "Demi được thiết kế ưu tiên xử lý cục bộ: hội thoại và kiến thức cá nhân được lưu trong bộ nhớ trình duyệt/thiết bị. Một số mô hình ngôn ngữ hoặc embedding có thể cần tải lần đầu; sau khi tải và cache thành công, suy luận có thể chạy khi không có kết nối mạng. Hãy kiểm tra trạng thái model và quyền mạng của trình duyệt để xác nhận chế độ khi không có kết nối mạng.",
       "status": "approved",
       "category": "general",
       "source": "bundled_general_knowledge"
