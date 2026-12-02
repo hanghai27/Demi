@@ -1110,6 +1110,12 @@ export default function App() {
 
   const handleClearHistory = () => {
     clearAllTimers();
+    llmGenerationRef.current += 1;
+    if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
+    if (llmClientRef.current && llmState.status === 'generating') {
+      llmClientRef.current.stop().catch(() => {});
+      setLLMState((current) => ({ ...current, status: 'loaded' }));
+    }
     activeBotIdRef.current = null;
     setIsTyping(false);
     setIsStreaming(false);
