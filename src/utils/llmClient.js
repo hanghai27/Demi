@@ -49,7 +49,12 @@ export function createLLMClient({ onToken, onProgress, onStatus } = {}) {
       return request('generate', payload, callbacks);
     },
     stop() { return request('stop'); },
-    unload() { return request('unload'); },
+    async unload() {
+      const result = await request('unload');
+      worker?.terminate();
+      worker = null;
+      return result;
+    },
     removeCache(modelId) { return request('remove-cache', { modelId }); },
     status() { return request('status'); },
     dispose() { worker && worker.terminate(); worker = null; rejectPending(new Error('LLM Worker đã được đóng.')); },
