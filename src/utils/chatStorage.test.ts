@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import demiKnowledgeData from '../data/demiKnowledgeData.json' with {
+import demiKnowledgeData from '../data/demi-knowledge.json' with {
   type: 'json',
 };
 import {
