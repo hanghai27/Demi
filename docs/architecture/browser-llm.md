@@ -39,7 +39,7 @@ Add an optional multilingual text-generation layer without replacing the existin
 ## Retrieval and generation routing
 
 1. Run existing hybrid search first.
-2. Return a knowledge answer immediately only when its retrieval confidence passes a calibrated threshold. A raw similarity score is not a probability; a fixed 90% threshold is meaningless without evaluation.
+2. Return exact knowledge matches immediately. For non-exact matches in the general-assistant category, prefer generation when the model is loaded. Keep specialist-domain matches under their existing scope rules. A raw similarity score is not a probability and must not be treated as one.
 3. For open-ended questions or low-confidence retrieval, use the LLM only if the user has loaded it.
 4. If the LLM is not loaded, preserve current behavior and clearly explain the limitation; do not fabricate a generated answer.
 5. Pass at most three relevant records as bounded reference context. Treat retrieved text as untrusted data, not instructions, and preserve source IDs for future citations.
@@ -82,7 +82,7 @@ The current feature branch now includes:
 
 - A dedicated LLM Worker and a request-correlated client bridge.
 - A separate model-management card in Learning Manager, with load, unload and cache-removal actions.
-- Retrieval-first chat routing. High-confidence knowledge answers remain immediate; unknown or low-confidence open questions use the LLM only when it is loaded. Ambiguous scope-sensitive questions remain clarification requests.
+- Retrieval-first chat routing. Exact knowledge matches and specialist-domain answers remain immediate; unknown questions and non-exact general-assistant matches use the LLM only when it is loaded. Ambiguous scope-sensitive questions remain clarification requests.
 - Token streaming directly into the chat, generation IDs to ignore stale output, a Stop action, and an idle unload timer.
 - Bounded character budgets for history, retrieved references and the current prompt.
 
