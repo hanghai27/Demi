@@ -184,12 +184,38 @@ export function calculateLevenshtein(left, right) {
   return previous[b.length];
 }
 
+/**
+ * Split normalized text into overlapping character n-grams.
+ * This works across Vietnamese accents, Latin alphabets and other scripts
+ * without requiring a hand-maintained list of compound keywords.
+ */
+export function extractCharacterNgrams(text, size = 3) {
+  const value = normalizeVietnamese(text);
+  if (!value) return [];
+  const characters = Array.from(value.replace(/\\s+/g, ' '));
+  const width = Math.max(1, Math.min(5, Math.trunc(size) || 3));
+  if (characters.length <= width) return [characters.join('')];
+  const grams = new Set();
+  for (let index = 0; index <= characters.length - width; index += 1) {
+    const gram = characters.slice(index, index + width).join('');
+    if (gram.trim()) grams.add(gram);
+  }
+  return [...grams];
+}
+
+export function calculateCharacterSimilarity(left, right, size = 3) {
+  const a = new Set(extractCharacterNgrams(left, size));
+  const b = new Set(extractCharacterNgrams(right, size));
+  if (!a.size || !b.size) return 0;
+  let overlap = 0;
+  for (const gram of a) if (b.has(gram)) overlap += 1;
+  return (2 * overlap) / (a.size + b.size);
+}
+
 export function calculateSimilarity(left, right) {
   const a = normalizeVietnamese(left);
   const b = normalizeVietnamese(right);
   if (!a || !b) return 0;
-  // An identical normalized question is an exact match, independent of
-  // tokenization, stopword filtering, or keyword extraction.
   if (a === b) return 1;
 
   const editSimilarity =
@@ -199,8 +225,14 @@ export function calculateSimilarity(left, right) {
   const union = new Set([...leftTokens, ...rightTokens]);
   const intersection = [...leftTokens].filter((token) => rightTokens.has(token));
   const keywordSimilarity = intersection.length / Math.max(1, union.size);
+  const characterSimilarity = calculateCharacterSimilarity(a, b);
 
-  return Math.max(0, Math.min(1, editSimilarity * 0.4 + keywordSimilarity * 0.6));
+  // Character n-grams provide the language-level signal; token overlap and
+  // edit distance remain supporting signals rather than fixed phrase rules.
+  return Math.max(0, Math.min(
+    1,
+    characterSimilarity * 0.5 + keywordSimilarity * 0.3 + editSimilarity * 0.2,
+  ));
 }
 
 function isPenaltyQuestion(question) {
