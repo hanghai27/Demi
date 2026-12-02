@@ -2,11 +2,7 @@ export const LLM_MODEL_CATALOG = [
   {
     id: 'Mozilla/Qwen2.5-0.5B-Instruct',
     label: 'Qwen2.5 0.5B Instruct',
-    tier: 'entry',
-    task: 'text-generation',
-    verifiedTransformersJs: true,
     description: 'Mô hình hội thoại nhỏ, phù hợp để thử nghiệm trên thiết bị có tài nguyên hạn chế.',
-    recommendedMinDeviceMemoryGiB: 4,
     maxNewTokens: 384,
   },
 ];
