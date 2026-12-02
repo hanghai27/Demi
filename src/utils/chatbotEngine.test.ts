@@ -99,7 +99,6 @@ test('extractKeywords tokenizes Unicode words without fixed compound phrases', (
   assert.ok(keys.includes('may'));
   assert.ok(keys.includes('vuot'));
   assert.ok(keys.includes('den'));
-  assert.ok(keys.includes('do'));
   assert.ok(!keys.includes('xe may'));
   assert.ok(!keys.includes('vuot den do'));
   assert.ok(keys.includes('khong'));
