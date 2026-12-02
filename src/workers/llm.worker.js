@@ -68,12 +68,16 @@ async function chooseRuntime(modelId) {
 async function checkStorage(modelId, options) {
   if (!navigator.storage || !navigator.storage.estimate) return { supported: false, sufficient: true };
   const estimate = await navigator.storage.estimate();
+  const quota = Number(estimate.quota);
+  if (!Number.isFinite(quota) || quota <= 0) {
+    return { supported: true, known: false, sufficient: true };
+  }
   const files = await ModelRegistry.get_pipeline_files('text-generation', modelId, options);
   const metadata = await Promise.all(files.map((file) => ModelRegistry.get_file_metadata(modelId, file)));
   const downloadBytes = metadata.reduce((sum, item) => sum + (Number(item && item.size) || 0), 0);
-  const remaining = Math.max(0, Number(estimate.quota || 0) - Number(estimate.usage || 0));
+  const remaining = Math.max(0, quota - Number(estimate.usage || 0));
   const required = Math.ceil(downloadBytes * 1.5);
-  return { supported: true, downloadBytes, remaining, required, sufficient: remaining >= required };
+  return { supported: true, known: true, downloadBytes, remaining, required, sufficient: remaining >= required };
 }
 
 async function unload() {
@@ -165,7 +169,7 @@ self.addEventListener('message', async (event) => {
     else if (type === 'remove-cache') {
       const modelId = payload.modelId || activeModelId || DEFAULT_LLM_MODEL_ID;
       if (activeModelId === modelId) await unload();
-      const dtypes = await ModelRegistry.get_available_dtypes(modelId).catch(() => []);
+      const dtypes = await ModelRegistry.get_available_dtypes(modelId).catch(() => ['q4f16', 'q4', 'q8', 'int8']);
       const variants = dtypes.length ? dtypes : [null];
       const results = [];
       for (const dtype of variants) {
