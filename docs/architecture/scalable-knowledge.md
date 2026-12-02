@@ -34,14 +34,14 @@ IndexedDB quota is browser- and device-dependent. The app must estimate availabl
 
 At the audit point:
 - 19 bundled Q&A entries, 6 suggested questions, and 4 legal-source metadata records.
-- `trafficSafetyData.json` is imported directly into the frontend bundle.
+- `demi-knowledge.json` is imported into the frontend bundle; the legacy traffic dataset remains in the repository as source material.
 - `src/utils/chatbotEngine.js` combines Vietnamese normalization, stopword/token extraction, traffic-domain dimensions, similarity, matching, learning, and UI formatting.
 - `src/utils/chatStorage.js` combines persistence, validation, import/export, backups, history, snapshots, and semantic duplicate detection.
-- Current persistence is primarily localStorage, with explicit limits: max file entries 1,000; custom entries 500; learned entries 1,000; import file size 32 MB.
+- Current persistence uses IndexedDB for searchable knowledge and indexes, with localStorage retained for selected UI/history compatibility data; imports and backups have bounded file and record limits.
 - Current lookup scans candidate arrays and performs repeated normalization, keyword extraction, domain checks, and Levenshtein scoring.
 - Export duplicate reporting can perform repeated semantic comparisons and approach quadratic work on large imports.
 - The existing workflow runs tests, typecheck, and build.
-- README correctly describes the current product as a local Q&A lookup tool, not a trained AI model.
+- The product combines retrieval-based knowledge with an optional browser LLM. The project does not train its own foundation model.
 
 ## 4. Target client-only architecture
 
