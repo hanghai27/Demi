@@ -208,7 +208,6 @@ self.addEventListener('message', async (event) => {
         },
       });
     }
-    else if (type === 'status') send(requestId, { type: 'status', loaded: Boolean(generator), modelId: activeModelId, device: activeDevice, dtype: activeDtype });
   } catch (error) {
     send(requestId, { type: 'error', error: error instanceof Error ? error.message : 'LLM Worker gặp lỗi.' });
   }
