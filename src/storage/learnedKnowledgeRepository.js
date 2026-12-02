@@ -1,53 +1,34 @@
 import {
   countKnowledgeRecords,
+  createKnowledgeReviewProposal,
   deleteKnowledgeRecord,
-  getKnowledgeMetadata,
+  getKnowledgeReviewProposals,
   getKnowledgePage,
-  getKnowledgeRecordsByIds,
+  getKnowledgeVersions,
   putKnowledgeRecord,
-  putKnowledgeRecords,
+  resolveKnowledgeReviewProposal,
   replaceKnowledgeSource,
-  setKnowledgeMetadata,
 } from './knowledgeDatabase.js';
 import { loadLearnedKnowledge } from '../utils/chatStorage.js';
+import {
+  createInitializationGate,
+  getAllKnowledgeRecords,
+  migrateLegacyKnowledgeRecords,
+} from './knowledgeRepositoryUtils.js';
 
 const MIGRATION_KEY = 'legacy-learned-migration-v1';
 const PAGE_SIZE = 200;
-let initializationPromise;
+const runInitialization = createInitializationGate();
 
-export async function initializeLearnedKnowledgeRepository({ legacyEntries } = {}) {
-  if (initializationPromise) return initializationPromise;
-
-  initializationPromise = (async () => {
-    const migration = await getKnowledgeMetadata(MIGRATION_KEY);
-    if (!migration?.completed) {
-      const entriesToMigrate = legacyEntries ?? loadLearnedKnowledge();
-      const existing = entriesToMigrate.length
-        ? await getKnowledgeRecordsByIds(
-          entriesToMigrate.map((entry) => entry.id),
-          { source: 'learned' }
-        )
-        : [];
-      const existingIds = new Set(existing.map((entry) => entry.id));
-      const missingEntries = entriesToMigrate.filter((entry) => !existingIds.has(entry.id));
-
-      if (missingEntries.length > 0) {
-        await putKnowledgeRecords(missingEntries, { source: 'learned' });
-      }
-
-      await setKnowledgeMetadata(MIGRATION_KEY, {
-        completed: true,
-        imported: missingEntries.length,
-        completedAt: new Date().toISOString(),
-      });
-    }
-
+export function initializeLearnedKnowledgeRepository({ legacyEntries } = {}) {
+  return runInitialization(async () => {
+    await migrateLegacyKnowledgeRecords({
+      migrationKey: MIGRATION_KEY,
+      source: 'learned',
+      loadEntries: () => legacyEntries ?? loadLearnedKnowledge(),
+    });
     return getLearnedKnowledgeCount();
-  })().finally(() => {
-    initializationPromise = undefined;
   });
-
-  return initializationPromise;
 }
 
 export async function getLearnedKnowledgeCount() {
@@ -66,24 +47,37 @@ export async function getLearnedKnowledgePage({ afterId = null, limit = PAGE_SIZ
 
 export async function getAllLearnedKnowledge() {
   await initializeLearnedKnowledgeRepository();
-  const records = [];
-  let afterId = null;
-
-  while (true) {
-    const page = await getKnowledgePage({
-      source: 'learned',
-      afterId,
-      limit: PAGE_SIZE,
-    });
-    records.push(...page.records);
-    if (!page.hasMore) return records;
-    afterId = page.nextCursor;
-  }
+  return getAllKnowledgeRecords('learned', PAGE_SIZE);
 }
 
 export async function saveLearnedKnowledgeRecord(entry) {
   await initializeLearnedKnowledgeRepository();
   return putKnowledgeRecord(entry, { source: 'learned' });
+}
+
+export async function createLearnedKnowledgeReviewProposal({ recordId, proposedRecord, similarity }) {
+  await initializeLearnedKnowledgeRepository();
+  return createKnowledgeReviewProposal({
+    recordId,
+    source: 'learned',
+    proposedRecord,
+    similarity,
+  });
+}
+
+export async function getPendingLearnedKnowledgeReviews() {
+  await initializeLearnedKnowledgeRepository();
+  return getKnowledgeReviewProposals({ status: 'pending_review' });
+}
+
+export async function resolveLearnedKnowledgeReview(proposalId, decision) {
+  await initializeLearnedKnowledgeRepository();
+  return resolveKnowledgeReviewProposal(proposalId, decision);
+}
+
+export async function getLearnedKnowledgeVersions(recordId) {
+  await initializeLearnedKnowledgeRepository();
+  return getKnowledgeVersions(recordId, { source: 'learned' });
 }
 
 export async function removeLearnedKnowledgeRecord(id) {

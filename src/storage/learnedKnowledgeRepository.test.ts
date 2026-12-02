@@ -7,12 +7,16 @@ import {
   putKnowledgeRecord,
 } from './knowledgeDatabase.js';
 import {
+  createLearnedKnowledgeReviewProposal,
   getAllLearnedKnowledge,
   getLearnedKnowledgeCount,
   getLearnedKnowledgePage,
+  getLearnedKnowledgeVersions,
+  getPendingLearnedKnowledgeReviews,
   initializeLearnedKnowledgeRepository,
   removeLearnedKnowledgeRecord,
   replaceAllLearnedKnowledge,
+  resolveLearnedKnowledgeReview,
   saveLearnedKnowledgeRecord,
 } from './learnedKnowledgeRepository.js';
 
@@ -78,6 +82,80 @@ test('supports incremental CRUD without rewriting the full learned source', asyn
 
   await removeLearnedKnowledgeRecord('new-entry');
   assert.equal(await getLearnedKnowledgeCount(), 0);
+});
+
+test('review rejection preserves the original and acceptance creates a retained version', async () => {
+  await initializeLearnedKnowledgeRepository({ legacyEntries: [] });
+  const original = {
+    id: 'review-entry',
+    question: 'Câu hỏi đang lưu',
+    answer: 'Câu trả lời gốc.',
+  };
+  await saveLearnedKnowledgeRecord(original);
+
+  const rejectedProposal = await createLearnedKnowledgeReviewProposal({
+    recordId: original.id,
+    proposedRecord: { ...original, answer: 'Câu trả lời bị từ chối.' },
+    similarity: 0.9,
+  });
+  assert.ok(rejectedProposal);
+  assert.equal((await getAllLearnedKnowledge())[0].answer, original.answer);
+  assert.equal((await getPendingLearnedKnowledgeReviews()).length, 1);
+  assert.deepEqual(
+    await resolveLearnedKnowledgeReview(rejectedProposal.proposalId, 'reject'),
+    { status: 'rejected' }
+  );
+  assert.equal((await getAllLearnedKnowledge())[0].answer, original.answer);
+
+  const acceptedProposal = await createLearnedKnowledgeReviewProposal({
+    recordId: original.id,
+    proposedRecord: { ...original, answer: 'Câu trả lời được duyệt.' },
+    similarity: 0.95,
+  });
+  assert.ok(acceptedProposal);
+  const resolution = await resolveLearnedKnowledgeReview(acceptedProposal.proposalId, 'accept');
+  assert.ok(resolution);
+  assert.equal(resolution.status, 'accepted');
+  assert.equal((await getAllLearnedKnowledge())[0].answer, 'Câu trả lời được duyệt.');
+
+  const versions = await getLearnedKnowledgeVersions(original.id);
+  assert.equal(versions.length, 2);
+  assert.ok(versions.some((version: { content: { answer: string } }) =>
+    version.content.answer === original.answer));
+  assert.ok(versions.some((version: { content: { answer: string } }) =>
+    version.content.answer === 'Câu trả lời được duyệt.'));
+  assert.equal((await getPendingLearnedKnowledgeReviews()).length, 0);
+});
+
+test('a stale review proposal cannot overwrite a record changed after proposal creation', async () => {
+  await initializeLearnedKnowledgeRepository({ legacyEntries: [] });
+  await saveLearnedKnowledgeRecord({
+    id: 'stale-review',
+    question: 'Câu hỏi cũ',
+    answer: 'Nội dung gốc.',
+  });
+  const proposal = await createLearnedKnowledgeReviewProposal({
+    recordId: 'stale-review',
+    proposedRecord: {
+      id: 'stale-review',
+      question: 'Câu hỏi cũ',
+      answer: 'Nội dung đề xuất.',
+    },
+    similarity: 0.9,
+  });
+  assert.ok(proposal);
+
+  await saveLearnedKnowledgeRecord({
+    id: 'stale-review',
+    question: 'Câu hỏi cũ',
+    answer: 'Nội dung đã đổi trong lúc chờ duyệt.',
+  });
+
+  assert.deepEqual(
+    await resolveLearnedKnowledgeReview(proposal.proposalId, 'accept'),
+    { status: 'stale' }
+  );
+  assert.equal((await getAllLearnedKnowledge())[0].answer, 'Nội dung đã đổi trong lúc chờ duyệt.');
 });
 
 test('provides bounded learned-knowledge pages and full export iteration', async () => {

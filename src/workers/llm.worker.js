@@ -6,14 +6,14 @@ import {
   env,
   pipeline,
 } from '@huggingface/transformers';
-import { DEFAULT_LLM_MODEL_ID, LLM_MODEL_CATALOG, LLM_CONTEXT_MESSAGE_LIMIT, LLM_SYSTEM_PROMPT } from '../llm/modelCatalog.js';
+import { DEFAULT_LLM_MODEL, LLM_MODEL_CATALOG, LLM_CONTEXT_MESSAGE_LIMIT, LLM_SYSTEM_PROMPT } from '../llm/modelCatalog.js';
 
 let generator = null;
 let activeModelId = null;
+let activeModelRevision = null;
 let activeDevice = null;
 let activeDtype = null;
-let interruptCriteria = null;
-let generating = false;
+let activeGeneration = null;
 
 env.useBrowserCache = true;
 env.useWasmCache = true;
@@ -51,14 +51,22 @@ function getMessages(payload) {
   ];
 }
 
-async function chooseRuntime(modelId) {
+function resolveModelDescriptor(candidate) {
+  const model = LLM_MODEL_CATALOG.find((item) =>
+    item.id === candidate?.id && item.revision === candidate?.revision
+  );
+  if (!model) throw new Error('Model descriptor chưa được xác minh trong danh mục.');
+  return model;
+}
+
+async function chooseRuntime(model) {
   const cachedDtypes = await ModelRegistry.get_available_dtypes(
-    modelId,
-    { local_files_only: true }
+    model.id,
+    { local_files_only: true, revision: model.revision }
   ).catch(() => []);
   const dtypes = cachedDtypes.length
     ? cachedDtypes
-    : await ModelRegistry.get_available_dtypes(modelId);
+    : await ModelRegistry.get_available_dtypes(model.id, { revision: model.revision });
   const adapter = typeof navigator !== 'undefined' && navigator.gpu
     ? await navigator.gpu.requestAdapter().catch(() => null)
     : null;
@@ -71,15 +79,20 @@ async function chooseRuntime(modelId) {
   return { device: 'wasm', dtype };
 }
 
-async function checkStorage(modelId, options) {
+async function checkStorage(model, options) {
   if (!navigator.storage || !navigator.storage.estimate) return { supported: false, sufficient: true };
   const estimate = await navigator.storage.estimate();
   const quota = Number(estimate.quota);
   if (!Number.isFinite(quota) || quota <= 0) {
     return { supported: true, known: false, sufficient: true };
   }
-  const files = await ModelRegistry.get_pipeline_files('text-generation', modelId, options);
-  const metadata = await Promise.all(files.map((file) => ModelRegistry.get_file_metadata(modelId, file)));
+  const files = await ModelRegistry.get_pipeline_files('text-generation', model.id, {
+    ...options,
+    revision: model.revision,
+  });
+  const metadata = await Promise.all(files.map((file) =>
+    ModelRegistry.get_file_metadata(model.id, file, { revision: model.revision })
+  ));
   const downloadBytes = metadata.reduce((sum, item) => sum + (Number(item && item.size) || 0), 0);
   const remaining = Math.max(0, quota - Number(estimate.usage || 0));
   const required = Math.ceil(downloadBytes * 1.5);
@@ -87,77 +100,119 @@ async function checkStorage(modelId, options) {
 }
 
 async function unload() {
-  if (interruptCriteria) interruptCriteria.interrupt();
-  interruptCriteria = null;
+  if (activeGeneration) cancelGeneration(activeGeneration.requestId);
   if (generator && generator.dispose) await generator.dispose();
   generator = null;
   activeModelId = null;
+  activeModelRevision = null;
   activeDevice = null;
   activeDtype = null;
-  generating = false;
+  activeGeneration = null;
 }
 
-async function load(requestId, modelId) {
-  const selectedId = modelId || DEFAULT_LLM_MODEL_ID;
-  if (!LLM_MODEL_CATALOG.some((item) => item.id === selectedId)) throw new Error('Model chưa được xác minh trong danh mục.');
-  if (generator && activeModelId === selectedId) {
-    send(requestId, { type: 'loaded', modelId: activeModelId, device: activeDevice, dtype: activeDtype, cached: true });
+async function load(requestId, candidate) {
+  const model = resolveModelDescriptor(candidate || DEFAULT_LLM_MODEL);
+  const selectedId = model.id;
+  if (generator && activeModelId === selectedId && activeModelRevision === model.revision) {
+    send(requestId, { type: 'loaded', modelId: activeModelId, revision: model.revision, device: activeDevice, dtype: activeDtype, cached: true });
     return;
   }
   await unload();
   send(requestId, { type: 'progress', progress: { status: 'checking', progress: 0 } });
-  const options = await chooseRuntime(selectedId);
-  const budget = await checkStorage(selectedId, options);
+  const options = await chooseRuntime(model);
+  const budget = await checkStorage(model, options);
   if (!budget.sufficient) {
     throw new Error('Không đủ dung lượng: cần khoảng ' + Math.ceil(budget.required / 1048576) + ' MiB, còn ' + Math.floor(budget.remaining / 1048576) + ' MiB.');
   }
-  let cached = await ModelRegistry.is_pipeline_cached('text-generation', selectedId, options).catch(() => false);
+  const modelOptions = { ...options, revision: model.revision };
+  let cached = await ModelRegistry.is_pipeline_cached('text-generation', selectedId, modelOptions).catch(() => false);
   send(requestId, {
     type: 'progress',
     progress: { status: cached ? 'loading-cache' : 'downloading', progress: 0 },
   });
   try {
     generator = await pipeline('text-generation', selectedId, {
-      ...options,
+      ...modelOptions,
       progress_callback: (event) => send(requestId, { type: 'progress', progress: { status: event.status || 'loading', file: event.file || '', progress: Number.isFinite(event.progress) ? event.progress : null, loaded: event.loaded || 0, total: event.total || 0 } }),
     });
   } catch (error) {
     generator = null;
     if (options.device !== 'webgpu') throw error;
     send(requestId, { type: 'progress', progress: { status: 'gpu-fallback', progress: null } });
-    const dtypes = await ModelRegistry.get_available_dtypes(selectedId);
+    const dtypes = await ModelRegistry.get_available_dtypes(selectedId, { revision: model.revision });
     const wasmDtype = ['q4', 'q8', 'int8'].find((item) => dtypes.includes(item));
     if (!wasmDtype) throw error;
     options.device = 'wasm';
     options.dtype = wasmDtype;
-    cached = await ModelRegistry.is_pipeline_cached('text-generation', selectedId, options).catch(() => false);
+    const fallbackOptions = { ...options, revision: model.revision };
+    cached = await ModelRegistry.is_pipeline_cached('text-generation', selectedId, fallbackOptions).catch(() => false);
     send(requestId, {
       type: 'progress',
       progress: { status: cached ? 'loading-cache' : 'downloading', progress: 0 },
     });
     generator = await pipeline('text-generation', selectedId, {
-      ...options,
+      ...fallbackOptions,
       progress_callback: (event) => send(requestId, { type: 'progress', progress: { status: event.status || 'loading', file: event.file || '', progress: Number.isFinite(event.progress) ? event.progress : null } }),
     });
   }
   activeModelId = selectedId;
+  activeModelRevision = model.revision;
   activeDevice = options.device;
   activeDtype = options.dtype;
-  send(requestId, { type: 'loaded', modelId: activeModelId, device: activeDevice, dtype: activeDtype, cached, storage: budget });
+  send(requestId, { type: 'loaded', modelId: activeModelId, revision: model.revision, device: activeDevice, dtype: activeDtype, cached, storage: budget });
+}
+
+function finishGeneration(generation, type, payload = {}) {
+  if (generation.terminal) return false;
+  generation.terminal = true;
+  send(generation.requestId, { type, ...payload });
+  return true;
+}
+
+function cancelGeneration(requestId) {
+  const generation = activeGeneration;
+  if (!generation || generation.requestId !== requestId || generation.terminal) return;
+  generation.cancelRequested = true;
+  try {
+    generation.interruptCriteria.interrupt();
+    finishGeneration(generation, 'cancelled', { text: generation.text });
+  } catch (error) {
+    finishGeneration(generation, 'error', {
+      code: 'CANCEL_FAILED',
+      error: error instanceof Error ? error.message : 'Không thể hủy generation.',
+    });
+  }
 }
 
 async function generate(requestId, payload) {
-  if (!generator) throw new Error('Chưa nạp mô hình AI.');
-  if (generating) throw new Error('Mô hình đang xử lý yêu cầu khác.');
-  generating = true;
-  interruptCriteria = new InterruptableStoppingCriteria();
-  let text = '';
-  const streamer = new TextStreamer(generator.tokenizer, {
-    skip_prompt: true,
-    skip_special_tokens: true,
-    callback_function: (chunk) => { text += chunk; send(requestId, { type: 'token', token: chunk }); },
-  });
+  if (activeGeneration) {
+    send(requestId, { type: 'error', code: 'BUSY', error: 'Mô hình đang xử lý yêu cầu khác.' });
+    return;
+  }
+  if (!generator) {
+    send(requestId, { type: 'error', code: 'NOT_READY', error: 'Chưa nạp mô hình AI.' });
+    return;
+  }
+
+  const generation = {
+    requestId,
+    interruptCriteria: new InterruptableStoppingCriteria(),
+    cancelRequested: false,
+    terminal: false,
+    text: '',
+  };
+  activeGeneration = generation;
+
   try {
+    const streamer = new TextStreamer(generator.tokenizer, {
+      skip_prompt: true,
+      skip_special_tokens: true,
+      callback_function: (chunk) => {
+        if (activeGeneration !== generation || generation.terminal) return;
+        generation.text += chunk;
+        send(requestId, { type: 'token', token: chunk });
+      },
+    });
     await generator(getMessages(payload), {
       max_new_tokens: Math.max(
         32,
@@ -172,12 +227,16 @@ async function generate(requestId, payload) {
       temperature: Math.max(0.1, Math.min(Number(payload.temperature) || 0.65, 1.2)),
       repetition_penalty: 1.08,
       streamer,
-      stopping_criteria: new StoppingCriteriaList([interruptCriteria]),
+      stopping_criteria: new StoppingCriteriaList([generation.interruptCriteria]),
     });
-    send(requestId, { type: 'complete', text });
+    if (!generation.terminal) finishGeneration(generation, 'complete', { text: generation.text });
+  } catch (error) {
+    finishGeneration(generation, 'error', {
+      code: 'GENERATION_FAILED',
+      error: error instanceof Error ? error.message : 'LLM Worker gặp lỗi.',
+    });
   } finally {
-    interruptCriteria = null;
-    generating = false;
+    if (activeGeneration === generation) activeGeneration = null;
   }
 }
 
@@ -187,25 +246,26 @@ self.addEventListener('message', async (event) => {
   try {
     if (type === 'load') await load(requestId, payload.modelId);
     else if (type === 'generate') await generate(requestId, payload);
-    else if (type === 'stop') { if (interruptCriteria) interruptCriteria.interrupt(); send(requestId, { type: 'stopped' }); }
+    else if (type === 'cancel') cancelGeneration(requestId);
     else if (type === 'unload') { await unload(); send(requestId, { type: 'unloaded' }); }
     else if (type === 'remove-cache') {
-      const modelId = payload.modelId || activeModelId || DEFAULT_LLM_MODEL_ID;
-      if (activeModelId === modelId) await unload();
+      const model = resolveModelDescriptor(payload.model || DEFAULT_LLM_MODEL);
+      const modelId = model.id;
+      if (activeModelId === modelId && activeModelRevision === model.revision) await unload();
       const cachedDtypes = await ModelRegistry.get_available_dtypes(
         modelId,
-        { local_files_only: true }
+        { local_files_only: true, revision: model.revision }
       ).catch(() => []);
       const dtypes = cachedDtypes.length
         ? cachedDtypes
-        : await ModelRegistry.get_available_dtypes(modelId).catch(() => ['q4f16', 'q4', 'q8', 'int8']);
+        : await ModelRegistry.get_available_dtypes(modelId, { revision: model.revision }).catch(() => ['q4f16', 'q4', 'q8', 'int8']);
       const variants = dtypes.length ? dtypes : [null];
       const results = [];
       for (const dtype of variants) {
         results.push(await ModelRegistry.clear_pipeline_cache(
           'text-generation',
           modelId,
-          dtype ? { dtype } : {}
+          { ...(dtype ? { dtype } : {}), revision: model.revision }
         ));
       }
       send(requestId, {
@@ -218,6 +278,10 @@ self.addEventListener('message', async (event) => {
       });
     }
   } catch (error) {
-    send(requestId, { type: 'error', error: error instanceof Error ? error.message : 'LLM Worker gặp lỗi.' });
+    send(requestId, {
+      type: 'error',
+      code: error?.code || 'WORKER_REQUEST_FAILED',
+      error: error instanceof Error ? error.message : 'LLM Worker gặp lỗi.',
+    });
   }
 });

@@ -1,39 +1,24 @@
 {
   "suggestedQuestions": [
     {
-      "id": "sug-alcohol",
-      "topic": "Nồng độ cồn",
-      "question": "Mức phạt nồng độ cồn?"
-    },
-    {
-      "id": "sug-helmet",
-      "topic": "Mũ bảo hiểm",
-      "question": "Quy định đội mũ bảo hiểm?"
-    },
-    {
-      "id": "sug-underage",
-      "topic": "Độ tuổi lái xe",
-      "question": "Đi xe máy khi chưa đủ tuổi bị phạt bao nhiêu?"
-    },
-    {
-      "id": "sug-crossing",
-      "topic": "Người đi bộ",
-      "question": "Kỹ năng qua đường an toàn?"
-    },
-    {
-      "id": "sug-redlight",
-      "topic": "Tín hiệu đèn",
-      "question": "Mức phạt vượt đèn đỏ?"
-    },
-    {
-      "id": "sug-phone",
-      "topic": "Thiết bị di động",
-      "question": "Dùng điện thoại khi lái xe bị phạt sao?"
+      "id": "sug-capabilities",
+      "topic": "Tổng quan",
+      "question": "Demi có thể hỗ trợ những việc gì?"
     },
     {
       "id": "sug-programming",
       "topic": "Lập trình",
-      "question": "Demi có thể giúp tôi sửa lỗi code như thế nào?"
+      "question": "Bạn có thể giúp tôi tìm lỗi trong đoạn code này không?"
+    },
+    {
+      "id": "sug-explanation",
+      "topic": "Giải thích",
+      "question": "Hãy giải thích một khái niệm phức tạp theo cách dễ hiểu."
+    },
+    {
+      "id": "sug-ideas",
+      "topic": "Ý tưởng",
+      "question": "Giúp tôi phân tích một ý tưởng và tìm các hướng tiếp cận."
     },
     {
       "id": "sug-learning",
@@ -51,42 +36,12 @@
       "question": "Bạn có thể hỗ trợ dịch thuật như thế nào?"
     },
     {
-      "id": "sug-capabilities",
-      "topic": "Khả năng AI",
-      "question": "Demi có thể hỗ trợ những lĩnh vực nào?"
-    },
-    {
-      "id": "sug-privacy",
-      "topic": "Quyền riêng tư",
-      "question": "Dữ liệu trò chuyện của Demi được xử lý ở đâu?"
+      "id": "sug-research",
+      "topic": "Tìm hiểu",
+      "question": "Giúp tôi tóm tắt một chủ đề và nêu những điểm cần kiểm chứng."
     }
   ],
-  "legalSources": [
-    {
-      "id": "decree-168-2024",
-      "title": "Nghị định 168/2024/NĐ-CP — Cổng Thông tin điện tử Chính phủ",
-      "url": "https://vanban.chinhphu.vn/?pageid=27160&docid=212167&classid=1&orggroupid=2",
-      "effectiveDate": "2025-01-01"
-    },
-    {
-      "id": "law-36-2024",
-      "title": "Luật 36/2024/QH15 — Luật Trật tự, an toàn giao thông đường bộ",
-      "url": "https://xaydungchinhsach.chinhphu.vn/toan-van-luat-trat-tu-an-toan-giao-thong-duong-bo-119240909105718285.htm",
-      "effectiveDate": "2025-01-01"
-    },
-    {
-      "id": "law-118-2025",
-      "title": "Luật 118/2025/QH15 — sửa đổi, bổ sung một số điều của 10 luật có liên quan đến an ninh, trật tự (có sửa Luật Trật tự, an toàn giao thông đường bộ)",
-      "url": "https://vanban.chinhphu.vn/?docid=216534&orggroupid=1&pageid=27160",
-      "effectiveDate": "2026-07-01"
-    },
-    {
-      "id": "decree-238-2026",
-      "title": "Nghị định 238/2026/NĐ-CP — sửa đổi, bổ sung Nghị định 168/2024/NĐ-CP",
-      "url": "https://vanban.chinhphu.vn/?docid=218613&pageid=27160&typegroupid=4",
-      "effectiveDate": "2026-08-15"
-    }
-  ],
+  "legalSources": [],
   "qaData": [
     {
       "id": "greeting",
@@ -105,229 +60,7 @@
         "chào demi",
         "bắt đầu"
       ],
-      "answer": "Xin chào! Mình là Demi, trợ lý AI đa lĩnh vực. Bạn có thể hỏi về lập trình, học tập, viết nội dung, dịch thuật, kiến thức phổ thông, tư duy ý tưởng và các chủ đề khác trong kho kiến thức đã cài. Mình cũng giữ lại bộ kiến thức an toàn giao thông như một lĩnh vực chuyên biệt. Gõ /help để xem lệnh."
-    },
-    {
-      "id": "helmet",
-      "keywords": [
-        "mũ bảo hiểm",
-        "đội mũ",
-        "không đội mũ",
-        "cài quai",
-        "quy định đội mũ bảo hiểm",
-        "mức phạt không đội mũ bảo hiểm"
-      ],
-      "answer": "Theo Nghị định xử phạt vi phạm giao thông đường bộ:\n• Người điều khiển hoặc người ngồi trên xe mô tô, xe gắn máy (kể cả xe máy điện) không đội mũ bảo hiểm hoặc đội mũ bảo hiểm nhưng không cài quai đúng quy cách sẽ bị phạt tiền từ 400.000 đồng đến 600.000 đồng.\n• Lưu ý: Hãy chọn mũ có tem kiểm định CR, phần vỏ cứng chịu lực và cài quai vừa khít dưới cằm (chừa khoảng 2 ngón tay)."
-    },
-    {
-      "id": "alcohol",
-      "keywords": [
-        "nồng độ cồn",
-        "uống rượu",
-        "uống bia",
-        "rượu bia",
-        "say xỉn",
-        "mức phạt nồng độ cồn",
-        "nồng độ cồn xe máy",
-        "nồng độ cồn ô tô",
-        "mức 1 nồng độ cồn",
-        "mức 2 nồng độ cồn",
-        "mức 3 nồng độ cồn"
-      ],
-      "answer": "Theo Điều 6 và Điều 7 Nghị định 168/2024/NĐ-CP, mức phạt phụ thuộc loại phương tiện và nồng độ cồn:\n• Xe mô tô, xe gắn máy: có nồng độ cồn nhưng chưa vượt quá 50 mg/100 ml máu hoặc 0,25 mg/l khí thở: 2–3 triệu đồng, trừ 02 điểm GPLX.\n• Xe mô tô, xe gắn máy: trên 50 đến 80 mg/100 ml hoặc trên 0,25 đến 0,4 mg/l: 6–8 triệu đồng, trừ 06 điểm GPLX.\n• Xe mô tô, xe gắn máy: trên 80 mg/100 ml hoặc trên 0,4 mg/l: 8–10 triệu đồng và tước GPLX 22–24 tháng.\n• Ô tô: có nồng độ cồn nhưng chưa vượt quá 50 mg/100 ml hoặc 0,25 mg/l: 6–8 triệu đồng, trừ 04 điểm GPLX.\n• Ô tô: trên 50 đến 80 mg/100 ml hoặc trên 0,25 đến 0,4 mg/l: 18–20 triệu đồng, trừ 10 điểm GPLX.\n• Ô tô: trên 80 mg/100 ml hoặc trên 0,4 mg/l: 30–40 triệu đồng và tước GPLX 22–24 tháng.\nLưu ý: “có nồng độ cồn nhưng chưa vượt ngưỡng” không đồng nghĩa với nồng độ bằng 0. Phải phân biệt số điểm trừ với hình thức tước GPLX; không tự gán thêm điểm trừ khi điều khoản không quy định."
-    },
-    {
-      "id": "underage",
-      "keywords": [
-        "chưa đủ tuổi",
-        "độ tuổi",
-        "dưới 18 tuổi",
-        "dưới 16 tuổi",
-        "học sinh đi xe máy",
-        "đi xe máy khi chưa đủ tuổi",
-        "xe dưới 50cc",
-        "xe gắn máy",
-        "xe mô tô dưới 18 tuổi",
-        "16 tuổi lái xe",
-        "18 tuổi bằng lái",
-        "A1 125cc",
-        "xe máy điện 11kw"
-      ],
-      "answer": "Theo Luật Trật tự, an toàn giao thông đường bộ (đã được sửa đổi, bổ sung) và Nghị định 168/2024/NĐ-CP:\n• Người đủ 16 tuổi trở lên được điều khiển xe gắn máy, nếu đáp ứng điều kiện sức khỏe, hiểu biết quy tắc và kỹ năng điều khiển.\n• Người đủ 18 tuổi trở lên mới được cấp các hạng giấy phép lái xe A1, A, B1, B, C1 theo điều kiện luật định. Hạng A1 áp dụng cho mô tô hai bánh đến 125 cm³ hoặc động cơ điện đến 11 kW; hạng A áp dụng trên các ngưỡng đó và bao gồm xe thuộc hạng A1.\n• Người từ đủ 16 tuổi đến dưới 18 tuổi điều khiển xe mô tô bị phạt 400.000–600.000 đồng theo điểm a khoản 4 Điều 18 Nghị định 168/2024/NĐ-CP, đã được sửa đổi bởi Nghị định 238/2026/NĐ-CP.\nLưu ý: xe gắn máy và xe mô tô là hai nhóm phương tiện khác nhau; không dùng mốc 50 cm³ để kết luận mọi trường hợp cần giấy phép lái xe."
-    },
-    {
-      "id": "crossing",
-      "keywords": [
-        "qua đường",
-        "sang đường",
-        "đi bộ",
-        "vạch kẻ đường",
-        "kỹ năng qua đường an toàn"
-      ],
-      "answer": "Kỹ năng qua đường an toàn cho người đi bộ gồm 4 bước:\n1. Đi trên vỉa hè hoặc sát lề đường bên phải, chỉ sang đường tại nơi có vạch kẻ đường, cầu vượt hoặc hầm bộ hành.\n2. Dừng lại ở mép đường, quan sát kỹ cả hai hướng (trái - phải - trái) và chờ đèn tín hiệu dành cho người đi bộ chuyển xanh.\n3. Giơ tay ra hiệu rõ ràng để tài xế dễ nhận biết khi cần qua đường ở nút giao không có đèn.\n4. Đi bộ dứt khoát theo đường thẳng, không vừa đi vừa nhìn điện thoại hoặc chạy băng qua bất ngờ trước đầu xe lớn."
-    },
-    {
-      "id": "redlight",
-      "keywords": [
-        "vượt đèn đỏ",
-        "đèn đỏ",
-        "đèn vàng",
-        "tín hiệu đèn",
-        "không chấp hành đèn tín hiệu"
-      ],
-      "answer": "Theo Nghị định 168/2024/NĐ-CP:\n• Xe mô tô, xe gắn máy không chấp hành hiệu lệnh đèn tín hiệu: phạt 4.000.000–6.000.000 đồng, trừ 04 điểm giấy phép lái xe. Nếu gây tai nạn: phạt 10.000.000–14.000.000 đồng, trừ 10 điểm.\n• Ô tô không chấp hành hiệu lệnh đèn tín hiệu: phạt 18.000.000–20.000.000 đồng, trừ 06 điểm giấy phép lái xe."
-    },
-    {
-      "id": "phone",
-      "keywords": [
-        "điện thoại",
-        "nghe điện thoại",
-        "dùng điện thoại",
-        "nhắn tin",
-        "điện thoại xe máy",
-        "điện thoại ô tô"
-      ],
-      "answer": "Dùng tay cầm và sử dụng điện thoại khi đang điều khiển xe:\n• Xe mô tô, xe gắn máy: phạt 800.000–1.000.000 đồng, trừ 04 điểm giấy phép lái xe.\n• Ô tô: phạt 4.000.000–6.000.000 đồng, trừ 04 điểm giấy phép lái xe.\nNếu cần sử dụng điện thoại, hãy dừng xe ở nơi an toàn trước."
-    },
-    {
-      "id": "passengers",
-      "keywords": [
-        "chở quá số người",
-        "chở 2 người",
-        "chở hai người",
-        "chở quá người",
-        "xe máy chở người"
-      ],
-      "answer": "Theo điểm g khoản 2 Điều 7 Nghị định 168/2024/NĐ-CP, người điều khiển xe mô tô, xe gắn máy chở thêm 02 người (tức 02 người ngồi sau, ngoài người điều khiển; tổng cộng 03 người trên xe) bị phạt 400.000–600.000 đồng. Ngoại lệ gồm chở người bệnh đi cấp cứu, trẻ em dưới 12 tuổi, người già yếu, người khuyết tật hoặc áp giải người có hành vi vi phạm pháp luật."
-    },
-    {
-      "id": "child-front-seat",
-      "keywords": [
-        "trẻ em ngồi phía trước",
-        "trẻ dưới 6 tuổi xe máy",
-        "chở trẻ em xe máy",
-        "trẻ em ngồi trước xe máy",
-        "vòng tay qua người ngồi trước để điều khiển xe",
-        "ngồi sau điều khiển xe máy",
-        "chở trẻ em từ đủ 06 tuổi ngồi trước xe máy",
-        "trẻ em trên 6 tuổi ngồi trước xe máy"
-      ],
-      "answer": "Quy tắc chở trẻ em trên xe mô tô, xe gắn máy:\n• Trẻ em dưới 06 tuổi thuộc trường hợp được chở ngồi phía trước.\n• Chỉ trẻ em dưới 06 tuổi thuộc ngoại lệ được chở ngồi phía trước; trẻ từ đủ 06 tuổi trở lên không thuộc ngoại lệ này.\n• Mức phạt 8.000.000–10.000.000 đồng và tước giấy phép lái xe 10–12 tháng tại điểm h khoản 9 Điều 7 Nghị định 168/2024/NĐ-CP áp dụng cho hành vi người ngồi phía sau vòng tay qua người ngồi trước để điều khiển xe; điều khoản này có ngoại lệ khi chở trẻ em dưới 06 tuổi ngồi phía trước. Không áp mức phạt này cho một hành vi khác khi chưa xác định đúng căn cứ xử phạt."
-    },
-    {
-      "id": "speeding",
-      "keywords": [
-        "quá tốc độ",
-        "chạy quá tốc độ",
-        "tốc độ xe máy",
-        "vượt tốc độ",
-        "phạt tốc độ"
-      ],
-      "answer": "Theo Nghị định 168/2024/NĐ-CP, mức phạt tốc độ phụ thuộc phương tiện và mức vượt:\n• Xe mô tô, xe gắn máy: vượt từ 05 đến dưới 10 km/h: 400.000–600.000 đồng.\n• Xe mô tô, xe gắn máy: vượt từ 10 đến 20 km/h: 800.000–1.000.000 đồng.\n• Xe mô tô, xe gắn máy: vượt trên 20 km/h: 6.000.000–8.000.000 đồng và trừ 04 điểm GPLX.\n• Ô tô: vượt từ 05 đến dưới 10 km/h: 800.000–1.000.000 đồng.\n• Ô tô: vượt từ 10 đến 20 km/h: 4.000.000–6.000.000 đồng và trừ 02 điểm GPLX.\n• Ô tô: vượt trên 20 đến 35 km/h: 6.000.000–8.000.000 đồng và trừ 04 điểm GPLX.\n• Ô tô: vượt trên 35 km/h: 12.000.000–14.000.000 đồng và trừ 06 điểm GPLX.\nKhông áp dụng hình thức tước GPLX 2–4 tháng theo quy định cũ cho các mức vi phạm này; cần phân biệt mức phạt hiện hành và số điểm bị trừ."
-    },
-    {
-      "id": "wrong-way",
-      "keywords": [
-        "đi ngược chiều",
-        "ngược chiều đường một chiều",
-        "biển cấm đi ngược chiều",
-        "phạt đi ngược chiều"
-      ],
-      "answer": "Theo Nghị định 168/2024/NĐ-CP:\n• Xe mô tô, xe gắn máy đi ngược chiều đường một chiều hoặc đường có biển “Cấm đi ngược chiều”: phạt 4.000.000–6.000.000 đồng và trừ 02 điểm GPLX.\n• Ô tô đi ngược chiều đường một chiều hoặc đường có biển “Cấm đi ngược chiều”: phạt 18.000.000–20.000.000 đồng và trừ 04 điểm GPLX.\n• Nếu hành vi gây tai nạn, áp dụng mức xử phạt riêng cao hơn theo điều khoản tương ứng. Không áp dụng nhầm mức phạt hoặc số điểm giữa ô tô và xe máy."
-    },
-    {
-      "id": "reckless-driving",
-      "keywords": [
-        "lạng lách",
-        "đánh võng",
-        "rú ga",
-        "nẹt pô",
-        "bóp còi gây ồn"
-      ],
-      "answer": "Hành vi lạng lách, đánh võng:\n• Xe mô tô, xe gắn máy: phạt 8.000.000–10.000.000 đồng; tước GPLX 10–12 tháng và trừ 10 điểm GPLX.\n• Ô tô: phạt 40.000.000–50.000.000 đồng; tước GPLX 10–12 tháng. Điều khoản về hành vi này không quy định thêm số điểm trừ riêng trong Nghị định 168/2024/NĐ-CP.\nTái phạm hành vi lạng lách, đánh võng bằng xe mô tô có thể bị tịch thu phương tiện theo điều khoản tương ứng. Phải phân biệt phương tiện và hành vi tái phạm."
-    },
-    {
-      "id": "seatbelt",
-      "keywords": [
-        "dây an toàn",
-        "thắt dây an toàn",
-        "không thắt dây",
-        "phạt dây an toàn ô tô"
-      ],
-      "answer": "Người điều khiển ô tô và người ngồi trên xe tại vị trí có trang bị dây an toàn nhưng không thắt dây bị phạt 800.000–1.000.000 đồng."
-    },
-    {
-      "id": "highway-stopping",
-      "keywords": [
-        "dừng xe cao tốc",
-        "đỗ xe cao tốc",
-        "dừng đỗ trên cao tốc",
-        "phạt dừng xe cao tốc"
-      ],
-      "answer": "Đường cao tốc chỉ dành cho phương tiện được phép lưu thông và phải tuân thủ quy định dừng, đỗ:\n• Xe mô tô, xe gắn máy đi vào đường cao tốc: phạt 4.000.000–6.000.000 đồng và trừ 06 điểm GPLX, trừ phương tiện phục vụ quản lý, bảo trì đường cao tốc.\n• Ô tô dừng, đỗ trên đường cao tốc không đúng nơi quy định: phạt 12.000.000–14.000.000 đồng và trừ 06 điểm GPLX.\nKhi buộc phải dừng do sự cố hoặc bất khả kháng, người lái phải bật đèn cảnh báo, đặt cảnh báo phía sau xe đúng khoảng cách và thực hiện các biện pháp an toàn theo quy định. Không nhầm lỗi đi vào cao tốc với lỗi dừng, đỗ trên cao tốc."
-    },
-    {
-      "id": "accident-duties",
-      "keywords": [
-        "tai nạn giao thông phải làm gì",
-        "trách nhiệm khi tai nạn",
-        "xử lý khi xảy ra tai nạn",
-        "gặp tai nạn giao thông"
-      ],
-      "answer": "Khi xảy ra tai nạn giao thông, người liên quan cần:\n1. Dừng ngay phương tiện và giữ nguyên hiện trường.\n2. Cấp cứu người bị nạn.\n3. Báo ngay cho cơ quan Công an hoặc chính quyền địa phương gần nhất.\n4. Ở lại hiện trường cho đến khi cơ quan có thẩm quyền đến giải quyết."
-    },
-    {
-      "id": "hit-and-run",
-      "keywords": [
-        "gây tai nạn bỏ chạy",
-        "không dừng lại sau tai nạn",
-        "không cứu người bị nạn",
-        "bỏ mặc người bị nạn"
-      ],
-      "answer": "Người điều khiển phương tiện có liên quan trực tiếp đến tai nạn phải dừng xe, giữ nguyên hiện trường, trợ giúp người bị nạn và thực hiện nghĩa vụ trình báo theo quy định.\n• Xe mô tô, xe gắn máy: không dừng ngay, không giữ nguyên hiện trường, không trợ giúp, không ở lại hoặc không trình báo theo quy định: phạt 8.000.000–10.000.000 đồng và trừ 06 điểm GPLX.\n• Ô tô: thực hiện hành vi tương ứng sau khi gây tai nạn: phạt 16.000.000–18.000.000 đồng và trừ 06 điểm GPLX.\nKhông tự gán hình thức tước GPLX 2–4 tháng hoặc 6–8 tháng cho các hành vi này nếu điều khoản hiện hành không quy định."
-    },
-    {
-      "id": "safe-distance",
-      "keywords": [
-        "khoảng cách an toàn",
-        "khoảng cách giữa hai xe",
-        "giữ khoảng cách",
-        "khoảng cách tối thiểu"
-      ],
-      "answer": "Khoảng cách an toàn tối thiểu giữa hai xe theo tốc độ:\n• Dưới 60 km/h: 35 m.\n• Từ 60 đến 80 km/h: 55 m.\n• Từ 80 đến 100 km/h: 70 m.\n• Từ 100 đến 120 km/h: 100 m.\nHãy tăng khoảng cách khi thời tiết, mặt đường hoặc tầm nhìn không thuận lợi."
-    },
-    {
-      "id": "documents",
-      "keywords": [
-        "giấy tờ",
-        "bằng lái",
-        "giấy phép lái xe",
-        "không có bằng lái",
-        "không mang bằng lái",
-        "bảo hiểm xe",
-        "cà vẹt",
-        "đăng ký xe",
-        "VNeID",
-        "CCCD",
-        "căn cước công dân",
-        "giấy tờ xe máy",
-        "không có giấy phép lái xe"
-      ],
-      "answer": "Theo Điều 56 Luật Trật tự, an toàn giao thông đường bộ:\n• Với người điều khiển xe mô tô thuộc diện phải có giấy phép lái xe: cần có giấy đăng ký xe, giấy phép lái xe phù hợp còn điểm và còn hiệu lực, chứng nhận bảo hiểm bắt buộc trách nhiệm dân sự; giấy chứng nhận kiểm định chỉ áp dụng với loại xe thuộc diện phải kiểm định theo quy định.\n• Người điều khiển xe gắn máy thuộc trường hợp tại khoản 4 Điều 56 không phải có giấy phép lái xe, nhưng phải đáp ứng điều kiện độ tuổi, sức khỏe, hiểu biết quy tắc và kỹ năng điều khiển; vẫn phải tuân thủ các quy định về đăng ký và bảo hiểm áp dụng cho phương tiện.\n• Nếu giấy tờ quy định tại khoản 1 hoặc khoản 2 Điều 56 đã tích hợp vào tài khoản định danh điện tử thì có thể xuất trình, kiểm tra thông qua tài khoản đó.\n• Căn cước công dân không được liệt kê là một giấy tờ bắt buộc riêng phải mang theo tại khoản 1 Điều 56.\n\nPhân biệt lỗi không có giấy phép với việc đã có giấy phép nhưng không xuất trình được:\n• Không có giấy phép phù hợp đối với mô tô hai bánh đến 125 cm³ hoặc động cơ điện đến 11 kW: phạt 2.000.000–4.000.000 đồng theo Nghị định 168/2024/NĐ-CP.\n• Không có giấy phép phù hợp đối với mô tô hai bánh trên 125 cm³, động cơ điện trên 11 kW hoặc mô tô ba bánh: phạt 6.000.000–8.000.000 đồng theo Nghị định 168/2024/NĐ-CP.\n• Xe gắn máy thuộc khoản 4 Điều 56 không thuộc diện phải có giấy phép lái xe."
-    },
-    {
-      "id": "car-child-safety",
-      "keywords": [
-        "trẻ em dưới 10 tuổi ô tô",
-        "trẻ dưới 10 tuổi dưới 1 35 mét",
-        "ghế an toàn trẻ em",
-        "thiết bị an toàn trẻ em",
-        "trẻ em ngồi cùng hàng ghế người lái",
-        "ô tô chở trẻ em",
-        "phạt cảnh cáo chở trẻ em",
-        "phạt ô tô không có ghế trẻ em"
-      ],
-      "answer": "Quy định áp dụng từ 01/07/2026 đối với ô tô chở trẻ em dưới 10 tuổi và chiều cao dưới 1,35 mét:\n• Người lái xe không được cho trẻ ngồi cùng hàng ghế với mình, trừ ô tô chỉ có một hàng ghế.\n• Người lái xe phải sử dụng và hướng dẫn sử dụng thiết bị an toàn phù hợp cho trẻ em; ngoại lệ đối với xe ô tô kinh doanh vận tải hành khách.\nTheo Nghị định 238/2026/NĐ-CP, có hiệu lực từ 15/08/2026:\n• Không sử dụng thiết bị an toàn phù hợp cho trẻ em (trừ xe ô tô kinh doanh vận tải hành khách): phạt cảnh cáo.\n• Chở trẻ em thuộc nhóm tuổi/chiều cao nêu trên ngồi cùng hàng ghế với người lái (trừ ô tô chỉ có một hàng ghế): phạt 800.000–1.000.000 đồng.\nHai hành vi và hai cách xử lý trên cần được phân biệt; không gộp thành một mức phạt duy nhất."
+      "answer": "Xin chào! Mình là Demi, trợ lý AI đa lĩnh vực. Bạn có thể hỏi mình, tra cứu kho kiến thức đã cài, hoặc dùng /learn để đề xuất bổ sung kiến thức. Khả năng trả lời phụ thuộc vào mô hình và dữ liệu có sẵn; gõ /help để xem lệnh."
     },
     {
       "id": "general-capabilities",
@@ -335,43 +68,32 @@
         "bạn làm được gì",
         "khả năng của demi",
         "giới thiệu demi",
-        "Demi có thể hỗ trợ những lĩnh vực nào?"
+        "Demi có thể hỗ trợ những lĩnh vực nào?",
+        "Demi có thể hỗ trợ những việc gì?"
       ],
-      "answer": "Mình là Demi, trợ lý AI đa lĩnh vực. Mình có thể tra cứu kho kiến thức đã cài, giải thích khái niệm, hỗ trợ lập trình, viết và biên tập nội dung, dịch thuật, học tập, tư duy ý tưởng và thực hiện phép tính cơ bản. Khả năng trả lời phụ thuộc vào kiến thức có sẵn và mô hình ngôn ngữ được cài trên thiết bị.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
+      "answer": "Mình là Demi, trợ lý AI đa lĩnh vực. Mình có thể tra cứu kho kiến thức đã cài, giải thích khái niệm, hỗ trợ lập trình, viết và biên tập nội dung, dịch thuật, học tập, tư duy ý tưởng và thực hiện phép tính cơ bản. Khả năng trả lời phụ thuộc vào kiến thức có sẵn và mô hình ngôn ngữ được cài trên thiết bị."
     },
     {
       "id": "programming-help",
       "keywords": [
-        "hỗ trợ",
-        "lập trình",
-        "viết",
-        "code",
-        "debug",
-        "sửa",
-        "lỗi",
-        "phân tích mã nguồn",
+        "hỗ trợ lập trình",
         "viết code",
-        "sửa lỗi code"
+        "debug",
+        "sửa lỗi code",
+        "phân tích mã nguồn",
+        "tìm lỗi trong đoạn code"
       ],
-      "answer": "Mình có thể hỗ trợ phân tích lỗi, giải thích mã nguồn, đề xuất thuật toán và viết ví dụ. Hãy gửi ngôn ngữ lập trình, đoạn mã liên quan, thông báo lỗi đầy đủ và kết quả bạn mong muốn. Với dự án lớn, hãy cung cấp cấu trúc thư mục và các tệp liên quan để mình tránh suy đoán.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
+      "answer": "Mình có thể hỗ trợ phân tích lỗi, giải thích mã nguồn, đề xuất thuật toán và viết ví dụ. Hãy gửi ngôn ngữ lập trình, đoạn mã liên quan, thông báo lỗi đầy đủ và kết quả bạn mong muốn. Với dự án lớn, hãy cung cấp cấu trúc thư mục và các tệp liên quan để mình tránh suy đoán."
     },
     {
       "id": "explain-concept",
       "keywords": [
         "giải thích khái niệm",
         "giải thích một vấn đề",
-        "giải thích dễ hiểu"
+        "giải thích dễ hiểu",
+        "giải thích một khái niệm phức tạp"
       ],
-      "answer": "Mình có thể trình bày một khái niệm theo từng bước: định nghĩa, cách hoạt động, ví dụ, ưu nhược điểm và các lỗi thường gặp. Hãy nêu chủ đề và mức độ mong muốn (cơ bản, trung cấp hoặc chuyên sâu).",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
+      "answer": "Mình có thể trình bày một khái niệm theo từng bước: định nghĩa, cách hoạt động, ví dụ, ưu nhược điểm và các lỗi thường gặp. Hãy nêu chủ đề và mức độ mong muốn (cơ bản, trung cấp hoặc chuyên sâu)."
     },
     {
       "id": "writing-support",
@@ -381,10 +103,7 @@
         "viết email",
         "chỉnh sửa văn bản"
       ],
-      "answer": "Mình có thể hỗ trợ lập dàn ý, viết bản nháp, sửa lỗi chính tả, cải thiện cấu trúc và điều chỉnh giọng văn. Hãy cho biết mục đích, người đọc và độ dài mong muốn; nên kiểm tra lại thông tin quan trọng trước khi sử dụng.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
+      "answer": "Mình có thể hỗ trợ lập dàn ý, viết bản nháp, sửa lỗi chính tả, cải thiện cấu trúc và điều chỉnh giọng văn. Hãy cho biết mục đích, người đọc và độ dài mong muốn; nên kiểm tra lại thông tin quan trọng trước khi sử dụng."
     },
     {
       "id": "translation-support",
@@ -394,22 +113,17 @@
         "dịch sang tiếng việt",
         "translate"
       ],
-      "answer": "Mình có thể hỗ trợ dịch và giải thích cách dùng từ. Hãy gửi nội dung, ngôn ngữ nguồn và ngôn ngữ đích. Với thuật ngữ chuyên ngành, tên riêng hoặc văn bản pháp lý, cần rà soát ngữ cảnh để tránh dịch sai nghĩa.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
+      "answer": "Mình có thể hỗ trợ dịch và giải thích cách dùng từ. Hãy gửi nội dung, ngôn ngữ nguồn và ngôn ngữ đích. Với thuật ngữ chuyên ngành, tên riêng hoặc văn bản pháp lý, cần rà soát ngữ cảnh để tránh dịch sai nghĩa."
     },
     {
       "id": "learning-support",
       "keywords": [
         "học tập",
         "lập kế hoạch học",
-        "học một kỹ năng"
+        "học một kỹ năng",
+        "lộ trình học"
       ],
-      "answer": "Mình có thể giúp chia mục tiêu thành lộ trình, bài học nhỏ, ví dụ thực hành và câu hỏi ôn tập. Hãy bắt đầu bằng kỹ năng bạn muốn học và thời gian có thể dành mỗi ngày.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
+      "answer": "Mình có thể giúp chia mục tiêu thành lộ trình, bài học nhỏ, ví dụ thực hành và câu hỏi ôn tập. Hãy bắt đầu bằng kỹ năng bạn muốn học và thời gian có thể dành mỗi ngày."
     },
     {
       "id": "brainstorming",
@@ -418,10 +132,7 @@
         "brainstorm",
         "lên ý tưởng dự án"
       ],
-      "answer": "Mình có thể đề xuất nhiều hướng tiếp cận, so sánh ưu nhược điểm và giúp biến ý tưởng thành kế hoạch thực hiện. Hãy mô tả mục tiêu, đối tượng sử dụng và các giới hạn của dự án.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
+      "answer": "Mình có thể đề xuất nhiều hướng tiếp cận, so sánh ưu nhược điểm và giúp biến ý tưởng thành kế hoạch thực hiện. Hãy mô tả mục tiêu, đối tượng sử dụng và các giới hạn của dự án."
     },
     {
       "id": "privacy-local-processing",
@@ -430,10 +141,7 @@
         "dữ liệu có gửi lên mạng không",
         "quyền riêng tư demi"
       ],
-      "answer": "Demi được thiết kế ưu tiên xử lý cục bộ: hội thoại và kiến thức cá nhân được lưu trong bộ nhớ trình duyệt/thiết bị. Một số mô hình ngôn ngữ hoặc embedding có thể cần tải lần đầu; sau khi tải và cache thành công, suy luận có thể chạy khi không có kết nối mạng. Hãy kiểm tra trạng thái model và quyền mạng của trình duyệt để xác nhận chế độ khi không có kết nối mạng.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
+      "answer": "Demi được thiết kế ưu tiên xử lý cục bộ: hội thoại và kiến thức cá nhân được lưu trong bộ nhớ trình duyệt/thiết bị. Một số mô hình ngôn ngữ hoặc embedding có thể cần tải lần đầu; sau khi tải và cache thành công, suy luận có thể chạy khi không có kết nối mạng. Hãy kiểm tra trạng thái model và quyền mạng của trình duyệt để xác nhận chế độ khi không có kết nối mạng."
     },
     {
       "id": "basic-math",
@@ -442,10 +150,18 @@
         "giúp tôi tính",
         "phép tính"
       ],
-      "answer": "Mình có thể hỗ trợ phép tính và trình bày từng bước. Hãy gửi biểu thức hoặc bài toán cụ thể; với kết quả quan trọng, nên kiểm tra lại bằng công cụ tính toán độc lập.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
+      "answer": "Mình có thể hỗ trợ phép tính và trình bày từng bước. Hãy gửi biểu thức hoặc bài toán cụ thể; với kết quả quan trọng, nên kiểm tra lại bằng công cụ tính toán độc lập."
+    },
+    {
+      "id": "english-alphabet",
+      "keywords": [
+        "bảng chữ cái tiếng anh",
+        "các chữ cái tiếng anh",
+        "alphabet",
+        "english alphabet",
+        "a-z"
+      ],
+      "answer": "Bảng chữ cái tiếng Anh hiện đại có 26 chữ cái: A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z. Mỗi chữ có dạng viết hoa và viết thường."
     }
   ]
 }

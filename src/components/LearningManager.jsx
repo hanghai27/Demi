@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { normalizeVietnamese } from '../utils/chatbotEngine';
+import { normalizeSearchText } from '../utils/chatbotEngine';
 import { LLM_MODEL_CATALOG } from '../llm/modelCatalog.js';
 import {
   BookOpen,
@@ -7,6 +7,7 @@ import {
   Clock3,
   Download,
   HelpCircle,
+  AlertTriangle,
   Pencil,
   RotateCcw,
   Search,
@@ -16,6 +17,7 @@ import {
 
 const TABS = [
   { id: 'knowledge', label: 'Kiến thức', Icon: BookOpen },
+  { id: 'review', label: 'Rà soát', Icon: AlertTriangle },
   { id: 'unknown', label: 'Chưa biết', Icon: HelpCircle },
   { id: 'history', label: 'Lịch sử', Icon: Clock3 },
 ];
@@ -59,6 +61,10 @@ export default function LearningManager({
   learned = [],
   unknown = [],
   history = [],
+  reviewProposals = [],
+  onResolveReview,
+  onLoadVersions,
+  onRestoreVersion,
   learningCount = 0,
   originalCount = 0,
   exportReview = null,
@@ -95,6 +101,9 @@ export default function LearningManager({
   const [pageHasMore, setPageHasMore] = useState(false);
   const [pageLoading, setPageLoading] = useState(false);
   const [pageError, setPageError] = useState('');
+  const [versionRecords, setVersionRecords] = useState({});
+  const [versionLoading, setVersionLoading] = useState({});
+  const [versionErrors, setVersionErrors] = useState({});
   const pageRequestRef = useRef(0);
   const PAGE_SIZE = 50;
 
@@ -145,7 +154,7 @@ export default function LearningManager({
   const filtered = useMemo(() => {
     if (onLoadPage) return pageRecords;
 
-    const normalizedQuery = normalizeVietnamese(query);
+    const normalizedQuery = normalizeSearchText(query);
     if (!normalizedQuery) return learned;
 
     return learned.filter((item) => {
@@ -155,7 +164,7 @@ export default function LearningManager({
         ...(Array.isArray(item.keywords) ? item.keywords : []),
       ].join(' ');
 
-      return normalizeVietnamese(searchableText).includes(normalizedQuery);
+      return normalizeSearchText(searchableText).includes(normalizedQuery);
     });
   }, [learned, query, onLoadPage, pageRecords]);
 
@@ -190,6 +199,27 @@ export default function LearningManager({
   const removeEmbeddingModel = async () => {
     if (window.confirm('Gỡ mô hình embedding và chỉ mục vector pretrained? Kiến thức của bạn vẫn được giữ nguyên.')) {
       await onRemoveEmbeddingModel?.();
+    }
+  };
+
+  const toggleVersions = async (recordId) => {
+    if (versionRecords[recordId]) {
+      setVersionRecords((current) => ({ ...current, [recordId]: null }));
+      return;
+    }
+    if (!onLoadVersions) return;
+    setVersionLoading((current) => ({ ...current, [recordId]: true }));
+    setVersionErrors((current) => ({ ...current, [recordId]: '' }));
+    try {
+      const versions = await onLoadVersions(recordId);
+      setVersionRecords((current) => ({ ...current, [recordId]: versions }));
+    } catch (error) {
+      setVersionErrors((current) => ({
+        ...current,
+        [recordId]: error instanceof Error ? error.message : 'Không tải được lịch sử phiên bản.',
+      }));
+    } finally {
+      setVersionLoading((current) => ({ ...current, [recordId]: false }));
     }
   };
 
@@ -228,7 +258,7 @@ export default function LearningManager({
 
         <nav
           aria-label="Các mục quản lý học tập"
-          className="grid grid-cols-3 gap-1 border-b bg-white p-2 sm:gap-2 sm:p-3"
+          className="grid grid-cols-4 gap-1 border-b bg-white p-2 sm:gap-2 sm:p-3"
         >
           {TABS.map(({ id, label, Icon }) => (
             <button
@@ -251,6 +281,8 @@ export default function LearningManager({
               <span className="shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] sm:px-2 sm:text-xs">
                 {id === 'knowledge'
                   ? (learnedTotal ?? learned.length)
+                  : id === 'review'
+                    ? reviewProposals.length
                   : id === 'unknown'
                     ? unknown.length
                     : history.length}
@@ -470,6 +502,54 @@ export default function LearningManager({
                           </div>
                         </div>
                       )}
+                      <div className="mt-3 border-t pt-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleVersions(item.id)}
+                          disabled={!onLoadVersions || versionLoading[item.id]}
+                          className="rounded-lg border px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-50"
+                        >
+                          {versionLoading[item.id]
+                            ? 'Đang tải phiên bản…'
+                            : versionRecords[item.id]
+                              ? 'Ẩn lịch sử phiên bản'
+                              : 'Lịch sử phiên bản'}
+                        </button>
+                        {versionErrors[item.id] && <p role="alert" className="mt-2 text-xs text-red-700">{versionErrors[item.id]}</p>}
+                        {versionRecords[item.id] && (
+                          <ol className="mt-3 space-y-2">
+                            {versionRecords[item.id].map((version) => (
+                              <li key={version.versionId} className="rounded-lg bg-slate-50 p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <span className="font-semibold text-slate-700">
+                                    {version.status === 'active' ? 'Phiên bản hiện hành' : 'Phiên bản cũ'}
+                                  </span>
+                                  <time className="text-slate-500">{formatDate(version.createdAt)}</time>
+                                </div>
+                                <p className="mt-2 text-sm font-medium">{version.content.question}</p>
+                                <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{version.content.answer}</p>
+                                {version.status !== 'active' && onRestoreVersion && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      if (window.confirm('Khôi phục nội dung này thành một phiên bản mới? Các phiên bản hiện có vẫn được giữ lại.')) {
+                                        const restored = await onRestoreVersion(version);
+                                        if (restored) {
+                                          const versions = await onLoadVersions(item.id);
+                                          setVersionRecords((current) => ({ ...current, [item.id]: versions }));
+                                        }
+                                      }
+                                    }}
+                                    className="mt-2 rounded-lg border px-3 py-1.5 text-xs font-semibold text-blue-700"
+                                  >
+                                    Khôi phục phiên bản này
+                                  </button>
+                                )}
+                              </li>
+                            ))}
+                          </ol>
+                        )}
+                      </div>
                     </article>
                   ))}
                 </div>
@@ -505,6 +585,51 @@ export default function LearningManager({
                 </button>
               </div>
             </>
+          )}
+
+          {tab === 'review' && (
+            <div className="space-y-3">
+              {reviewProposals.length ? reviewProposals.map((proposal) => (
+                <article key={proposal.proposalId} className="rounded-xl border bg-white p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-semibold text-slate-900">Đề xuất cập nhật knowledge</h3>
+                    <span className="text-xs text-slate-500">{formatDate(proposal.createdAt)}</span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Mức tương đồng: {Number.isFinite(proposal.similarity) ? Math.round(proposal.similarity * 100) + '%' : 'chưa xác định'}
+                  </p>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    <section className="rounded-lg bg-slate-50 p-3">
+                      <h4 className="text-xs font-bold uppercase text-slate-500">Đang lưu</h4>
+                      <p className="mt-2 text-sm font-semibold">{proposal.originalRecord.question}</p>
+                      <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{proposal.originalRecord.answer}</p>
+                    </section>
+                    <section className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                      <h4 className="text-xs font-bold uppercase text-amber-800">Đề xuất</h4>
+                      <p className="mt-2 text-sm font-semibold">{proposal.proposedRecord.question}</p>
+                      <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700">{proposal.proposedRecord.answer}</p>
+                    </section>
+                  </div>
+                  <div className="mt-3 flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onResolveReview?.(proposal.proposalId, 'reject')}
+                      className="rounded-lg border px-3 py-2 text-xs font-semibold text-slate-700"
+                    >
+                      Từ chối
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResolveReview?.(proposal.proposalId, 'accept')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white"
+                    >
+                      <Check size={14} />
+                      Chấp thuận phiên bản mới
+                    </button>
+                  </div>
+                </article>
+              )) : <EmptyState>Không có đề xuất nào đang chờ rà soát.</EmptyState>}
+            </div>
           )}
 
           {tab === 'unknown' && (
