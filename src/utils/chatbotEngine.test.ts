@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import trafficSafetyData from '../data/demi-knowledge.json' with {
+import demiKnowledgeData from '../data/demi-knowledge.json' with {
   type: 'json',
 };
 import {
@@ -19,7 +19,7 @@ import {
   areQuestionsCompatible,
 } from './chatbotEngine.js';
 
-const { qaData, suggestedQuestions } = trafficSafetyData;
+const { qaData, suggestedQuestions } = demiKnowledgeData;
 
 function assertUniqueIds<T extends { id: string }>(items: readonly T[]) {
   assert.equal(new Set(items.map(({ id }) => id)).size, items.length);
@@ -199,7 +199,7 @@ test('legal dataset contains corrected age, document and child passenger rules',
   assert.match(childFront.answer, /Chỉ trẻ em dưới 06 tuổi thuộc ngoại lệ được chở ngồi phía trước/);
   assert.doesNotMatch(childFront.answer, /trẻ em dưới 06 tuổi ngồi phía trước bị phạt/);
   assert.match(carChild.answer, /15\/08\/2026/);
-  assert.ok(trafficSafetyData.legalSources.some((source) => source.id === 'decree-238-2026'));
+  assert.ok(demiKnowledgeData.legalSources.some((source) => source.id === 'decree-238-2026'));
   const alcohol = qaData.find((entry) => entry.id === 'alcohol');
   const speeding = qaData.find((entry) => entry.id === 'speeding');
   const wrongWay = qaData.find((entry) => entry.id === 'wrong-way');
