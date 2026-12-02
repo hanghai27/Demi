@@ -1136,6 +1136,16 @@ export default function App() {
     if (llmClientRef.current && llmState.status === 'generating') {
       llmClientRef.current.stop().catch(() => {});
       setLLMState((current) => ({ ...current, status: 'loaded' }));
+      llmIdleTimerRef.current = setTimeout(async () => {
+        try {
+          await llmClientRef.current?.unload();
+          setLLMState((current) => current.status === 'loaded'
+            ? { ...current, status: 'not-loaded', progress: null }
+            : current);
+        } catch (error) {
+          console.warn('Demi: không thể tự giải phóng mô hình sau khi dừng.', error);
+        }
+      }, LLM_IDLE_UNLOAD_MS);
     }
     activeBotIdRef.current = null;
     setIsTyping(false);
