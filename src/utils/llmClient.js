@@ -1,4 +1,4 @@
-export function createLLMClient({ onToken, onProgress, onStatus } = {}) {
+export function createLLMClient({ onToken, onProgress } = {}) {
   let worker = null;
   let nextRequestId = 0;
   const pending = new Map();
@@ -22,7 +22,6 @@ export function createLLMClient({ onToken, onProgress, onStatus } = {}) {
       if (['loaded', 'complete', 'stopped', 'unloaded', 'cache-removed', 'status'].includes(message.type)) {
         pending.delete(message.requestId);
         item.resolve(message);
-        onStatus && onStatus(message);
       }
     });
     const fail = (message) => { rejectPending(new Error(message)); worker && worker.terminate(); worker = null; };
@@ -56,7 +55,6 @@ export function createLLMClient({ onToken, onProgress, onStatus } = {}) {
       return result;
     },
     removeCache(modelId) { return request('remove-cache', { modelId }); },
-    status() { return request('status'); },
     dispose() { worker && worker.terminate(); worker = null; rejectPending(new Error('LLM Worker đã được đóng.')); },
   };
 }
