@@ -1,6 +1,6 @@
-# Demi — Trợ lý AI Offline đa lĩnh vực
+# Demi — Trợ lý AI đa lĩnh vực
 
-Demi là ứng dụng trợ lý AI ưu tiên chạy cục bộ trên trình duyệt. Dự án kết hợp bộ máy truy xuất kiến thức, tìm kiếm văn bản, tìm kiếm vector tùy chọn, kho kiến thức do người dùng quản lý và các gói kiến thức offline.
+Demi là ứng dụng trợ lý AI ưu tiên chạy cục bộ trên trình duyệt. Dự án kết hợp bộ máy truy xuất kiến thức, tìm kiếm văn bản, tìm kiếm vector tùy chọn, kho kiến thức do người dùng quản lý và các gói kiến thức .
 
 **Giới hạn minh bạch:** chatbotEngine là hệ thống truy xuất và xếp hạng câu trả lời từ dữ liệu đã có, không phải mô hình ngôn ngữ tổng quát được huấn luyện từ đầu. Khi chưa có nội dung phù hợp, Demi cần nói rõ chưa biết thay vì tự tạo sự thật. Muốn có khả năng sinh câu trả lời mở rộng, cần cài một mô hình ngôn ngữ cục bộ tương thích và tài nguyên phần cứng phù hợp; không có API cloud trong kiến trúc này.
 
@@ -59,7 +59,7 @@ Ví dụ:
 
 Kiến thức được lưu cục bộ trên trình duyệt hiện tại. Nó không tự động sửa repository và không đồng bộ sang thiết bị khác. Hãy dùng chức năng Export/Backup để sao lưu.
 
-## Gói kiến thức offline
+## Gói kiến thức 
 
 Một gói gồm manifest JSON và dữ liệu JSONL. Builder:
 
@@ -71,16 +71,16 @@ Mỗi bản ghi cần ID, nội dung, trạng thái xuất bản, provenance và
 
 ## Embedding pretrained
 
-Trong mục Học tập, người dùng có thể tải/cài mô hình embedding đa ngôn ngữ để tạo chỉ mục vector. Lần đầu tải mô hình cần kết nối mạng; sau khi cache hoàn tất, suy luận embedding có thể chạy offline. Đây là mô hình embedding phục vụ tìm kiếm, không phải mô hình hội thoại sinh văn bản.
+Trong mục Học tập, người dùng có thể tải/cài mô hình embedding đa ngôn ngữ để tạo chỉ mục vector. Lần đầu tải mô hình cần kết nối mạng; sau khi cache hoàn tất, suy luận embedding có thể chạy . Đây là mô hình embedding phục vụ tìm kiếm, không phải mô hình hội thoại sinh văn bản.
 
-## Riêng tư và giới hạn offline
+## Riêng tư và giới hạn 
 
 - Hội thoại và kiến thức cá nhân lưu trên thiết bị/trình duyệt.
 - Ứng dụng không gửi prompt tới dịch vụ AI cloud.
-- Một số tài nguyên (ví dụ model embedding) có thể cần tải lần đầu. Muốn xác minh offline thực tế, hãy tải/cài model trước, sau đó chặn mạng và kiểm thử.
+- Một số tài nguyên (ví dụ model embedding) có thể cần tải lần đầu. Muốn xác minh  thực tế, hãy tải/cài model trước, sau đó chặn mạng và kiểm thử.
 - Không dùng Google Fonts từ CDN trong trang khởi động; giao diện dùng font hệ thống/fallback để tránh phụ thuộc mạng.
 - Xóa dữ liệu trang web có thể làm mất kiến thức chưa backup.
-- Mức độ trả lời phụ thuộc nội dung trong các gói đã cài; “offline” không có nghĩa là biết toàn bộ kiến thức nhân loại.
+- Mức độ trả lời phụ thuộc nội dung trong các gói đã cài; “” không có nghĩa là biết toàn bộ kiến thức nhân loại.
 
 ## An toàn dữ liệu
 
