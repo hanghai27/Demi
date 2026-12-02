@@ -282,6 +282,7 @@ export default function LearningManager({
                   <span>Trạng thái: {({ 'not-loaded': 'Chưa nạp', loading: 'Đang nạp', loaded: 'Sẵn sàng', generating: 'Đang trả lời', removing: 'Đang gỡ', error: 'Có lỗi' })[llmState.status] || llmState.status}</span>
                   {llmState.device && <span>Backend: {llmState.device === 'webgpu' ? 'WebGPU' : 'WASM'}</span>}
                   {llmState.dtype && <span>Định dạng: {llmState.dtype}</span>}
+                  {llmState.cached !== null && <span>{llmState.cached ? 'Nguồn: cache trình duyệt' : 'Nguồn: tải mới'}</span>}
                 </div>
                 {llmState.progress && (
                   <div className="mt-3">
