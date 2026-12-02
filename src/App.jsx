@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import ChatSidebar from './components/ChatSidebar';
 import ChatWindow from './components/ChatWindow';
 import LearningManager from './components/LearningManager';
-import trafficSafetyData from './data/demi-knowledge.json' with {
+import demiKnowledgeData from './data/demi-knowledge.json' with {
   type: 'json',
 };
 import {
@@ -102,7 +102,7 @@ function downloadJsonFile(data, fileName) {
 export default function App() {
   const [messages, setMessages] = useState(() => loadChatHistory());
   const [knowledgeSnapshot, setKnowledgeSnapshot] = useState(() => {
-    return { data: trafficSafetyData, signature: JSON.stringify(trafficSafetyData) };
+    return { data: demiKnowledgeData, signature: JSON.stringify(demiKnowledgeData) };
   });
   const { data: knowledgeData, signature: baseDataSignature } =
     knowledgeSnapshot;
