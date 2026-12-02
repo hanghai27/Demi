@@ -63,7 +63,7 @@ export default function ChatWindow({
           </button>
 
           <h1 className="font-display truncate text-sm font-bold tracking-tight text-[#0B2545] sm:text-base">
-            Trợ lý AI An Toàn Giao Thông - Demi
+            Trợ lý AI Offline đa lĩnh vực - Demi
           </h1>
         </div>
 
@@ -137,7 +137,7 @@ export default function ChatWindow({
           role="status"
           className="border-b border-slate-200 bg-white px-4 py-2 text-xs text-slate-600 sm:px-6"
         >
-          Đang tải dữ liệu giao thông mới nhất...
+          Đang khởi tạo kho kiến thức offline...
         </p>
       )}
 
@@ -157,7 +157,7 @@ export default function ChatWindow({
             </div>
 
             <h2 className="font-display mt-5 text-2xl font-bold tracking-tight text-[#0B2545] sm:text-3xl [text-wrap:balance]">
-              Tôi có thể hỗ trợ gì về An toàn Giao thông?
+              Hôm nay mình có thể giúp gì cho bạn?
             </h2>
             <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-slate-600">
               Hỏi về quy định giao thông, mức phạt và kỹ năng an toàn. Gõ /help để xem lệnh học,
