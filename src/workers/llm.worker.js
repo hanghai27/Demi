@@ -35,7 +35,7 @@ function getMessages(payload) {
   }
   recent.reverse();
 
-  const context = Array.isArray(payload.context) ? payload.context.slice(0, 2) : [];
+  const context = Array.isArray(payload.context) ? payload.context.slice(0, 3) : [];
   const references = context.map((item, index) => {
     const title = typeof item.title === 'string' ? item.title.slice(0, 120) : 'Tài liệu ' + (index + 1);
     const content = typeof item.content === 'string' ? item.content.slice(0, 1200) : '';
