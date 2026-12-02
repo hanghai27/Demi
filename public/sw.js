@@ -81,20 +81,19 @@ self.addEventListener('fetch', (event) => {
 
   if (!STATIC_ASSET_PATTERN.test(requestUrl.pathname)) return;
 
-  event.respondWith((async () => {
-    const cache = await caches.open(CACHE_NAME);
-    const cached = await cache.match(request);
-    const network = fetch(request).then((response) => {
-      if (response.ok && response.type === 'basic') {
-        cache.put(request, response.clone()).catch(() => {});
-      }
-      return response;
-    });
-
-    if (cached) {
-      event.waitUntil(network.catch(() => {}));
-      return cached;
+  const cachePromise = caches.open(CACHE_NAME);
+  const updatePromise = cachePromise.then(async (cache) => {
+    const response = await fetch(request);
+    if (response.ok && response.type === 'basic') {
+      await cache.put(request, response.clone());
     }
-    return network;
-  })());
+    return response;
+  });
+
+  event.waitUntil(updatePromise.then(() => undefined).catch(() => undefined));
+  event.respondWith(cachePromise.then(async (cache) => {
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    return updatePromise;
+  }));
 });
