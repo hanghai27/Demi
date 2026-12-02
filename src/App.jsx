@@ -492,7 +492,7 @@ export default function App() {
       const count = Number(loadLearningSettings().learningCount);
       setLearningCount(Number.isSafeInteger(count) && count >= 0 ? count : 0);
       setExportReview(null);
-      appendBotReply('Đã khôi phục backup Demi thành công. Toàn bộ dữ liệu được nạp lại và vẫn hoạt động offline.');
+      appendBotReply('Đã khôi phục backup Demi thành công. Toàn bộ dữ liệu được nạp lại và vẫn có thể sử dụng khi không có kết nối mạng.');
     } catch (error) {
       appendBotReply(`Không nhập được backup: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`);
     } finally {
@@ -568,7 +568,7 @@ export default function App() {
       }
       const result = await searchClientRef.current.installPack(manifest, dataFile);
       appendBotReply(
-        `Đã cài gói kiến thức "${result.packId}" với ${result.written.toLocaleString('vi-VN')} bản ghi. Gói được lưu cục bộ và có thể tìm kiếm offline.`
+        `Đã cài gói kiến thức "${result.packId}" với ${result.written.toLocaleString('vi-VN')} bản ghi. Gói được lưu cục bộ và có thể tìm kiếm ngay trên thiết bị.`
       );
     } catch (error) {
       appendBotReply(
