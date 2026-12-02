@@ -1067,7 +1067,7 @@ export default function App() {
     setLLMState((current) => ({ ...current, status: 'removing', error: '', progress: null }));
     try {
       await client.unload();
-      const result = await client.removeCache(DEFAULT_LLM_MODEL_ID);
+      await client.removeCache(DEFAULT_LLM_MODEL_ID);
       setLLMState({
         status: 'not-loaded',
         progress: null,
@@ -1075,7 +1075,6 @@ export default function App() {
         modelId: DEFAULT_LLM_MODEL_ID,
         device: null,
         dtype: null,
-        removedFiles: result.result?.filesDeleted ?? null,
       });
     } catch (error) {
       setLLMState((current) => ({
