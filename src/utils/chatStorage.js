@@ -194,7 +194,7 @@ export function parseKnowledgeFile(jsonText) {
     !Array.isArray(parsed.qaData)
   ) {
     throw new Error(
-      'Tệp cần có cùng cấu trúc với trafficSafetyData.json.'
+      'Tệp cần có cùng cấu trúc với demi-knowledge.json.'
     );
   }
 
@@ -259,7 +259,7 @@ export function getKnowledgeOverrides(baseEntries, importedEntries) {
 
 export function createKnowledgeExport(baseData, customEntries) {
   if (!baseData || !Array.isArray(baseData.qaData)) {
-    throw new Error('Dữ liệu gốc không có cấu trúc trafficSafetyData.json.');
+    throw new Error('Dữ liệu gốc không có cấu trúc demi-knowledge.json.');
   }
 
   return {
