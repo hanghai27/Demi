@@ -35,7 +35,7 @@ export default function ChatSidebar({
                 Demi AI
               </div>
               <div className="text-[11px] text-slate-300">
-                An Toàn Giao Thông
+                Trợ lý AI đa lĩnh vực
               </div>
             </div>
           </div>
