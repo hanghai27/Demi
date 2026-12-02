@@ -253,6 +253,16 @@ export default function App() {
     if (llmClientRef.current && llmState.status === 'generating') {
       llmClientRef.current.stop().catch(() => {});
       setLLMState((current) => ({ ...current, status: 'loaded' }));
+      llmIdleTimerRef.current = setTimeout(async () => {
+        try {
+          await llmClientRef.current?.unload();
+          setLLMState((current) => current.status === 'loaded'
+            ? { ...current, status: 'not-loaded', progress: null }
+            : current);
+        } catch (error) {
+          console.warn('Demi: không thể tự giải phóng mô hình khi rảnh.', error);
+        }
+      }, LLM_IDLE_UNLOAD_MS);
     }
     const activeId = activeBotIdRef.current;
     if (activeId) {
@@ -1008,6 +1018,17 @@ export default function App() {
         device: result.device,
         dtype: result.dtype,
       });
+      if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
+      llmIdleTimerRef.current = setTimeout(async () => {
+        try {
+          await llmClientRef.current?.unload();
+          setLLMState((current) => current.status === 'loaded'
+            ? { ...current, status: 'not-loaded', progress: null }
+            : current);
+        } catch (error) {
+          console.warn('Demi: không thể tự giải phóng mô hình khi rảnh.', error);
+        }
+      }, LLM_IDLE_UNLOAD_MS);
     } catch (error) {
       setLLMState((current) => ({
         ...current,
