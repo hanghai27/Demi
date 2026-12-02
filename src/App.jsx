@@ -905,10 +905,14 @@ export default function App() {
         setUnknownQuestions(loadUnknownQuestions());
       }
 
+      const isNonExactGeneralAnswer =
+        result.status === 'matched' &&
+        result.entry?.category === 'general' &&
+        result.score !== 1;
       const shouldUseLLM =
         llmState.status === 'loaded' &&
         result.status !== 'ambiguous' &&
-        (result.status === 'unknown' || (result.status === 'matched' && (result.score ?? 0) < 0.92));
+        (result.status === 'unknown' || isNonExactGeneralAnswer);
 
       if (!shouldUseLLM || !llmClientRef.current) {
         startTypewriterReply(
