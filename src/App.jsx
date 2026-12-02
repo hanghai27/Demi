@@ -838,9 +838,7 @@ export default function App() {
 
   const handleSendMessage = (rawText) => {
     const cleanText = rawText.trim();
-    if (!cleanText || isTyping || isStreaming || isDataLoading) {
-      return;
-    }
+    if (!cleanText || isTyping || isStreaming || isDataLoading) return;
 
     const userMsg = {
       id: `user-${Date.now()}`,
@@ -848,7 +846,6 @@ export default function App() {
       text: cleanText,
       time: formatMessageTime(new Date()),
     };
-
     setMessages((prev) => [...prev, userMsg]);
 
     const command = cleanText.match(/^\/([a-z]+)(?:\s|$)/i)?.[1]?.toLowerCase();
@@ -856,10 +853,9 @@ export default function App() {
       clearAllTimers();
       setIsTyping(false);
       setIsStreaming(false);
-
       if (command === 'help' || command === 'lenh') {
         appendBotReply(
-          'Lệnh hỗ trợ:\n/learn [câu hỏi] | [câu trả lời]\n/import — chọn demi-knowledge.json; đồng bộ kho cục bộ theo nội dung tệp\n/export — tải demi-knowledge.json gồm dữ liệu gốc và dữ liệu đã học\n\nDùng Export Backup / Import Backup trong mục Học tập để sao lưu hoặc khôi phục toàn bộ dữ liệu bằng một tệp JSON.\n/help — xem hướng dẫn\n\nDữ liệu /learn chỉ lưu trên trình duyệt hiện tại. Muốn cập nhật GitHub Pages, hãy /export, kiểm tra nội dung rồi đưa tệp vào dự án và deploy lại.'
+          'Lệnh hỗ trợ:\n/learn [câu hỏi] | [câu trả lời]\n/import — chọn demi-knowledge.json; đồng bộ kho kiến thức\n/export — tải dữ liệu kiến thức đã hợp nhất\n\nDùng mục Học tập để sao lưu hoặc khôi phục dữ liệu.\n/help — xem hướng dẫn\n\nDữ liệu /learn được lưu trong trình duyệt hiện tại. Muốn cập nhật dữ liệu đóng gói, hãy /export, kiểm tra nội dung rồi cập nhật dự án.'
         );
       } else if (command === 'learn') {
         handleLearnCommand(cleanText.slice(command.length + 1).trim());
@@ -873,18 +869,20 @@ export default function App() {
       return;
     }
 
+    if (llmIdleTimerRef.current) {
+      clearTimeout(llmIdleTimerRef.current);
+      llmIdleTimerRef.current = null;
+    }
     setIsTyping(true);
-
     clearAllTimers();
     thinkingTimerRef.current = setTimeout(async () => {
       let result;
-
       try {
         result = indexReadyRef.current && searchClientRef.current
           ? await searchClientRef.current.search(cleanText)
           : findBestAnswer(cleanText, await searchKnowledgeHybridCandidates(cleanText));
       } catch (error) {
-        console.warn('Demi: tìm kiếm IndexedDB/Worker thất bại, dùng phương án dự phòng.', error);
+        console.warn('Demi: tìm kiếm chỉ mục thất bại; đang dùng phương án dự phòng.', error);
         try {
           result = findBestAnswer(cleanText, await searchKnowledgeCandidates(cleanText));
         } catch {
@@ -896,11 +894,97 @@ export default function App() {
         recordUnknownQuestion(cleanText);
         setUnknownQuestions(loadUnknownQuestions());
       }
-      startTypewriterReply(
-        result.answer,
-        result.status === 'unknown' ? { unknownQuestion: cleanText } : {}
-      );
-    }, 550);
+
+      const shouldUseLLM =
+        llmState.status === 'loaded' &&
+        result.status !== 'ambiguous' &&
+        (result.status === 'unknown' || (result.status === 'matched' && (result.score ?? 0) < 0.92));
+
+      if (!shouldUseLLM || !llmClientRef.current) {
+        startTypewriterReply(
+          result.answer,
+          result.status === 'unknown' ? { unknownQuestion: cleanText } : {}
+        );
+        return;
+      }
+
+      const generationId = ++llmGenerationRef.current;
+      const botId = `bot-llm-${Date.now()}`;
+      activeBotIdRef.current = botId;
+      setIsTyping(false);
+      setIsStreaming(true);
+      setLLMState((current) => ({ ...current, status: 'generating', error: '' }));
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: botId,
+          sender: 'bot',
+          text: '',
+          time: formatMessageTime(new Date()),
+          isStreaming: true,
+          aiMode: 'llm',
+        },
+      ]);
+
+      try {
+        await llmClientRef.current.generate({
+          prompt: cleanText,
+          history: messages.slice(-6).map((message) => ({
+            role: message.sender === 'user' ? 'user' : 'assistant',
+            content: message.text,
+          })),
+          context: result.entry
+            ? [{
+                title: result.entry.question || result.entry.id || 'Kiến thức đã truy xuất',
+                content: result.entry.answer || '',
+              }]
+            : [],
+          maxNewTokens: 384,
+        }, {
+          onToken: (token) => {
+            if (generationId !== llmGenerationRef.current) return;
+            setMessages((prev) => prev.map((message) =>
+              message.id === botId
+                ? { ...message, text: message.text + token, isStreaming: true }
+                : message
+            ));
+          },
+        });
+
+        if (generationId !== llmGenerationRef.current) return;
+        setMessages((prev) => prev.map((message) =>
+          message.id === botId ? { ...message, isStreaming: false } : message
+        ));
+        activeBotIdRef.current = null;
+        setIsStreaming(false);
+        setLLMState((current) => ({ ...current, status: 'loaded' }));
+        llmIdleTimerRef.current = setTimeout(async () => {
+          try {
+            await llmClientRef.current?.unload();
+            setLLMState((current) => current.status === 'loaded'
+              ? { ...current, status: 'not-loaded', progress: null }
+              : current);
+          } catch (error) {
+            console.warn('Demi: không thể giải phóng bộ nhớ mô hình.', error);
+          }
+        }, LLM_IDLE_UNLOAD_MS);
+      } catch (error) {
+        if (generationId !== llmGenerationRef.current) return;
+        const message = error instanceof Error ? error.message : 'Lỗi suy luận không xác định.';
+        setMessages((prev) => prev.map((item) =>
+          item.id === botId
+            ? {
+                ...item,
+                text: item.text || 'Mô hình chưa thể tạo câu trả lời. ' + message,
+                isStreaming: false,
+              }
+            : item
+        ));
+        activeBotIdRef.current = null;
+        setIsStreaming(false);
+        setLLMState((current) => ({ ...current, status: 'error', error: message }));
+      }
+    }, 250);
   };
 
   const handleLoadLLM = async () => {
