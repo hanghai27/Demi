@@ -12,6 +12,8 @@ import {
   extractKeywords,
   calculateLevenshtein,
   calculateSimilarity,
+  calculateCharacterSimilarity,
+  extractCharacterNgrams,
   learnFromCommand,
   findBestAnswer,
   areQuestionsCompatible,
@@ -91,10 +93,15 @@ test('getNextStreamIndex advances and clamps to the text length', () => {
   assert.equal(getNextStreamIndex(0, 0, 3), 0);
 });
 
-test('extractKeywords keeps legal negatives and useful Vietnamese phrases', () => {
+test('extractKeywords tokenizes Unicode words without fixed compound phrases', () => {
   const keys = extractKeywords('Xe máy không được vượt đèn đỏ khi chưa đủ tuổi');
-  assert.ok(keys.includes('xe may'));
-  assert.ok(keys.includes('vuot den do'));
+  assert.ok(keys.includes('xe'));
+  assert.ok(keys.includes('may'));
+  assert.ok(keys.includes('vuot'));
+  assert.ok(keys.includes('den'));
+  assert.ok(keys.includes('do'));
+  assert.ok(!keys.includes('xe may'));
+  assert.ok(!keys.includes('vuot den do'));
   assert.ok(keys.includes('khong'));
   assert.ok(keys.includes('duoc'));
   assert.ok(keys.includes('chua'));
@@ -258,4 +265,10 @@ test('learn command accepts answers without a source and marks them as user-prov
 test('normalized identical questions receive an exact similarity score', () => {
   assert.equal(calculateSimilarity('Câu hỏi mẫu!', 'câu hỏi mẫu'), 1);
   assert.equal(calculateSimilarity('  câu   hỏi mẫu  ', 'CÂU HỎI MẪU?'), 1);
+});
+
+test('character n-grams compare general vocabulary without domain dictionaries', () => {
+  assert.ok(extractCharacterNgrams('lập trình JavaScript').length > 0);
+  assert.ok(calculateCharacterSimilarity('lập trình JavaScript', 'học JavaScript lập trình') > 0.2);
+  assert.ok(calculateSimilarity('giải thích thuật toán sắp xếp', 'hãy giải thích cách sắp xếp thuật toán') > 0.2);
 });
