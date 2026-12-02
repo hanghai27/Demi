@@ -29,36 +29,6 @@
       "id": "sug-phone",
       "topic": "Thiết bị di động",
       "question": "Dùng điện thoại khi lái xe bị phạt sao?"
-    },
-    {
-      "id": "sug-programming",
-      "topic": "Lập trình",
-      "question": "Demi có thể giúp tôi sửa lỗi code như thế nào?"
-    },
-    {
-      "id": "sug-learning",
-      "topic": "Học tập",
-      "question": "Hãy giúp tôi lập lộ trình học một kỹ năng mới."
-    },
-    {
-      "id": "sug-writing",
-      "topic": "Viết nội dung",
-      "question": "Bạn có thể giúp tôi viết và chỉnh sửa văn bản không?"
-    },
-    {
-      "id": "sug-translation",
-      "topic": "Dịch thuật",
-      "question": "Bạn có thể hỗ trợ dịch thuật như thế nào?"
-    },
-    {
-      "id": "sug-capabilities",
-      "topic": "Khả năng AI",
-      "question": "Demi có thể hỗ trợ những lĩnh vực nào?"
-    },
-    {
-      "id": "sug-offline",
-      "topic": "Chế độ offline",
-      "question": "Dữ liệu trò chuyện của Demi được xử lý ở đâu?"
     }
   ],
   "legalSources": [
@@ -105,7 +75,7 @@
         "chào demi",
         "bắt đầu"
       ],
-      "answer": "Xin chào! Mình là Demi, trợ lý AI offline đa lĩnh vực. Bạn có thể hỏi về lập trình, học tập, viết nội dung, dịch thuật, kiến thức phổ thông, tư duy ý tưởng và các chủ đề khác trong kho kiến thức đã cài. Mình cũng giữ lại bộ kiến thức an toàn giao thông như một lĩnh vực chuyên biệt. Gõ /help để xem lệnh."
+      "answer": "Xin chào! Mình là Demi, trợ lý thông tin an toàn giao thông. Bạn có thể hỏi về mức phạt, nồng độ cồn, mũ bảo hiểm, độ tuổi và giấy phép lái xe, tốc độ, đèn tín hiệu, tai nạn hoặc kỹ năng đi đường. Gõ /help để xem lệnh học, nhập và xuất dữ liệu."
     },
     {
       "id": "helmet",
@@ -328,117 +298,6 @@
         "phạt ô tô không có ghế trẻ em"
       ],
       "answer": "Quy định áp dụng từ 01/07/2026 đối với ô tô chở trẻ em dưới 10 tuổi và chiều cao dưới 1,35 mét:\n• Người lái xe không được cho trẻ ngồi cùng hàng ghế với mình, trừ ô tô chỉ có một hàng ghế.\n• Người lái xe phải sử dụng và hướng dẫn sử dụng thiết bị an toàn phù hợp cho trẻ em; ngoại lệ đối với xe ô tô kinh doanh vận tải hành khách.\nTheo Nghị định 238/2026/NĐ-CP, có hiệu lực từ 15/08/2026:\n• Không sử dụng thiết bị an toàn phù hợp cho trẻ em (trừ xe ô tô kinh doanh vận tải hành khách): phạt cảnh cáo.\n• Chở trẻ em thuộc nhóm tuổi/chiều cao nêu trên ngồi cùng hàng ghế với người lái (trừ ô tô chỉ có một hàng ghế): phạt 800.000–1.000.000 đồng.\nHai hành vi và hai cách xử lý trên cần được phân biệt; không gộp thành một mức phạt duy nhất."
-    },
-    {
-      "id": "general-capabilities",
-      "keywords": [
-        "bạn làm được gì",
-        "khả năng của demi",
-        "giới thiệu demi"
-      ],
-      "answer": "Mình là Demi, trợ lý AI offline đa lĩnh vực. Mình có thể tra cứu kho kiến thức đã cài, giải thích khái niệm, hỗ trợ lập trình, viết và biên tập nội dung, dịch thuật, học tập, tư duy ý tưởng và thực hiện phép tính cơ bản. Khả năng trả lời phụ thuộc vào kiến thức có sẵn và mô hình ngôn ngữ được cài trên thiết bị.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
-    },
-    {
-      "id": "programming-help",
-      "keywords": [
-        "hỗ trợ lập trình",
-        "viết code",
-        "debug code",
-        "sửa lỗi lập trình"
-      ],
-      "answer": "Mình có thể hỗ trợ phân tích lỗi, giải thích mã nguồn, đề xuất thuật toán và viết ví dụ. Hãy gửi ngôn ngữ lập trình, đoạn mã liên quan, thông báo lỗi đầy đủ và kết quả bạn mong muốn. Với dự án lớn, hãy cung cấp cấu trúc thư mục và các tệp liên quan để mình tránh suy đoán.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
-    },
-    {
-      "id": "explain-concept",
-      "keywords": [
-        "giải thích khái niệm",
-        "giải thích một vấn đề",
-        "giải thích dễ hiểu"
-      ],
-      "answer": "Mình có thể trình bày một khái niệm theo từng bước: định nghĩa, cách hoạt động, ví dụ, ưu nhược điểm và các lỗi thường gặp. Hãy nêu chủ đề và mức độ mong muốn (cơ bản, trung cấp hoặc chuyên sâu).",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
-    },
-    {
-      "id": "writing-support",
-      "keywords": [
-        "viết nội dung",
-        "soạn văn bản",
-        "viết email",
-        "chỉnh sửa văn bản"
-      ],
-      "answer": "Mình có thể hỗ trợ lập dàn ý, viết bản nháp, sửa lỗi chính tả, cải thiện cấu trúc và điều chỉnh giọng văn. Hãy cho biết mục đích, người đọc và độ dài mong muốn; nên kiểm tra lại thông tin quan trọng trước khi sử dụng.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
-    },
-    {
-      "id": "translation-support",
-      "keywords": [
-        "dịch thuật",
-        "dịch tiếng anh",
-        "dịch sang tiếng việt",
-        "translate"
-      ],
-      "answer": "Mình có thể hỗ trợ dịch và giải thích cách dùng từ. Hãy gửi nội dung, ngôn ngữ nguồn và ngôn ngữ đích. Với thuật ngữ chuyên ngành, tên riêng hoặc văn bản pháp lý, cần rà soát ngữ cảnh để tránh dịch sai nghĩa.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
-    },
-    {
-      "id": "learning-support",
-      "keywords": [
-        "học tập",
-        "lập kế hoạch học",
-        "học một kỹ năng"
-      ],
-      "answer": "Mình có thể giúp chia mục tiêu thành lộ trình, bài học nhỏ, ví dụ thực hành và câu hỏi ôn tập. Hãy bắt đầu bằng kỹ năng bạn muốn học và thời gian có thể dành mỗi ngày.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
-    },
-    {
-      "id": "brainstorming",
-      "keywords": [
-        "gợi ý ý tưởng",
-        "brainstorm",
-        "lên ý tưởng dự án"
-      ],
-      "answer": "Mình có thể đề xuất nhiều hướng tiếp cận, so sánh ưu nhược điểm và giúp biến ý tưởng thành kế hoạch thực hiện. Hãy mô tả mục tiêu, đối tượng sử dụng và các giới hạn của dự án.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
-    },
-    {
-      "id": "offline-privacy",
-      "keywords": [
-        "demi có offline không",
-        "dữ liệu có gửi lên mạng không",
-        "quyền riêng tư demi"
-      ],
-      "answer": "Demi được thiết kế ưu tiên xử lý cục bộ: hội thoại và kiến thức cá nhân được lưu trong bộ nhớ trình duyệt/thiết bị. Một số mô hình ngôn ngữ hoặc embedding có thể cần tải lần đầu; sau khi tải và cache thành công, suy luận có thể chạy offline. Hãy kiểm tra trạng thái model và quyền mạng của trình duyệt để xác nhận chế độ offline.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
-    },
-    {
-      "id": "basic-math",
-      "keywords": [
-        "tính toán cơ bản",
-        "giúp tôi tính",
-        "phép tính"
-      ],
-      "answer": "Mình có thể hỗ trợ phép tính và trình bày từng bước. Hãy gửi biểu thức hoặc bài toán cụ thể; với kết quả quan trọng, nên kiểm tra lại bằng công cụ tính toán độc lập.",
-      "status": "approved",
-      "category": "general",
-      "source": "bundled_general_knowledge"
     }
   ]
 }
