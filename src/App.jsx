@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import ChatSidebar from './components/ChatSidebar';
 import ChatWindow from './components/ChatWindow';
 import LearningManager from './components/LearningManager';
-import trafficSafetyData from './data/trafficSafetyData.json' with {
+import trafficSafetyData from './data/demi-knowledge.json' with {
   type: 'json',
 };
 import {
