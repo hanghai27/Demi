@@ -151,6 +151,7 @@ try {
       vectorSearchScores: vectorResults.map((item) => item.score),
     };
   });
+  if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
   assert.equal(offline.available, true, 'Cached model must load with all external network requests blocked');
   assert.deepEqual(offline.dimensions, [384, 384]);
   assert.equal(offline.vectorSearchIds[0], 'helmet-rule-1',
