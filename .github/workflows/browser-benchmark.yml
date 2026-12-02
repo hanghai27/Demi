@@ -32,7 +32,7 @@ jobs:
         run: npm ci --no-audit --no-fund --legacy-peer-deps
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
-      - name: Verify pretrained multilingual embeddings online and offline in Chromium
+      - name: Verify pretrained multilingual embeddings with and without network access in Chromium
         run: npm run test:embedding:browser
       - name: Run real-browser IndexedDB benchmark
         env:
