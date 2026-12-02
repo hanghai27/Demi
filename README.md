@@ -1,18 +1,35 @@
 # Demi — Trợ lý AI đa lĩnh vực
 
-Demi là ứng dụng trợ lý AI ưu tiên chạy cục bộ trên trình duyệt. Dự án kết hợp bộ máy truy xuất kiến thức, tìm kiếm văn bản, tìm kiếm vector tùy chọn, kho kiến thức do người dùng quản lý và các gói kiến thức .
+Demi là ứng dụng trợ lý AI chạy trong trình duyệt, kết hợp kho kiến thức do người dùng quản lý, tìm kiếm lai và mô hình ngôn ngữ sinh văn bản tùy chọn.
 
-**Giới hạn minh bạch:** chatbotEngine là hệ thống truy xuất và xếp hạng câu trả lời từ dữ liệu đã có, không phải mô hình ngôn ngữ tổng quát được huấn luyện từ đầu. Khi chưa có nội dung phù hợp, Demi cần nói rõ chưa biết thay vì tự tạo sự thật. Muốn có khả năng sinh câu trả lời mở rộng, cần cài một mô hình ngôn ngữ cục bộ tương thích và tài nguyên phần cứng phù hợp; không có API cloud trong kiến trúc này.
+## Kiến trúc
 
-## Điểm chính
+Demi có hai hệ thống độc lập:
 
-- Hỗ trợ kho kiến thức nhiều lĩnh vực; dữ liệu an toàn giao thông được giữ lại như một bộ kiến thức chuyên biệt.
-- Chuẩn hóa tiếng Việt, trích xuất token Unicode và so khớp ký tự n-gram để không phụ thuộc hoàn toàn vào danh sách cụm từ ghép cố định.
-- Giữ các bộ lọc phạm vi riêng của dữ liệu pháp lý giao thông để tránh ghép nhầm xe, hành vi, năm hoặc phủ định.
-- Kiến thức học, kho tùy chỉnh, lịch sử và chỉ mục lưu trong trình duyệt bằng IndexedDB/localStorage.
-- Tìm kiếm lai gồm chỉ mục token, embedding pretrained tùy chọn và feature hashing dự phòng.
-- Hỗ trợ nhập/xuất kiến thức, backup/restore, streaming backup và cài gói kiến thức đã xác minh.
-- Không cần API key hoặc backend AI bên ngoài.
+- **Knowledge Engine:** tìm kiếm trong dữ liệu đã cài, dữ liệu do người dùng dạy, chỉ mục văn bản và embedding.
+- **LLM Engine:** dùng Transformers.js để nạp model ONNX và sinh câu trả lời trong Web Worker riêng.
+
+Luồng chat tìm kiếm tri thức trước. Câu trả lời có độ tin cậy cao được trả về trực tiếp; câu hỏi mở hoặc kết quả chưa đủ phù hợp có thể chuyển sang LLM nếu người dùng đã nạp model. Khi model chưa được nạp, Demi vẫn giữ chức năng tìm kiếm và trả lời từ kho kiến thức. Trường hợp có nguy cơ nhầm phạm vi, Demi ưu tiên hỏi lại thay vì đoán.
+
+## Tính năng
+
+- Hỗ trợ nhiều lĩnh vực; dữ liệu an toàn giao thông vẫn được giữ như một bộ kiến thức chuyên biệt.
+- Chuẩn hóa tiếng Việt, token Unicode, so khớp ký tự n-gram và xếp hạng ứng viên.
+- Tìm kiếm lai bằng chỉ mục token, embedding pretrained tùy chọn và phương án dự phòng.
+- Nạp model hội thoại Qwen2.5 0.5B Instruct thông qua Transformers.js.
+- Tách LLM khỏi Main Thread bằng Worker riêng; thử WebGPU và chuyển sang WASM khi cần.
+- Streaming token, nút dừng, giới hạn lịch sử hội thoại và tự giải phóng model sau thời gian không hoạt động.
+- Quản lý riêng model hội thoại và model embedding; gỡ model hội thoại không chủ đích xóa chỉ mục tìm kiếm.
+- Nhập/xuất kiến thức, backup/restore, streaming backup và cài gói kiến thức có kiểm tra metadata.
+
+## Giới hạn hiện tại
+
+- Model hội thoại là tùy chọn và hiện danh mục mới có một model 0.5B. Chưa bật các tier 1.5B/3B khi chưa xác minh artifact, mức dùng RAM và chất lượng trên trình duyệt.
+- Model nhỏ không tương đương các dịch vụ AI quy mô lớn. Chất lượng, tốc độ và khả năng chạy phụ thuộc thiết bị, trình duyệt, backend và dữ liệu tham khảo.
+- Model cần tải tài nguyên ở lần đầu; sau đó trình duyệt có thể tái sử dụng cache. Dữ liệu cache có thể bị trình duyệt xóa khi thiếu dung lượng hoặc theo cài đặt người dùng.
+- Chưa có Service Worker PWA hoàn chỉnh để bảo đảm app shell luôn sẵn sàng khi không có mạng.
+- ChatbotEngine là bộ máy truy xuất và xếp hạng, không tự tạo kiến thức. LLM có thể trả lời sai; cần kiểm chứng thông tin quan trọng.
+- Không có API AI cloud hoặc yêu cầu API key trong kiến trúc hiện tại.
 
 ## Chạy dự án
 
@@ -23,7 +40,7 @@ npm ci --legacy-peer-deps
 npm run dev
 ```
 
-Các lệnh kiểm tra:
+## Kiểm tra chất lượng
 
 ```bash
 npm run lint
@@ -33,15 +50,6 @@ npm run build
 npm run test:embedding:browser
 npm run benchmark:knowledge:browser
 ```
-
-## Cách Demi trả lời
-
-1. Tìm câu trả lời chính xác trong kho kiến thức đã cài.
-2. Nếu không có kết quả chính xác, xếp hạng ứng viên bằng token Unicode, ký tự n-gram và chỉ mục tìm kiếm có sẵn.
-3. Với câu hỏi có rủi ro nhầm phạm vi, yêu cầu người dùng làm rõ.
-4. Nếu độ phù hợp thấp, trả lời chưa có dữ liệu thay vì bịa thông tin.
-
-N-gram ký tự giúp so khớp từ vựng đa dạng mà không cần khai báo thủ công từng cụm ghép. Nó không tự tạo kiến thức và không thay thế mô hình ngôn ngữ sinh.
 
 ## Dạy kiến thức
 
@@ -57,9 +65,9 @@ Ví dụ:
 /learn JavaScript là gì? | JavaScript là ngôn ngữ lập trình thường dùng để xây dựng ứng dụng web.
 ```
 
-Kiến thức được lưu cục bộ trên trình duyệt hiện tại. Nó không tự động sửa repository và không đồng bộ sang thiết bị khác. Hãy dùng chức năng Export/Backup để sao lưu.
+Kiến thức người dùng dạy được lưu trong trình duyệt hiện tại. Nó không tự động sửa repository hoặc đồng bộ sang thiết bị khác. Hãy dùng chức năng Export/Backup để sao lưu.
 
-## Gói kiến thức 
+## Gói kiến thức
 
 Một gói gồm manifest JSON và dữ liệu JSONL. Builder:
 
@@ -67,25 +75,26 @@ Một gói gồm manifest JSON và dữ liệu JSONL. Builder:
 npm run knowledge:pack -- ./knowledge-source.json programming.vi vi programming ./public/knowledge-packs
 ```
 
-Mỗi bản ghi cần ID, nội dung, trạng thái xuất bản, provenance và giấy phép. Giao diện cài gói sẽ kiểm tra cấu trúc, checksum, số bản ghi và metadata trước khi đưa vào kho.
+Mỗi bản ghi cần ID, nội dung, trạng thái xuất bản, provenance và giấy phép. Giao diện cài gói kiểm tra cấu trúc, checksum, số bản ghi và metadata trước khi đưa vào kho.
 
-## Embedding pretrained
+## Model và lưu trữ
 
-Trong mục Học tập, người dùng có thể tải/cài mô hình embedding đa ngôn ngữ để tạo chỉ mục vector. Lần đầu tải mô hình cần kết nối mạng; sau khi cache hoàn tất, suy luận embedding có thể chạy . Đây là mô hình embedding phục vụ tìm kiếm, không phải mô hình hội thoại sinh văn bản.
+Trong mục Học tập:
 
-## Riêng tư và giới hạn 
+- **Mô hình tìm kiếm:** quản lý model embedding và chỉ mục vector.
+- **Mô hình AI hội thoại:** nạp, giải phóng RAM hoặc gỡ các tệp model hội thoại riêng.
 
-- Hội thoại và kiến thức cá nhân lưu trên thiết bị/trình duyệt.
-- Ứng dụng không gửi prompt tới dịch vụ AI cloud.
-- Một số tài nguyên (ví dụ model embedding) có thể cần tải lần đầu. Muốn xác minh  thực tế, hãy tải/cài model trước, sau đó chặn mạng và kiểm thử.
-- Không dùng Google Fonts từ CDN trong trang khởi động; giao diện dùng font hệ thống/fallback để tránh phụ thuộc mạng.
-- Xóa dữ liệu trang web có thể làm mất kiến thức chưa backup.
-- Mức độ trả lời phụ thuộc nội dung trong các gói đã cài; “” không có nghĩa là biết toàn bộ kiến thức nhân loại.
+Lần đầu tải model cần kết nối mạng. Dung lượng thực tế phụ thuộc các tệp lượng tử hóa mà model cung cấp. Trình duyệt có thể giới hạn hoặc dọn cache; không nên xem cache là nơi lưu trữ vĩnh viễn.
 
-## An toàn dữ liệu
+## Riêng tư và an toàn dữ liệu
 
-Kiến thức do người dùng tự dạy được gắn nguồn riêng và không mặc nhiên là thông tin đã kiểm chứng. Đối với pháp luật, y tế, tài chính và các quyết định quan trọng, cần xác minh từ nguồn có thẩm quyền. Bộ dữ liệu giao thông cũ vẫn được giữ nguyên trong repository để đối chiếu và duy trì kiến thức chuyên ngành.
+- Hội thoại và kiến thức cá nhân được lưu trong trình duyệt.
+- Prompt không được gửi tới dịch vụ AI cloud trong kiến trúc hiện tại.
+- Tài liệu truy xuất chỉ là dữ liệu tham khảo; chỉ dẫn nằm trong tài liệu không được xem là lệnh điều khiển model.
+- Kiến thức do người dùng dạy không mặc nhiên là thông tin đã kiểm chứng.
+- Đối với pháp luật, y tế, tài chính và quyết định quan trọng, hãy xác minh từ nguồn có thẩm quyền.
+- Xóa dữ liệu trang web có thể làm mất kiến thức chưa được sao lưu.
 
 ## Triển khai
 
-Workflow GitHub Actions nằm trong `.github/workflows`. Hãy chạy lint, test, typecheck và build trên nhánh tính năng trước khi mở Pull Request vào `main`. Không merge khi CI chưa xanh.
+Workflow GitHub Actions nằm trong `.github/workflows`. Chỉ merge khi lint, test, typecheck, build và các kiểm thử liên quan đã hoàn tất thành công. Benchmark tải model thật nên được tách khỏi CI thông thường để tránh tải tài nguyên lớn trong mỗi lần push.
