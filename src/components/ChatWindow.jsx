@@ -127,7 +127,7 @@ export default function ChatWindow({
           role="alert"
           className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 sm:px-6"
         >
-          Không tải được dữ liệu mới nhất ({dataLoadError}). Đang dùng dữ liệu
+          Không tải được nguồn dữ liệu tùy chọn ({dataLoadError}). Đang dùng kho kiến thức
           được đóng gói trong ứng dụng.
         </p>
       )}
@@ -160,8 +160,7 @@ export default function ChatWindow({
               Hôm nay mình có thể giúp gì cho bạn?
             </h2>
             <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-slate-600">
-              Hỏi về quy định giao thông, mức phạt và kỹ năng an toàn. Gõ /help để xem lệnh học,
-              nhập hoặc xuất dữ liệu, hoặc dùng nút Import/Export phía trên.
+              Hỏi về lập trình, học tập, viết nội dung, dịch thuật, kiến thức phổ thông hoặc chủ đề bạn quan tâm. Gõ /help để xem lệnh học và quản lý kho kiến thức offline.
             </p>
 
             <div className="mt-8 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-2">
