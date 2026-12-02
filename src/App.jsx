@@ -243,6 +243,20 @@ export default function App() {
     saveChatHistory(messages);
   }, [messages, isStreaming]);
 
+  const scheduleLLMIdleUnload = useCallback(() => {
+    if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
+    llmIdleTimerRef.current = setTimeout(async () => {
+      try {
+        await llmClientRef.current?.unload();
+        setLLMState((current) => current.status === 'loaded'
+          ? { ...current, status: 'not-loaded', progress: null }
+          : current);
+      } catch (error) {
+        console.warn('Demi: không thể tự giải phóng bộ nhớ mô hình.', error);
+      }
+    }, LLM_IDLE_UNLOAD_MS);
+  }, []);
+
   const stopStreamingCleanly = useCallback(() => {
     clearAllTimers();
     llmGenerationRef.current += 1;
@@ -253,16 +267,7 @@ export default function App() {
     if (llmClientRef.current && llmState.status === 'generating') {
       llmClientRef.current.stop().catch(() => {});
       setLLMState((current) => ({ ...current, status: 'loaded' }));
-      llmIdleTimerRef.current = setTimeout(async () => {
-        try {
-          await llmClientRef.current?.unload();
-          setLLMState((current) => current.status === 'loaded'
-            ? { ...current, status: 'not-loaded', progress: null }
-            : current);
-        } catch (error) {
-          console.warn('Demi: không thể tự giải phóng mô hình khi rảnh.', error);
-        }
-      }, LLM_IDLE_UNLOAD_MS);
+      scheduleLLMIdleUnload();
     }
     const activeId = activeBotIdRef.current;
     if (activeId) {
@@ -275,7 +280,7 @@ export default function App() {
     }
     setIsTyping(false);
     setIsStreaming(false);
-  }, [clearAllTimers, llmState.status]);
+  }, [clearAllTimers, llmState.status, scheduleLLMIdleUnload]);
 
   const startTypewriterReply = useCallback(
     (fullText, metadata = {}) => {
@@ -983,16 +988,7 @@ export default function App() {
         activeBotIdRef.current = null;
         setIsStreaming(false);
         setLLMState((current) => ({ ...current, status: 'loaded' }));
-        llmIdleTimerRef.current = setTimeout(async () => {
-          try {
-            await llmClientRef.current?.unload();
-            setLLMState((current) => current.status === 'loaded'
-              ? { ...current, status: 'not-loaded', progress: null }
-              : current);
-          } catch (error) {
-            console.warn('Demi: không thể giải phóng bộ nhớ mô hình.', error);
-          }
-        }, LLM_IDLE_UNLOAD_MS);
+        scheduleLLMIdleUnload();
       } catch (error) {
         if (generationId !== llmGenerationRef.current) return;
         const message = error instanceof Error ? error.message : 'Lỗi suy luận không xác định.';
@@ -1033,17 +1029,7 @@ export default function App() {
         device: result.device,
         dtype: result.dtype,
       });
-      if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
-      llmIdleTimerRef.current = setTimeout(async () => {
-        try {
-          await llmClientRef.current?.unload();
-          setLLMState((current) => current.status === 'loaded'
-            ? { ...current, status: 'not-loaded', progress: null }
-            : current);
-        } catch (error) {
-          console.warn('Demi: không thể tự giải phóng mô hình khi rảnh.', error);
-        }
-      }, LLM_IDLE_UNLOAD_MS);
+      scheduleLLMIdleUnload();
     } catch (error) {
       setLLMState((current) => ({
         ...current,
@@ -1151,16 +1137,7 @@ export default function App() {
     if (llmClientRef.current && llmState.status === 'generating') {
       llmClientRef.current.stop().catch(() => {});
       setLLMState((current) => ({ ...current, status: 'loaded' }));
-      llmIdleTimerRef.current = setTimeout(async () => {
-        try {
-          await llmClientRef.current?.unload();
-          setLLMState((current) => current.status === 'loaded'
-            ? { ...current, status: 'not-loaded', progress: null }
-            : current);
-        } catch (error) {
-          console.warn('Demi: không thể tự giải phóng mô hình sau khi dừng.', error);
-        }
-      }, LLM_IDLE_UNLOAD_MS);
+      scheduleLLMIdleUnload();
     }
     activeBotIdRef.current = null;
     setIsTyping(false);
