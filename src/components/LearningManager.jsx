@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeVietnamese } from '../utils/chatbotEngine';
+import { LLM_MODEL_CATALOG } from '../llm/modelCatalog.js';
 import {
   BookOpen,
   Check,
@@ -265,8 +266,8 @@ export default function LearningManager({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <h3 className="text-sm font-semibold text-slate-800">Mô hình AI hội thoại</h3>
-                    <p className="mt-1 text-xs text-slate-600">Qwen2.5 0.5B Instruct · sinh câu trả lời · WebGPU hoặc WASM</p>
-                    <p className="mt-1 text-[11px] text-slate-500">Model chỉ được nạp khi bạn yêu cầu. Gỡ model không xóa kho kiến thức hay mô hình tìm kiếm.</p>
+                    <p className="mt-1 text-xs text-slate-600">{LLM_MODEL_CATALOG[0].label} · sinh câu trả lời · WebGPU hoặc WASM</p>
+                    <p className="mt-1 text-[11px] text-slate-500">{LLM_MODEL_CATALOG[0].description} Model chỉ được nạp khi bạn yêu cầu. Gỡ model không xóa kho kiến thức hay mô hình tìm kiếm.</p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {llmState.status === 'loaded' || llmState.status === 'generating' ? (
