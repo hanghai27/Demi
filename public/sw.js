@@ -23,6 +23,36 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data?.type !== 'PRECACHE_ASSETS' || !Array.isArray(event.data.urls)) return;
+
+  event.waitUntil((async () => {
+    const scopeUrl = new URL(self.registration.scope);
+    const cache = await caches.open(CACHE_NAME);
+    const urls = event.data.urls.slice(0, 100).filter((value) => {
+      try {
+        const url = new URL(value);
+        return url.origin === self.location.origin &&
+          url.pathname.startsWith(scopeUrl.pathname) &&
+          STATIC_ASSET_PATTERN.test(url.pathname);
+      } catch {
+        return false;
+      }
+    });
+
+    await Promise.all(urls.map(async (value) => {
+      try {
+        const response = await fetch(value);
+        if (response.ok && response.type === 'basic') {
+          await cache.put(value, response);
+        }
+      } catch {
+        // A failed asset fetch is retried naturally on the next page load.
+      }
+    }));
+  })());
+});
+
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
