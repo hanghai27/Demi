@@ -333,7 +333,7 @@ export function findBestAnswer(question, entries = [], options = {}) {
     // indistinguishable, so require two shared tokens unless the query itself
     // contains only one searchable token.
     const hasSemanticOverlap =
-      matchingKeywords.length >= Math.min(2, queryKeywords.length) ||
+      queryKeywords.length > 0 && matchingKeywords.length >= Math.min(2, queryKeywords.length) ||
       queryDimensions.actions.some((value) => entryDimensions.actions.includes(value)) ||
       queryDimensions.vehicles.some((value) => entryVehicles.includes(value));
 
