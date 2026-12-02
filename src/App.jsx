@@ -248,7 +248,7 @@ export default function App() {
     llmIdleTimerRef.current = setTimeout(async () => {
       try {
         await llmClientRef.current?.unload();
-        setLLMState((current) => current.status === 'loaded'
+        setLLMState((current) => ['loaded', 'error'].includes(current.status)
           ? { ...current, status: 'not-loaded', progress: null }
           : current);
       } catch (error) {
@@ -264,9 +264,11 @@ export default function App() {
       clearTimeout(llmIdleTimerRef.current);
       llmIdleTimerRef.current = null;
     }
-    if (llmClientRef.current && llmState.status === 'generating') {
-      llmClientRef.current.stop().catch(() => {});
-      setLLMState((current) => ({ ...current, status: 'loaded' }));
+    if (llmClientRef.current && ['loaded', 'generating'].includes(llmState.status)) {
+      if (llmState.status === 'generating') {
+        llmClientRef.current.stop().catch(() => {});
+        setLLMState((current) => ({ ...current, status: 'loaded' }));
+      }
       scheduleLLMIdleUnload();
     }
     const activeId = activeBotIdRef.current;
@@ -934,6 +936,9 @@ export default function App() {
           result.answer,
           result.status === 'unknown' ? { unknownQuestion: cleanText } : {}
         );
+        if (llmClientRef.current && llmState.status === 'loaded') {
+          scheduleLLMIdleUnload();
+        }
         return;
       }
 
@@ -1004,6 +1009,7 @@ export default function App() {
         activeBotIdRef.current = null;
         setIsStreaming(false);
         setLLMState((current) => ({ ...current, status: 'error', error: message }));
+        scheduleLLMIdleUnload();
       }
     }, 250);
   };
@@ -1134,9 +1140,11 @@ export default function App() {
     clearAllTimers();
     llmGenerationRef.current += 1;
     if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
-    if (llmClientRef.current && llmState.status === 'generating') {
-      llmClientRef.current.stop().catch(() => {});
-      setLLMState((current) => ({ ...current, status: 'loaded' }));
+    if (llmClientRef.current && ['loaded', 'generating', 'error'].includes(llmState.status)) {
+      if (llmState.status === 'generating') {
+        llmClientRef.current.stop().catch(() => {});
+        setLLMState((current) => ({ ...current, status: 'loaded' }));
+      }
       scheduleLLMIdleUnload();
     }
     activeBotIdRef.current = null;
