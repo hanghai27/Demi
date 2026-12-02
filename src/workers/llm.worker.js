@@ -157,8 +157,24 @@ self.addEventListener('message', async (event) => {
     else if (type === 'remove-cache') {
       const modelId = payload.modelId || activeModelId || DEFAULT_LLM_MODEL_ID;
       if (activeModelId === modelId) await unload();
-      const result = await ModelRegistry.clear_pipeline_cache('text-generation', modelId);
-      send(requestId, { type: 'cache-removed', result });
+      const dtypes = await ModelRegistry.get_available_dtypes(modelId).catch(() => []);
+      const variants = dtypes.length ? dtypes : [null];
+      const results = [];
+      for (const dtype of variants) {
+        results.push(await ModelRegistry.clear_pipeline_cache(
+          'text-generation',
+          modelId,
+          dtype ? { dtype } : {}
+        ));
+      }
+      send(requestId, {
+        type: 'cache-removed',
+        result: {
+          variants: results.length,
+          filesDeleted: results.reduce((sum, item) => sum + (item.filesDeleted || 0), 0),
+          details: results,
+        },
+      });
     }
     else if (type === 'status') send(requestId, { type: 'status', loaded: Boolean(generator), modelId: activeModelId, device: activeDevice, dtype: activeDtype });
   } catch (error) {
