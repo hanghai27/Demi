@@ -327,7 +327,7 @@ export function findBestAnswer(question, entries = [], options = {}) {
     const entryKeywords = [...new Set(keywords.flatMap(extractKeywords))];
     const matchingKeywords = queryKeywords.filter((keyword) => entryKeywords.includes(keyword));
     const keywordCoverage = matchingKeywords.length / Math.max(1, queryKeywords.length);
-    score = Math.max(score, score * 0.7 + keywordCoverage * 0.3);
+    score = Math.max(score, score * 0.4 + keywordCoverage * 0.6);
     const hasSemanticOverlap =
       matchingKeywords.length > 0 ||
       queryDimensions.actions.some((value) => entryDimensions.actions.includes(value)) ||
