@@ -1,4 +1,4 @@
-import { MessageSquarePlus, Plus, ShieldCheck, X } from 'lucide-react';
+import { MessageSquarePlus, Plus, Sparkles, X } from 'lucide-react';
 
 export default function ChatSidebar({
   onSelectQuestion,
@@ -28,7 +28,7 @@ export default function ChatSidebar({
               aria-hidden="true"
               className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500 text-[#071931]"
             >
-              <ShieldCheck className="h-5 w-5" />
+              <Sparkles className="h-5 w-5" />
             </span>
             <div>
               <div className="font-display text-base font-bold tracking-tight text-white">
