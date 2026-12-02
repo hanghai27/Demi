@@ -887,7 +887,7 @@ export default function App() {
     clearAllTimers();
     thinkingTimerRef.current = setTimeout(async () => {
       let result;
-      let retrievedContext = [];
+      let retrievedContext;
       try {
         if (indexReadyRef.current && searchClientRef.current) {
           const searchResult = await searchClientRef.current.searchDetailed(cleanText);
