@@ -17,7 +17,7 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
             const url = new URL(value);
             return url.origin === window.location.origin &&
               url.pathname.startsWith(basePath) &&
-              /\\.(?:js|css|mjs|wasm)$/i.test(url.pathname);
+              /\.(?:js|css|mjs|wasm)$/i.test(url.pathname);
           } catch {
             return false;
           }
