@@ -264,7 +264,7 @@ export default function App() {
       clearTimeout(llmIdleTimerRef.current);
       llmIdleTimerRef.current = null;
     }
-    if (llmClientRef.current && ['loaded', 'generating'].includes(llmState.status)) {
+    if (llmClientRef.current && ['loaded', 'generating', 'error'].includes(llmState.status)) {
       if (llmState.status === 'generating') {
         llmClientRef.current.stop().catch(() => {});
         setLLMState((current) => ({ ...current, status: 'loaded' }));
@@ -936,7 +936,7 @@ export default function App() {
           result.answer,
           result.status === 'unknown' ? { unknownQuestion: cleanText } : {}
         );
-        if (llmClientRef.current && llmState.status === 'loaded') {
+        if (llmClientRef.current && ['loaded', 'error'].includes(llmState.status)) {
           scheduleLLMIdleUnload();
         }
         return;
