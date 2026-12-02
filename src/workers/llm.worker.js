@@ -52,7 +52,13 @@ function getMessages(payload) {
 }
 
 async function chooseRuntime(modelId) {
-  const dtypes = await ModelRegistry.get_available_dtypes(modelId);
+  const cachedDtypes = await ModelRegistry.get_available_dtypes(
+    modelId,
+    { local_files_only: true }
+  ).catch(() => []);
+  const dtypes = cachedDtypes.length
+    ? cachedDtypes
+    : await ModelRegistry.get_available_dtypes(modelId);
   const adapter = typeof navigator !== 'undefined' && navigator.gpu
     ? await navigator.gpu.requestAdapter().catch(() => null)
     : null;
@@ -169,7 +175,13 @@ self.addEventListener('message', async (event) => {
     else if (type === 'remove-cache') {
       const modelId = payload.modelId || activeModelId || DEFAULT_LLM_MODEL_ID;
       if (activeModelId === modelId) await unload();
-      const dtypes = await ModelRegistry.get_available_dtypes(modelId).catch(() => ['q4f16', 'q4', 'q8', 'int8']);
+      const cachedDtypes = await ModelRegistry.get_available_dtypes(
+        modelId,
+        { local_files_only: true }
+      ).catch(() => []);
+      const dtypes = cachedDtypes.length
+        ? cachedDtypes
+        : await ModelRegistry.get_available_dtypes(modelId).catch(() => ['q4f16', 'q4', 'q8', 'int8']);
       const variants = dtypes.length ? dtypes : [null];
       const results = [];
       for (const dtype of variants) {
