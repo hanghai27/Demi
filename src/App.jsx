@@ -887,16 +887,26 @@ export default function App() {
     clearAllTimers();
     thinkingTimerRef.current = setTimeout(async () => {
       let result;
+      let retrievedContext = [];
       try {
-        result = indexReadyRef.current && searchClientRef.current
-          ? await searchClientRef.current.search(cleanText)
-          : findBestAnswer(cleanText, await searchKnowledgeHybridCandidates(cleanText));
+        if (indexReadyRef.current && searchClientRef.current) {
+          const searchResult = await searchClientRef.current.searchDetailed(cleanText);
+          result = searchResult.result;
+          retrievedContext = searchResult.candidates || [];
+        } else {
+          const candidates = await searchKnowledgeHybridCandidates(cleanText);
+          result = findBestAnswer(cleanText, candidates);
+          retrievedContext = candidates.slice(0, 3);
+        }
       } catch (error) {
         console.warn('Demi: tìm kiếm chỉ mục thất bại; đang dùng phương án dự phòng.', error);
         try {
-          result = findBestAnswer(cleanText, await searchKnowledgeCandidates(cleanText));
+          const candidates = await searchKnowledgeCandidates(cleanText);
+          result = findBestAnswer(cleanText, candidates);
+          retrievedContext = candidates.slice(0, 3);
         } catch {
           result = findBestAnswer(cleanText, knowledgeData.qaData);
+          retrievedContext = [];
         }
       }
 
@@ -947,12 +957,13 @@ export default function App() {
             role: message.sender === 'user' ? 'user' : 'assistant',
             content: message.text,
           })),
-          context: result.entry
-            ? [{
-                title: result.entry.question || result.entry.id || 'Kiến thức đã truy xuất',
-                content: result.entry.answer || '',
-              }]
-            : [],
+          context: [
+            ...(result.entry ? [result.entry] : []),
+            ...retrievedContext.filter((item) => !result.entry || item.id !== result.entry.id),
+          ].slice(0, 3).map((item, index) => ({
+            title: item.question || item.id || 'Tài liệu ' + (index + 1),
+            content: item.answer || (Array.isArray(item.keywords) ? item.keywords.join(', ') : ''),
+          })),
           maxNewTokens: 384,
         }, {
           onToken: (token) => {
