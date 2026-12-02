@@ -14,7 +14,7 @@ That means:
 - No server-side inference or server-side retrieval.
 - The application remains a static React + Vite site.
 - Knowledge ingestion, indexing, retrieval, learning, backup, and answer generation run on the user's device.
-- Static hosting may distribute versioned data-pack files. Static files are not an API/backend. The app must also support importing data packs from local files for offline use.
+- Static hosting may distribute versioned data-pack files. Static files are not an API/backend. The app must also support importing data packs from local files for cục bộ use.
 
 The previous PostgreSQL migration proposal is not part of the target architecture and is removed from this branch.
 
@@ -28,20 +28,20 @@ The design must distinguish:
 3. The active search shard and candidate set loaded into memory.
 4. Optional local vector data, stored compactly and loaded by category/shard.
 
-IndexedDB quota is browser- and device-dependent. The app must estimate available storage, catch quota errors, show installation progress, and allow users to select or remove packs. A complete offline copy of all packs is possible only on devices with enough storage. Never silently claim that all million records are installed.
+IndexedDB quota is browser- and device-dependent. The app must estimate available storage, catch quota errors, show installation progress, and allow users to select or remove packs. A complete cục bộ copy of all packs is possible only on devices with enough storage. Never silently claim that all million records are installed.
 
 ## 3. Repository snapshot audited
 
 At the audit point:
 - 19 bundled Q&A entries, 6 suggested questions, and 4 legal-source metadata records.
-- `trafficSafetyData.json` is imported directly into the frontend bundle.
+- `demi-knowledge.json` is imported into the frontend bundle; the legacy traffic dataset remains in the repository as source material.
 - `src/utils/chatbotEngine.js` combines Vietnamese normalization, stopword/token extraction, traffic-domain dimensions, similarity, matching, learning, and UI formatting.
 - `src/utils/chatStorage.js` combines persistence, validation, import/export, backups, history, snapshots, and semantic duplicate detection.
-- Current persistence is primarily localStorage, with explicit limits: max file entries 1,000; custom entries 500; learned entries 1,000; import file size 32 MB.
+- Current persistence uses IndexedDB for searchable knowledge and indexes, with localStorage retained for selected UI/history compatibility data; imports and backups have bounded file and record limits.
 - Current lookup scans candidate arrays and performs repeated normalization, keyword extraction, domain checks, and Levenshtein scoring.
 - Export duplicate reporting can perform repeated semantic comparisons and approach quadratic work on large imports.
 - The existing workflow runs tests, typecheck, and build.
-- README correctly describes the current product as a local Q&A lookup tool, not a trained AI model.
+- The product combines retrieval-based knowledge with an optional browser LLM. The project does not train its own foundation model.
 
 ## 4. Target client-only architecture
 
@@ -97,7 +97,7 @@ Vector search must be local. Query embeddings must be generated on-device by a l
 Do not keep one million full-precision vectors in memory. For illustration, one million 384-dimensional float32 vectors alone occupy about 1.43 GiB before index overhead.
 
 Instead:
-- Generate embeddings during an offline data-pack build step or through an explicitly local user-device process.
+- Generate embeddings during an cục bộ data-pack build step or through an explicitly local user-device process.
 - Store quantized vectors (for example int8) in category/shard files.
 - Use a compact approximate-nearest-neighbor index per shard, or a bounded exact scan over a small candidate pool.
 - Load vector shards lazily and cache only a bounded number.
@@ -168,7 +168,7 @@ Traffic-specific legal rules must remain in an isolated domain policy module; th
 - Keep localStorage for small settings only.
 
 ### Phase 3 — data-pack pipeline
-- Create a local/offline pack builder that validates schema, checks provenance/license metadata, fingerprints content, reports duplicates, chunks records, compresses, and writes checksums/manifests.
+- Create a local/cục bộ pack builder that validates schema, checks provenance/license metadata, fingerprints content, reports duplicates, chunks records, compresses, and writes checksums/manifests.
 - Import packs atomically from local files or static hosting.
 - Never put the full corpus into the Vite application bundle.
 
@@ -187,7 +187,7 @@ Traffic-specific legal rules must remain in an isolated domain policy module; th
 - Test at 10k, 100k, and 1m+ distinct records.
 - Measure installation size/time, IndexedDB footprint, quota failures, memory, cold-start, p50/p95/p99 query latency, vector recall, and worker responsiveness.
 - Test low-memory mobile devices as well as desktop.
-- Verify full offline operation after packs are installed.
+- Verify full cục bộ operation after packs are installed.
 
 ## 8. Definition of done
 
@@ -199,7 +199,7 @@ Traffic-specific legal rules must remain in an isolated domain policy module; th
 - Local vector search works without network access when its model and shards are installed; otherwise lexical fallback is explicit.
 - More than one million distinct, useful, non-duplicated records are actually present before claiming the corpus target achieved.
 - Import/export, backup, migrations, quota failures, and recovery are tested.
-- Unit, integration, UI, offline, performance, and regression suites pass.
+- Unit, integration, UI, cục bộ, performance, and regression suites pass.
 
 ## 9. Explicit non-goals
 

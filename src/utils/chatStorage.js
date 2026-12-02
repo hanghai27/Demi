@@ -6,7 +6,7 @@ export const CUSTOM_KNOWLEDGE_BASE_KEY = 'demi_atgt_custom_knowledge_base_v1';
 
 export const KNOWLEDGE_LIMITS = Object.freeze({
   // IndexedDB is authoritative; these limits validate legacy JSON imports/backups.
-  // Keep them high enough to avoid silently rejecting large offline knowledge stores.
+  // Keep them high enough to avoid silently rejecting large local knowledge stores.
   maxFileEntries: 1000000,
   maxCustomEntries: 1000000,
   maxKeywordsPerEntry: 30,
@@ -194,7 +194,7 @@ export function parseKnowledgeFile(jsonText) {
     !Array.isArray(parsed.qaData)
   ) {
     throw new Error(
-      'Tệp cần có cùng cấu trúc với trafficSafetyData.json.'
+      'Tệp cần có cùng cấu trúc với demi-knowledge.json.'
     );
   }
 
@@ -259,7 +259,7 @@ export function getKnowledgeOverrides(baseEntries, importedEntries) {
 
 export function createKnowledgeExport(baseData, customEntries) {
   if (!baseData || !Array.isArray(baseData.qaData)) {
-    throw new Error('Dữ liệu gốc không có cấu trúc trafficSafetyData.json.');
+    throw new Error('Dữ liệu gốc không có cấu trúc demi-knowledge.json.');
   }
 
   return {

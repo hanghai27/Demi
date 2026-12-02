@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeVietnamese } from '../utils/chatbotEngine';
+import { LLM_MODEL_CATALOG } from '../llm/modelCatalog.js';
 import {
   BookOpen,
   Check,
@@ -79,6 +80,10 @@ export default function LearningManager({
   onInstallEmbeddingModel,
   onRemoveEmbeddingModel,
   embeddingState = { status: 'not-installed', progress: null, error: '' },
+  llmState = { status: 'not-loaded', progress: null, error: '' },
+  onLoadLLM,
+  onUnloadLLM,
+  onRemoveLLM,
 }) {
   const [tab, setTab] = useState('knowledge');
   const [query, setQuery] = useState('');
@@ -257,10 +262,43 @@ export default function LearningManager({
         <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-5">
           {tab === 'knowledge' && (
             <>
+              <section className="mb-4 rounded-xl border border-violet-200 bg-violet-50 p-3" aria-label="Quản lý mô hình AI sinh văn bản">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-sm font-semibold text-slate-800">Mô hình AI hội thoại</h3>
+                    <p className="mt-1 text-xs text-slate-600">{LLM_MODEL_CATALOG[0].label} · sinh câu trả lời · WebGPU hoặc WASM</p>
+                    <p className="mt-1 text-[11px] text-slate-500">{LLM_MODEL_CATALOG[0].description} Model chỉ được nạp khi bạn yêu cầu. Gỡ model không xóa kho kiến thức hay mô hình tìm kiếm.</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {llmState.status === 'loaded' || llmState.status === 'generating' ? (
+                      <button type="button" onClick={onUnloadLLM} disabled={llmState.status === 'generating'} className="rounded-lg border border-violet-300 bg-white px-3 py-2 text-xs font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50">Giải phóng RAM</button>
+                    ) : (
+                      <button type="button" onClick={onLoadLLM} disabled={!onLoadLLM || ['loading', 'removing'].includes(llmState.status)} className="rounded-lg bg-violet-700 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50">{llmState.status === 'loading' ? 'Đang nạp…' : 'Nạp mô hình AI'}</button>
+                    )}
+                    <button type="button" onClick={() => { if (window.confirm('Gỡ các tệp đã lưu của mô hình hội thoại? Mô hình tìm kiếm và kho kiến thức sẽ được giữ nguyên.')) onRemoveLLM?.(); }} disabled={!onRemoveLLM || ['loading', 'generating', 'removing'].includes(llmState.status)} className="rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50">Gỡ dữ liệu model</button>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                  <span>Trạng thái: {({ 'not-loaded': 'Chưa nạp', loading: 'Đang nạp', loaded: 'Sẵn sàng', generating: 'Đang trả lời', removing: 'Đang gỡ', error: 'Có lỗi' })[llmState.status] || llmState.status}</span>
+                  {llmState.device && <span>Backend: {llmState.device === 'webgpu' ? 'WebGPU' : 'WASM'}</span>}
+                  {llmState.dtype && <span>Định dạng: {llmState.dtype}</span>}
+                  {llmState.cached !== null && <span>{llmState.cached ? 'Nguồn: cache trình duyệt' : 'Nguồn: tải mới'}</span>}
+                </div>
+                {llmState.progress && (
+                  <div className="mt-3">
+                    <div className="mb-1 flex justify-between text-xs text-slate-600">
+                      <span>{llmState.progress.status || 'Đang xử lý model'}</span>
+                      <span>{Number.isFinite(llmState.progress.progress) ? Math.round(llmState.progress.progress) + '%' : '…'}</span>
+                    </div>
+                    {Number.isFinite(llmState.progress.progress) && <div className="h-2 overflow-hidden rounded-full bg-violet-100"><div className="h-full rounded-full bg-violet-700" style={{ width: Math.max(0, Math.min(100, llmState.progress.progress)) + '%' }} /></div>}
+                  </div>
+                )}
+                {llmState.error && <p role="alert" className="mt-2 text-xs text-red-700">{llmState.error}</p>}
+              </section>
               <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <h3 className="text-sm font-semibold text-slate-800">Tìm kiếm ngữ nghĩa ngoại tuyến</h3>
+                    <h3 className="text-sm font-semibold text-slate-800">Mô hình tìm kiếm ngữ nghĩa</h3>
                     <p className="mt-1 text-xs text-slate-600">
                       Granite Multilingual R2 · ONNX INT8 · 384 chiều · tải khoảng 98 MB
                     </p>

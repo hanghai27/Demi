@@ -74,31 +74,19 @@ export function normalizeVietnamese(text) {
     .trim();
 }
 
+/**
+ * Extract individual Unicode word/number tokens instead of relying on a
+ * manually curated dictionary of joined phrases. Short alphabetic tokens and
+ * compact alphanumeric labels such as A1 remain searchable.
+ */
 export function extractKeywords(text) {
   const value = normalizeVietnamese(text);
   if (!value) return [];
-
-  const phrases = [
-    'giay phep lai xe', 'nong do con', 'den do', 'xe may', 'o to',
-    'mu bao hiem', 'vuot den do', 'tin hieu den', 'chua du tuoi',
-    'khong doi mu', 'khong duoc', 'chua duoc', 'xe dap dien',
-    'di nguoc chieu', 'su dung dien thoai', 'chay qua toc do',
-    'khong', 'chua', 'duoc', 'co tai nan', 'khong co tai nan',
-    'gay tai nan', 'khong gay tai nan', 'duoi 18 tuoi', 'duoi 16 tuoi',
-    'duoi 50cc', 'tren 50cc',
-  ];
-  const keywords = phrases.filter((phrase) => hasPhrase(value, phrase));
-
-  for (const token of value.split(' ')) {
-    if (
-      (token.length > 2 || PRESERVED_SHORT_TERMS.has(token) || /^\d+(cc|cm3|mg|ml|kmh)$/.test(token)) &&
-      !STOPWORDS.has(token)
-    ) {
-      keywords.push(token);
-    }
-  }
-
-  return [...new Set(keywords)];
+  const tokens = value.match(/[\p{L}\p{N}]+(?:[._+#-][\p{L}\p{N}]+)*/gu) || [];
+  return [...new Set(tokens.filter((token) =>
+    !STOPWORDS.has(token) &&
+    (Array.from(token).length > 1 || PRESERVED_SHORT_TERMS.has(token) || /^\d+$/u.test(token))
+  ))];
 }
 
 export function getQuestionDimensions(text) {
@@ -184,12 +172,38 @@ export function calculateLevenshtein(left, right) {
   return previous[b.length];
 }
 
+/**
+ * Split normalized text into overlapping character n-grams.
+ * This works across Vietnamese accents, Latin alphabets and other scripts
+ * without requiring a hand-maintained list of compound keywords.
+ */
+export function extractCharacterNgrams(text, size = 3) {
+  const value = normalizeVietnamese(text);
+  if (!value) return [];
+  const characters = Array.from(value.replace(/\s+/g, ' '));
+  const width = Math.max(1, Math.min(5, Math.trunc(size) || 3));
+  if (characters.length <= width) return [characters.join('')];
+  const grams = new Set();
+  for (let index = 0; index <= characters.length - width; index += 1) {
+    const gram = characters.slice(index, index + width).join('');
+    if (gram.trim()) grams.add(gram);
+  }
+  return [...grams];
+}
+
+export function calculateCharacterSimilarity(left, right, size = 3) {
+  const a = new Set(extractCharacterNgrams(left, size));
+  const b = new Set(extractCharacterNgrams(right, size));
+  if (!a.size || !b.size) return 0;
+  let overlap = 0;
+  for (const gram of a) if (b.has(gram)) overlap += 1;
+  return (2 * overlap) / (a.size + b.size);
+}
+
 export function calculateSimilarity(left, right) {
   const a = normalizeVietnamese(left);
   const b = normalizeVietnamese(right);
   if (!a || !b) return 0;
-  // An identical normalized question is an exact match, independent of
-  // tokenization, stopword filtering, or keyword extraction.
   if (a === b) return 1;
 
   const editSimilarity =
@@ -199,8 +213,14 @@ export function calculateSimilarity(left, right) {
   const union = new Set([...leftTokens, ...rightTokens]);
   const intersection = [...leftTokens].filter((token) => rightTokens.has(token));
   const keywordSimilarity = intersection.length / Math.max(1, union.size);
+  const characterSimilarity = calculateCharacterSimilarity(a, b);
 
-  return Math.max(0, Math.min(1, editSimilarity * 0.4 + keywordSimilarity * 0.6));
+  // Character n-grams provide the language-level signal; token overlap and
+  // edit distance remain supporting signals rather than fixed phrase rules.
+  return Math.max(0, Math.min(
+    1,
+    characterSimilarity * 0.5 + keywordSimilarity * 0.3 + editSimilarity * 0.2,
+  ));
 }
 
 function isPenaltyQuestion(question) {
@@ -307,9 +327,13 @@ export function findBestAnswer(question, entries = [], options = {}) {
     const entryKeywords = [...new Set(keywords.flatMap(extractKeywords))];
     const matchingKeywords = queryKeywords.filter((keyword) => entryKeywords.includes(keyword));
     const keywordCoverage = matchingKeywords.length / Math.max(1, queryKeywords.length);
-    score = Math.max(score, score * 0.7 + keywordCoverage * 0.3);
+    score = Math.max(score, score * 0.4 + keywordCoverage * 0.6);
+    // A single shared word is not enough evidence for a multi-word query.
+    // Accent normalization makes unrelated words such as "vàng" and "vàng"
+    // indistinguishable, so require two shared tokens unless the query itself
+    // contains only one searchable token.
     const hasSemanticOverlap =
-      matchingKeywords.length > 0 ||
+      queryKeywords.length > 0 && matchingKeywords.length >= Math.min(2, queryKeywords.length) ||
       queryDimensions.actions.some((value) => entryDimensions.actions.includes(value)) ||
       queryDimensions.vehicles.some((value) => entryVehicles.includes(value));
 
@@ -332,7 +356,7 @@ export function findBestAnswer(question, entries = [], options = {}) {
   const highThreshold = options.highThreshold ?? 0.62;
   const mediumThreshold = options.mediumThreshold ?? 0.38;
 
-  if (bestMatch && bestScore >= highThreshold && !bestNeedsClarification) {
+  if (bestMatch && bestScore >= highThreshold && !bestNeedsClarification && bestHasSemanticOverlap) {
     return {
       status: 'matched',
       answer: bestMatch.answer,

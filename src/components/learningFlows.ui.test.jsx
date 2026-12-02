@@ -86,7 +86,7 @@ describe('offline application startup', () => {
 
     render(<App />);
 
-    expect(screen.getByText('Trợ lý AI An Toàn Giao Thông - Demi')).toBeTruthy();
+    expect(screen.getByText('Trợ lý AI đa lĩnh vực - Demi')).toBeTruthy();
     expect(screen.queryByText('Câu hỏi cũ không được nạp')).toBeNull();
     expect(screen.getAllByText('Mức phạt nồng độ cồn?').length).toBeGreaterThan(0);
     expect(fetchMock).not.toHaveBeenCalled();

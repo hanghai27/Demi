@@ -63,7 +63,7 @@ export default function ChatWindow({
           </button>
 
           <h1 className="font-display truncate text-sm font-bold tracking-tight text-[#0B2545] sm:text-base">
-            Trợ lý AI An Toàn Giao Thông - Demi
+            Trợ lý AI đa lĩnh vực - Demi
           </h1>
         </div>
 
@@ -83,7 +83,7 @@ export default function ChatWindow({
               type="button"
               onClick={onImportKnowledgePack}
               disabled={knowledgeActionsDisabled}
-              aria-label="Cài gói kiến thức offline"
+              aria-label="Cài gói kiến thức"
               className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 lg:px-3"
             >
               <PackageOpen className="h-3.5 w-3.5" aria-hidden="true" />
@@ -127,7 +127,7 @@ export default function ChatWindow({
           role="alert"
           className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 sm:px-6"
         >
-          Không tải được dữ liệu mới nhất ({dataLoadError}). Đang dùng dữ liệu
+          Không tải được nguồn dữ liệu tùy chọn ({dataLoadError}). Đang dùng kho kiến thức
           được đóng gói trong ứng dụng.
         </p>
       )}
@@ -137,7 +137,7 @@ export default function ChatWindow({
           role="status"
           className="border-b border-slate-200 bg-white px-4 py-2 text-xs text-slate-600 sm:px-6"
         >
-          Đang tải dữ liệu giao thông mới nhất...
+          Đang khởi tạo kho kiến thức cục bộ...
         </p>
       )}
 
@@ -157,11 +157,10 @@ export default function ChatWindow({
             </div>
 
             <h2 className="font-display mt-5 text-2xl font-bold tracking-tight text-[#0B2545] sm:text-3xl [text-wrap:balance]">
-              Tôi có thể hỗ trợ gì về An toàn Giao thông?
+              Hôm nay mình có thể giúp gì cho bạn?
             </h2>
             <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-slate-600">
-              Hỏi về quy định giao thông, mức phạt và kỹ năng an toàn. Gõ /help để xem lệnh học,
-              nhập hoặc xuất dữ liệu, hoặc dùng nút Import/Export phía trên.
+              Hỏi về lập trình, học tập, viết nội dung, dịch thuật, kiến thức phổ thông hoặc chủ đề bạn quan tâm. Gõ /help để xem lệnh học và quản lý kho kiến thức cục bộ.
             </p>
 
             <div className="mt-8 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-2">

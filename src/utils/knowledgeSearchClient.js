@@ -20,7 +20,7 @@ export function createKnowledgeSearchClient() {
     );
 
     worker.addEventListener('message', (event) => {
-      const { requestId, result, error, progress } = event.data || {};
+      const { requestId, result, error, progress, candidates } = event.data || {};
       const request = pending.get(requestId);
       if (!request) return;
       if (progress !== undefined) {
@@ -29,7 +29,7 @@ export function createKnowledgeSearchClient() {
       }
       pending.delete(requestId);
       if (error) request.reject(new Error(error));
-      else request.resolve(result);
+      else request.resolve(request.includeCandidates ? { result, candidates: candidates || [] } : result);
     });
 
     const handleWorkerFailure = (event) => {
@@ -62,6 +62,27 @@ export function createKnowledgeSearchClient() {
           pending.set(requestId, { resolve, reject });
           try {
             activeWorker.postMessage({ type: 'search', requestId, query });
+          } catch (error) {
+            pending.delete(requestId);
+            reject(error);
+          }
+        });
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    },
+
+    searchDetailed(query) {
+      if (typeof query !== 'string' || !query.trim()) {
+        return Promise.reject(new TypeError('Câu hỏi tìm kiếm không hợp lệ.'));
+      }
+      try {
+        const activeWorker = getWorker();
+        const requestId = ++nextRequestId;
+        return new Promise((resolve, reject) => {
+          pending.set(requestId, { resolve, reject, includeCandidates: true });
+          try {
+            activeWorker.postMessage({ type: 'search', requestId, query, includeCandidates: true });
           } catch (error) {
             pending.delete(requestId);
             reject(error);

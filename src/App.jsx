@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import ChatSidebar from './components/ChatSidebar';
 import ChatWindow from './components/ChatWindow';
 import LearningManager from './components/LearningManager';
-import trafficSafetyData from './data/trafficSafetyData.json' with {
+import demiKnowledgeData from './data/demi-knowledge.json' with {
   type: 'json',
 };
 import {
@@ -36,6 +36,8 @@ import {
   replaceAllCustomKnowledge,
 } from './storage/customKnowledgeRepository.js';
 import { createKnowledgeSearchClient } from './utils/knowledgeSearchClient.js';
+import { createLLMClient } from './utils/llmClient.js';
+import { DEFAULT_LLM_MODEL_ID, LLM_IDLE_UNLOAD_MS } from './llm/modelCatalog.js';
 import {
   cleanupIncompleteKnowledgeRestores,
   createKnowledgeBackupStream,
@@ -100,7 +102,7 @@ function downloadJsonFile(data, fileName) {
 export default function App() {
   const [messages, setMessages] = useState(() => loadChatHistory());
   const [knowledgeSnapshot, setKnowledgeSnapshot] = useState(() => {
-    return { data: trafficSafetyData, signature: JSON.stringify(trafficSafetyData) };
+    return { data: demiKnowledgeData, signature: JSON.stringify(demiKnowledgeData) };
   });
   const { data: knowledgeData, signature: baseDataSignature } =
     knowledgeSnapshot;
@@ -117,6 +119,7 @@ export default function App() {
       : 0;
   });
   const [embeddingState, setEmbeddingState] = useState({ status: 'not-installed', progress: null, error: '' });
+  const [llmState, setLLMState] = useState({ status: 'not-loaded', progress: null, error: '', modelId: DEFAULT_LLM_MODEL_ID, device: null, dtype: null, cached: null });
   const [exportReview, setExportReview] = useState(null);
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [isTyping, setIsTyping] = useState(false);
@@ -131,6 +134,9 @@ export default function App() {
   const streamingTimerRef = useRef(null);
   const activeBotIdRef = useRef(null);
   const searchClientRef = useRef(null);
+  const llmClientRef = useRef(null);
+  const llmIdleTimerRef = useRef(null);
+  const llmGenerationRef = useRef(0);
   const indexReadyRef = useRef(false);
 
   const refreshLearnedKnowledge = async () => {
@@ -165,6 +171,16 @@ export default function App() {
   useEffect(() => {
     return () => clearAllTimers();
   }, [clearAllTimers]);
+
+  useEffect(() => {
+    const client = createLLMClient();
+    llmClientRef.current = client;
+    return () => {
+      if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
+      client.dispose();
+      llmClientRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -227,8 +243,34 @@ export default function App() {
     saveChatHistory(messages);
   }, [messages, isStreaming]);
 
+  const scheduleLLMIdleUnload = useCallback(() => {
+    if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
+    llmIdleTimerRef.current = setTimeout(async () => {
+      try {
+        await llmClientRef.current?.unload();
+        setLLMState((current) => ['loaded', 'error'].includes(current.status)
+          ? { ...current, status: 'not-loaded', progress: null }
+          : current);
+      } catch (error) {
+        console.warn('Demi: không thể tự giải phóng bộ nhớ mô hình.', error);
+      }
+    }, LLM_IDLE_UNLOAD_MS);
+  }, []);
+
   const stopStreamingCleanly = useCallback(() => {
     clearAllTimers();
+    llmGenerationRef.current += 1;
+    if (llmIdleTimerRef.current) {
+      clearTimeout(llmIdleTimerRef.current);
+      llmIdleTimerRef.current = null;
+    }
+    if (llmClientRef.current && ['loaded', 'generating', 'error'].includes(llmState.status)) {
+      if (llmState.status === 'generating') {
+        llmClientRef.current.stop().catch(() => {});
+        setLLMState((current) => ({ ...current, status: 'loaded' }));
+      }
+      scheduleLLMIdleUnload();
+    }
     const activeId = activeBotIdRef.current;
     if (activeId) {
       setMessages((prev) =>
@@ -240,7 +282,7 @@ export default function App() {
     }
     setIsTyping(false);
     setIsStreaming(false);
-  }, [clearAllTimers]);
+  }, [clearAllTimers, llmState.status, scheduleLLMIdleUnload]);
 
   const startTypewriterReply = useCallback(
     (fullText, metadata = {}) => {
@@ -492,7 +534,7 @@ export default function App() {
       const count = Number(loadLearningSettings().learningCount);
       setLearningCount(Number.isSafeInteger(count) && count >= 0 ? count : 0);
       setExportReview(null);
-      appendBotReply('Đã khôi phục backup Demi thành công. Toàn bộ dữ liệu được nạp lại và vẫn hoạt động offline.');
+      appendBotReply('Đã khôi phục backup Demi thành công. Toàn bộ dữ liệu được nạp lại và vẫn có thể sử dụng khi không có kết nối mạng.');
     } catch (error) {
       appendBotReply(`Không nhập được backup: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`);
     } finally {
@@ -568,7 +610,7 @@ export default function App() {
       }
       const result = await searchClientRef.current.installPack(manifest, dataFile);
       appendBotReply(
-        `Đã cài gói kiến thức "${result.packId}" với ${result.written.toLocaleString('vi-VN')} bản ghi. Gói được lưu cục bộ và có thể tìm kiếm offline.`
+        `Đã cài gói kiến thức "${result.packId}" với ${result.written.toLocaleString('vi-VN')} bản ghi. Gói được lưu cục bộ và có thể tìm kiếm ngay trên thiết bị.`
       );
     } catch (error) {
       appendBotReply(
@@ -620,7 +662,7 @@ export default function App() {
     );
     if (!confirmed) return false;
 
-    downloadJsonFile(report.data, 'trafficSafetyData.json');
+    downloadJsonFile(report.data, 'demi-knowledge.json');
     return true;
   };
 
@@ -635,11 +677,11 @@ export default function App() {
 
     const { original, learned, added, duplicates, skipped, total } = report.stats;
     const confirmed = window.confirm(
-      `Đã xử lý xung đột.\nBản ghi gốc: ${original} · Đã học: ${learned} · Mới: ${added} · Trùng: ${duplicates} · Bỏ qua: ${skipped} · Tổng: ${total}\nTải trafficSafetyData.json?`
+      `Đã xử lý xung đột.\nBản ghi gốc: ${original} · Đã học: ${learned} · Mới: ${added} · Trùng: ${duplicates} · Bỏ qua: ${skipped} · Tổng: ${total}\nTải demi-knowledge.json?`
     );
     if (!confirmed) return;
 
-    downloadJsonFile(report.data, 'trafficSafetyData.json');
+    downloadJsonFile(report.data, 'demi-knowledge.json');
     setExportReview(null);
     setShowLearningManager(false);
   };
@@ -792,7 +834,7 @@ export default function App() {
 
   const handleImportButtonClick = () => {
     appendBotReply(
-      'Chọn tệp trafficSafetyData.json có đủ suggestedQuestions, legalSources và qaData để nhập.'
+      'Chọn tệp JSON kho kiến thức Demi có đủ suggestedQuestions và qaData để nhập.'
     );
     knowledgeImportInputRef.current?.click();
   };
@@ -801,7 +843,7 @@ export default function App() {
     try {
       if (await exportKnowledge()) {
         appendBotReply(
-          'Đã xuất tệp trafficSafetyData.json. Hãy kiểm tra nội dung trước khi cập nhật dự án.'
+          'Đã xuất kho kiến thức Demi. Hãy kiểm tra nội dung trước khi cập nhật dự án.'
         );
       }
     } catch (error) {
@@ -813,9 +855,7 @@ export default function App() {
 
   const handleSendMessage = (rawText) => {
     const cleanText = rawText.trim();
-    if (!cleanText || isTyping || isStreaming || isDataLoading) {
-      return;
-    }
+    if (!cleanText || isTyping || isStreaming || isDataLoading) return;
 
     const userMsg = {
       id: `user-${Date.now()}`,
@@ -823,7 +863,6 @@ export default function App() {
       text: cleanText,
       time: formatMessageTime(new Date()),
     };
-
     setMessages((prev) => [...prev, userMsg]);
 
     const command = cleanText.match(/^\/([a-z]+)(?:\s|$)/i)?.[1]?.toLowerCase();
@@ -831,10 +870,9 @@ export default function App() {
       clearAllTimers();
       setIsTyping(false);
       setIsStreaming(false);
-
       if (command === 'help' || command === 'lenh') {
         appendBotReply(
-          'Lệnh hỗ trợ:\n/learn từ khóa 1, từ khóa 2 | nội dung trả lời\n/import — chọn trafficSafetyData.json; đồng bộ kho cục bộ theo nội dung tệp\n/export — tải trafficSafetyData.json gồm dữ liệu gốc và dữ liệu đã học\n\nDùng Export Backup / Import Backup trong mục Học tập để sao lưu hoặc khôi phục toàn bộ dữ liệu bằng một tệp JSON.\n/help — xem hướng dẫn\n\nDữ liệu /learn chỉ lưu trên trình duyệt hiện tại. Muốn cập nhật GitHub Pages, hãy /export, kiểm tra nội dung rồi đưa tệp vào dự án và deploy lại.'
+          'Lệnh hỗ trợ:\n/learn [câu hỏi] | [câu trả lời]\n/import — chọn demi-knowledge.json; đồng bộ kho kiến thức\n/export — tải dữ liệu kiến thức đã hợp nhất\n\nDùng mục Học tập để sao lưu hoặc khôi phục dữ liệu.\n/help — xem hướng dẫn\n\nDữ liệu /learn được lưu trong trình duyệt hiện tại. Muốn cập nhật dữ liệu đóng gói, hãy /export, kiểm tra nội dung rồi cập nhật dự án.'
         );
       } else if (command === 'learn') {
         handleLearnCommand(cleanText.slice(command.length + 1).trim());
@@ -848,22 +886,34 @@ export default function App() {
       return;
     }
 
+    if (llmIdleTimerRef.current) {
+      clearTimeout(llmIdleTimerRef.current);
+      llmIdleTimerRef.current = null;
+    }
     setIsTyping(true);
-
     clearAllTimers();
     thinkingTimerRef.current = setTimeout(async () => {
       let result;
-
+      let retrievedContext;
       try {
-        result = indexReadyRef.current && searchClientRef.current
-          ? await searchClientRef.current.search(cleanText)
-          : findBestAnswer(cleanText, await searchKnowledgeHybridCandidates(cleanText));
+        if (indexReadyRef.current && searchClientRef.current) {
+          const searchResult = await searchClientRef.current.searchDetailed(cleanText);
+          result = searchResult.result;
+          retrievedContext = searchResult.candidates || [];
+        } else {
+          const candidates = await searchKnowledgeHybridCandidates(cleanText);
+          result = findBestAnswer(cleanText, candidates);
+          retrievedContext = candidates.slice(0, 3);
+        }
       } catch (error) {
-        console.warn('Demi: tìm kiếm IndexedDB/Worker thất bại, dùng phương án dự phòng.', error);
+        console.warn('Demi: tìm kiếm chỉ mục thất bại; đang dùng phương án dự phòng.', error);
         try {
-          result = findBestAnswer(cleanText, await searchKnowledgeCandidates(cleanText));
+          const candidates = await searchKnowledgeCandidates(cleanText);
+          result = findBestAnswer(cleanText, candidates);
+          retrievedContext = candidates.slice(0, 3);
         } catch {
           result = findBestAnswer(cleanText, knowledgeData.qaData);
+          retrievedContext = [];
         }
       }
 
@@ -871,11 +921,170 @@ export default function App() {
         recordUnknownQuestion(cleanText);
         setUnknownQuestions(loadUnknownQuestions());
       }
-      startTypewriterReply(
-        result.answer,
-        result.status === 'unknown' ? { unknownQuestion: cleanText } : {}
-      );
-    }, 550);
+
+      const isNonExactGeneralAnswer =
+        result.status === 'matched' &&
+        result.entry?.category === 'general' &&
+        result.score !== 1;
+      const shouldUseLLM =
+        llmState.status === 'loaded' &&
+        result.status !== 'ambiguous' &&
+        (result.status === 'unknown' || isNonExactGeneralAnswer);
+
+      if (!shouldUseLLM || !llmClientRef.current) {
+        startTypewriterReply(
+          result.answer,
+          result.status === 'unknown' ? { unknownQuestion: cleanText } : {}
+        );
+        if (llmClientRef.current && ['loaded', 'error'].includes(llmState.status)) {
+          scheduleLLMIdleUnload();
+        }
+        return;
+      }
+
+      const generationId = ++llmGenerationRef.current;
+      const botId = `bot-llm-${Date.now()}`;
+      activeBotIdRef.current = botId;
+      setIsTyping(false);
+      setIsStreaming(true);
+      setLLMState((current) => ({ ...current, status: 'generating', error: '' }));
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: botId,
+          sender: 'bot',
+          text: '',
+          time: formatMessageTime(new Date()),
+          isStreaming: true,
+          aiMode: 'llm',
+        },
+      ]);
+
+      try {
+        await llmClientRef.current.generate({
+          prompt: cleanText,
+          history: messages.slice(-6).map((message) => ({
+            role: message.sender === 'user' ? 'user' : 'assistant',
+            content: message.text,
+          })),
+          context: [
+            ...(result.entry ? [result.entry] : []),
+            ...retrievedContext.filter((item) => !result.entry || item.id !== result.entry.id),
+          ].slice(0, 3).map((item, index) => ({
+            title: item.question || item.id || 'Tài liệu ' + (index + 1),
+            content: item.answer || (Array.isArray(item.keywords) ? item.keywords.join(', ') : ''),
+          })),
+          maxNewTokens: 384,
+        }, {
+          onToken: (token) => {
+            if (generationId !== llmGenerationRef.current) return;
+            setMessages((prev) => prev.map((message) =>
+              message.id === botId
+                ? { ...message, text: message.text + token, isStreaming: true }
+                : message
+            ));
+          },
+        });
+
+        if (generationId !== llmGenerationRef.current) return;
+        setMessages((prev) => prev.map((message) =>
+          message.id === botId ? { ...message, isStreaming: false } : message
+        ));
+        activeBotIdRef.current = null;
+        setIsStreaming(false);
+        setLLMState((current) => ({ ...current, status: 'loaded' }));
+        scheduleLLMIdleUnload();
+      } catch (error) {
+        if (generationId !== llmGenerationRef.current) return;
+        const message = error instanceof Error ? error.message : 'Lỗi suy luận không xác định.';
+        setMessages((prev) => prev.map((item) =>
+          item.id === botId
+            ? {
+                ...item,
+                text: item.text || 'Mô hình chưa thể tạo câu trả lời. ' + message,
+                isStreaming: false,
+              }
+            : item
+        ));
+        activeBotIdRef.current = null;
+        setIsStreaming(false);
+        setLLMState((current) => ({ ...current, status: 'error', error: message }));
+        scheduleLLMIdleUnload();
+      }
+    }, 250);
+  };
+
+  const handleLoadLLM = async () => {
+    const client = llmClientRef.current;
+    if (!client || ['loading', 'generating', 'removing'].includes(llmState.status)) return;
+    setLLMState((current) => ({ ...current, status: 'loading', progress: null, error: '' }));
+    try {
+      const result = await client.load(DEFAULT_LLM_MODEL_ID, {
+        onProgress: (progress) => setLLMState((current) => ({
+          ...current,
+          status: 'loading',
+          progress,
+          error: '',
+        })),
+      });
+      setLLMState({
+        status: 'loaded',
+        progress: null,
+        error: '',
+        modelId: result.modelId,
+        device: result.device,
+        dtype: result.dtype,
+        cached: result.cached,
+      });
+      scheduleLLMIdleUnload();
+    } catch (error) {
+      setLLMState((current) => ({
+        ...current,
+        status: 'error',
+        progress: null,
+        error: error instanceof Error ? error.message : 'Không thể nạp mô hình AI.',
+      }));
+    }
+  };
+
+  const handleUnloadLLM = async () => {
+    const client = llmClientRef.current;
+    if (!client) return;
+    if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
+    llmGenerationRef.current += 1;
+    try {
+      await client.unload();
+      setLLMState((current) => ({ ...current, status: 'not-loaded', progress: null, error: '' }));
+    } catch (error) {
+      setLLMState((current) => ({ ...current, status: 'error', error: error instanceof Error ? error.message : 'Không thể giải phóng mô hình.' }));
+    }
+  };
+
+  const handleRemoveLLM = async () => {
+    const client = llmClientRef.current;
+    if (!client) return;
+    if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
+    llmGenerationRef.current += 1;
+    setLLMState((current) => ({ ...current, status: 'removing', error: '', progress: null }));
+    try {
+      await client.unload();
+      await client.removeCache(DEFAULT_LLM_MODEL_ID);
+      setLLMState({
+        status: 'not-loaded',
+        progress: null,
+        error: '',
+        modelId: DEFAULT_LLM_MODEL_ID,
+        device: null,
+        dtype: null,
+        cached: null,
+      });
+    } catch (error) {
+      setLLMState((current) => ({
+        ...current,
+        status: 'error',
+        error: error instanceof Error ? error.message : 'Không thể gỡ dữ liệu mô hình.',
+      }));
+    }
   };
 
   const handleInstallEmbeddingModel = async () => {
@@ -930,6 +1139,15 @@ export default function App() {
 
   const handleClearHistory = () => {
     clearAllTimers();
+    llmGenerationRef.current += 1;
+    if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
+    if (llmClientRef.current && ['loaded', 'generating', 'error'].includes(llmState.status)) {
+      if (llmState.status === 'generating') {
+        llmClientRef.current.stop().catch(() => {});
+        setLLMState((current) => ({ ...current, status: 'loaded' }));
+      }
+      scheduleLLMIdleUnload();
+    }
     activeBotIdRef.current = null;
     setIsTyping(false);
     setIsStreaming(false);
@@ -969,7 +1187,7 @@ export default function App() {
         }
         isDataLoading={isDataLoading}
       />
-      {showLearningManager && <LearningManager learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} learningCount={learningCount} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onExportStreamingBackup={handleStreamingBackupExport} onImportStreamingBackup={handleStreamingBackupImportButtonClick} onLoadPage={getLearnedKnowledgePage} learnedTotal={learnedTotal} onInstallEmbeddingModel={handleInstallEmbeddingModel} onRemoveEmbeddingModel={handleRemoveEmbeddingModel} embeddingState={embeddingState} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
+      {showLearningManager && <LearningManager llmState={llmState} onLoadLLM={handleLoadLLM} onUnloadLLM={handleUnloadLLM} onRemoveLLM={handleRemoveLLM} learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} learningCount={learningCount} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onExportStreamingBackup={handleStreamingBackupExport} onImportStreamingBackup={handleStreamingBackupImportButtonClick} onLoadPage={getLearnedKnowledgePage} learnedTotal={learnedTotal} onInstallEmbeddingModel={handleInstallEmbeddingModel} onRemoveEmbeddingModel={handleRemoveEmbeddingModel} embeddingState={embeddingState} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
       <input ref={backupImportInputRef} type="file" accept=".json,application/json" aria-label="Nhập backup Demi" className="hidden" onChange={handleBackupImport} />
       <input ref={streamBackupInputRef} type="file" accept=".ndjson,application/x-ndjson" aria-label="Nhập backup kiến thức streaming" className="hidden" onChange={handleStreamingBackupImport} />
       <input ref={knowledgePackInputRef} type="file" multiple accept=".json,.jsonl,application/json,application/x-ndjson" aria-label="Nhập gói kiến thức Demi" className="hidden" onChange={handleKnowledgePackImport} />

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import trafficSafetyData from '../data/trafficSafetyData.json' with {
+import demiKnowledgeData from '../data/demi-knowledge.json' with {
   type: 'json',
 };
 import {
@@ -12,12 +12,14 @@ import {
   extractKeywords,
   calculateLevenshtein,
   calculateSimilarity,
+  calculateCharacterSimilarity,
+  extractCharacterNgrams,
   learnFromCommand,
   findBestAnswer,
   areQuestionsCompatible,
 } from './chatbotEngine.js';
 
-const { qaData, suggestedQuestions } = trafficSafetyData;
+const { qaData, suggestedQuestions } = demiKnowledgeData;
 
 function assertUniqueIds<T extends { id: string }>(items: readonly T[]) {
   assert.equal(new Set(items.map(({ id }) => id)).size, items.length);
@@ -91,10 +93,14 @@ test('getNextStreamIndex advances and clamps to the text length', () => {
   assert.equal(getNextStreamIndex(0, 0, 3), 0);
 });
 
-test('extractKeywords keeps legal negatives and useful Vietnamese phrases', () => {
+test('extractKeywords tokenizes Unicode words without fixed compound phrases', () => {
   const keys = extractKeywords('Xe máy không được vượt đèn đỏ khi chưa đủ tuổi');
-  assert.ok(keys.includes('xe may'));
-  assert.ok(keys.includes('vuot den do'));
+  assert.ok(keys.includes('xe'));
+  assert.ok(keys.includes('may'));
+  assert.ok(keys.includes('vuot'));
+  assert.ok(keys.includes('den'));
+  assert.ok(!keys.includes('xe may'));
+  assert.ok(!keys.includes('vuot den do'));
   assert.ok(keys.includes('khong'));
   assert.ok(keys.includes('duoc'));
   assert.ok(keys.includes('chua'));
@@ -193,7 +199,7 @@ test('legal dataset contains corrected age, document and child passenger rules',
   assert.match(childFront.answer, /Chỉ trẻ em dưới 06 tuổi thuộc ngoại lệ được chở ngồi phía trước/);
   assert.doesNotMatch(childFront.answer, /trẻ em dưới 06 tuổi ngồi phía trước bị phạt/);
   assert.match(carChild.answer, /15\/08\/2026/);
-  assert.ok(trafficSafetyData.legalSources.some((source) => source.id === 'decree-238-2026'));
+  assert.ok(demiKnowledgeData.legalSources.some((source) => source.id === 'decree-238-2026'));
   const alcohol = qaData.find((entry) => entry.id === 'alcohol');
   const speeding = qaData.find((entry) => entry.id === 'speeding');
   const wrongWay = qaData.find((entry) => entry.id === 'wrong-way');
@@ -258,4 +264,22 @@ test('learn command accepts answers without a source and marks them as user-prov
 test('normalized identical questions receive an exact similarity score', () => {
   assert.equal(calculateSimilarity('Câu hỏi mẫu!', 'câu hỏi mẫu'), 1);
   assert.equal(calculateSimilarity('  câu   hỏi mẫu  ', 'CÂU HỎI MẪU?'), 1);
+});
+
+test('character n-grams compare general vocabulary without domain dictionaries', () => {
+  assert.ok(extractCharacterNgrams('lập trình JavaScript').length > 0);
+  assert.ok(calculateCharacterSimilarity('lập trình JavaScript', 'học JavaScript lập trình') > 0.2);
+  assert.ok(calculateSimilarity('giải thích thuật toán sắp xếp', 'hãy giải thích cách sắp xếp thuật toán') > 0.2);
+});
+
+
+test('does not confuse gold prices with traffic yellow-light records', () => {
+  const result = findBestAnswer('Giá vàng hôm nay?', qaData);
+  assert.equal(result.status, 'unknown');
+});
+
+test('all general assistant starter questions resolve to supported knowledge', () => {
+  const question = suggestedQuestions.find((item) => item.id === 'sug-capabilities')?.question;
+  assert.ok(question);
+  assert.notEqual(findBotResponse(question, qaData), FALLBACK_MESSAGE);
 });
