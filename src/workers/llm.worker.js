@@ -112,6 +112,10 @@ async function load(requestId, modelId) {
     throw new Error('Không đủ dung lượng: cần khoảng ' + Math.ceil(budget.required / 1048576) + ' MiB, còn ' + Math.floor(budget.remaining / 1048576) + ' MiB.');
   }
   const cached = await ModelRegistry.is_pipeline_cached('text-generation', selectedId, options);
+  send(requestId, {
+    type: 'progress',
+    progress: { status: cached ? 'loading-cache' : 'downloading', progress: 0 },
+  });
   try {
     generator = await pipeline('text-generation', selectedId, {
       ...options,
