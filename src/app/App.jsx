@@ -1,10 +1,8 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { ChatSidebar } from '../features/chat/ChatComponents.jsx';
 import ChatWindow from '../features/chat/ChatComponents.jsx';
 import LearningManager from '../features/learning/learningFeature.jsx';
-import demiKnowledgeData from '../data/demi-knowledge.json' with {
-  type: 'json',
-};
+import demiKnowledgeData from '../data/demi-knowledge.json';
 import { useModelRuntime } from '../features/models/useModelRuntime.js';
 import { useDemiBootstrap } from './bootstrap/useDemiBootstrap.js';
 import { useChatConversation } from '../features/chat/chatRuntime.js';
@@ -72,9 +70,11 @@ export default function App() {
     scheduleLLMIdleUnload,
   });
 
+  const clearExportReview = useCallback(() => setExportReview(null), []);
+
   const learning = useLearningManagement({
     appendBotReply,
-    clearExportReview: () => setExportReview(null),
+    clearExportReview,
   });
   const {
     learnedKnowledge,
@@ -101,21 +101,31 @@ export default function App() {
     handleClearLearned,
     loadLearnedKnowledgePage,
   } = learning;
-  const {
-    handleBackupExport,
-    handleStreamingBackupExport,
-    handleStreamingBackupImport,
-    handleBackupImport,
-  } = createBackupManagement({
+  const backupManagement = useMemo(() => createBackupManagement({
     knowledgeData,
     setKnowledgeSnapshot,
     setMessages,
     refreshAfterFullRestore,
     refreshLearnedKnowledge,
     refreshReviewProposals,
-    clearExportReview: () => setExportReview(null),
+    clearExportReview,
     appendBotReply,
-  });
+  }), [
+    knowledgeData,
+    setKnowledgeSnapshot,
+    setMessages,
+    refreshAfterFullRestore,
+    refreshLearnedKnowledge,
+    refreshReviewProposals,
+    clearExportReview,
+    appendBotReply,
+  ]);
+  const {
+    handleBackupExport,
+    handleStreamingBackupExport,
+    handleStreamingBackupImport,
+    handleBackupImport,
+  } = backupManagement;
 
   const handleBootstrapInitialized = useCallback((result) => {
     initializeLearningState(result);
@@ -147,13 +157,7 @@ export default function App() {
     onFailure: handleBootstrapFailure,
   });
 
-  const {
-    handleKnowledgeImport,
-    handleKnowledgePackImport,
-    handleExportButtonClick,
-    exportKnowledge,
-    resolveExport,
-  } = createKnowledgeController({
+  const knowledgeController = useMemo(() => createKnowledgeController({
     knowledgeData,
     baseDataSignature,
     searchClientRef,
@@ -162,24 +166,40 @@ export default function App() {
     setExportReview,
     setShowLearningManager,
     appendBotReply,
-  });
+  }), [
+    knowledgeData,
+    baseDataSignature,
+    searchClientRef,
+    indexReadyRef,
+    setIsDataLoading,
+    setExportReview,
+    setShowLearningManager,
+    appendBotReply,
+  ]);
+  const {
+    handleKnowledgeImport,
+    handleKnowledgePackImport,
+    handleExportButtonClick,
+    exportKnowledge,
+    resolveExport,
+  } = knowledgeController;
 
-  const handleStreamingBackupImportButtonClick = () => streamBackupInputRef.current?.click();
+  const handleStreamingBackupImportButtonClick = useCallback(() => streamBackupInputRef.current?.click(), []);
 
-  const handleBackupImportButtonClick = () => backupImportInputRef.current?.click();
+  const handleBackupImportButtonClick = useCallback(() => backupImportInputRef.current?.click(), []);
 
-  const handleKnowledgePackImportButtonClick = () => {
+  const handleKnowledgePackImportButtonClick = useCallback(() => {
     knowledgePackInputRef.current?.click();
-  };
+  }, []);
 
-  const handleImportButtonClick = () => {
+  const handleImportButtonClick = useCallback(() => {
     appendBotReply(
       'Chọn tệp JSON kho kiến thức Demi có đủ suggestedQuestions và qaData để nhập.'
     );
     knowledgeImportInputRef.current?.click();
-  };
+  }, [appendBotReply]);
 
-  const { handleSendMessage, handleClearHistory } = createChatController({
+  const chatController = useMemo(() => createChatController({
     isTyping,
     isStreaming,
     isDataLoading,
@@ -209,7 +229,109 @@ export default function App() {
     invalidateLLMGeneration,
     stopLLMGeneration,
     clearConversation,
-  });
+  }), [
+    isTyping,
+    isStreaming,
+    isDataLoading,
+    setMessages,
+    messages,
+    knowledgeData,
+    searchClientRef,
+    indexReadyRef,
+    clearAllTimers,
+    setIsTyping,
+    setIsStreaming,
+    appendBotReply,
+    handleLearnCommand,
+    handleImportButtonClick,
+    handleExportButtonClick,
+    clearLLMIdleUnload,
+    thinkingTimerRef,
+    llmState,
+    llmClientRef,
+    setUnknownQuestions,
+    startTypewriterReply,
+    scheduleLLMIdleUnload,
+    beginLLMGeneration,
+    activeBotIdRef,
+    setLLMState,
+    isCurrentLLMGeneration,
+    invalidateLLMGeneration,
+    stopLLMGeneration,
+    clearConversation,
+  ]);
+  const { handleSendMessage, handleClearHistory } = chatController;
+
+  const learningManagerProps = useMemo(() => ({
+    llmState,
+    onLoadLLM: handleLoadLLM,
+    onUnloadLLM: handleUnloadLLM,
+    onRemoveLLM: handleRemoveLLM,
+    learned: learnedKnowledge,
+    unknown: unknownQuestions,
+    history: learningHistory,
+    reviewProposals,
+    onResolveReview: handleResolveReviewProposal,
+    onLoadVersions: handleLoadLearnedVersions,
+    onRestoreVersion: handleRestoreLearnedVersion,
+    learningCount,
+    originalCount: knowledgeData.qaData.length,
+    exportReview,
+    onEdit: handleEditLearned,
+    onDelete: handleDeleteLearned,
+    onClearAll: handleClearLearned,
+    onExport: exportKnowledge,
+    onResolveExport: resolveExport,
+    onRestore: handleRestoreLearning,
+    onDeleteHistoryEntry: handleDeleteHistoryEntry,
+    onClearHistory: handleClearLearningHistory,
+    onExportBackup: handleBackupExport,
+    onImportBackup: handleBackupImportButtonClick,
+    onExportStreamingBackup: handleStreamingBackupExport,
+    onImportStreamingBackup: handleStreamingBackupImportButtonClick,
+    onLoadPage: loadLearnedKnowledgePage,
+    learnedTotal,
+    onInstallEmbeddingModel: handleInstallEmbeddingModel,
+    onRemoveEmbeddingModel: handleRemoveEmbeddingModel,
+    embeddingState,
+    onCancelExport: () => {
+      setShowLearningManager(false);
+      clearExportReview();
+    },
+  }), [
+    llmState,
+    handleLoadLLM,
+    handleUnloadLLM,
+    handleRemoveLLM,
+    learnedKnowledge,
+    unknownQuestions,
+    learningHistory,
+    reviewProposals,
+    handleResolveReviewProposal,
+    handleLoadLearnedVersions,
+    handleRestoreLearnedVersion,
+    learningCount,
+    knowledgeData.qaData.length,
+    exportReview,
+    handleEditLearned,
+    handleDeleteLearned,
+    handleClearLearned,
+    exportKnowledge,
+    resolveExport,
+    handleRestoreLearning,
+    handleDeleteHistoryEntry,
+    handleClearLearningHistory,
+    handleBackupExport,
+    handleBackupImportButtonClick,
+    handleStreamingBackupExport,
+    handleStreamingBackupImportButtonClick,
+    loadLearnedKnowledgePage,
+    learnedTotal,
+    handleInstallEmbeddingModel,
+    handleRemoveEmbeddingModel,
+    embeddingState,
+    clearExportReview,
+  ]);
 
   return (
     <div className="flex h-dvh min-h-0 min-w-0 overflow-hidden bg-slate-100 text-slate-900">
@@ -246,7 +368,7 @@ export default function App() {
         dataLoadingStatus={bootstrapProgress?.label}
         onRetryDataLoad={retryBootstrap}
       />
-      {showLearningManager && <LearningManager llmState={llmState} onLoadLLM={handleLoadLLM} onUnloadLLM={handleUnloadLLM} onRemoveLLM={handleRemoveLLM} learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} reviewProposals={reviewProposals} onResolveReview={handleResolveReviewProposal} onLoadVersions={handleLoadLearnedVersions} onRestoreVersion={handleRestoreLearnedVersion} learningCount={learningCount} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onExportStreamingBackup={handleStreamingBackupExport} onImportStreamingBackup={handleStreamingBackupImportButtonClick} onLoadPage={loadLearnedKnowledgePage} learnedTotal={learnedTotal} onInstallEmbeddingModel={handleInstallEmbeddingModel} onRemoveEmbeddingModel={handleRemoveEmbeddingModel} embeddingState={embeddingState} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
+      {showLearningManager && <LearningManager {...learningManagerProps} />}}
       <input ref={backupImportInputRef} type="file" accept=".json,application/json" aria-label="Nhập backup Demi" className="hidden" onChange={handleBackupImport} />
       <input ref={streamBackupInputRef} type="file" accept=".ndjson,application/x-ndjson" aria-label="Nhập backup kiến thức streaming" className="hidden" onChange={handleStreamingBackupImport} />
       <input ref={knowledgePackInputRef} type="file" multiple accept=".json,.jsonl,application/json,application/x-ndjson" aria-label="Nhập gói kiến thức Demi" className="hidden" onChange={handleKnowledgePackImport} />
