@@ -7,6 +7,7 @@ import {
   pipeline,
 } from '@huggingface/transformers';
 import {
+  DEFAULT_LLM_MODEL,
   DEFAULT_LLM_MODEL_ID,
   LLM_MODEL_CATALOG,
   LLM_CONTEXT_MESSAGE_LIMIT,
@@ -15,11 +16,13 @@ import {
 
 let generator = null;
 let activeModelId = null;
+let activeModelRevision = null;
 let activeDevice = null;
 let activeDtype = null;
 let interruptCriteria = null;
 let generating = false;
 let stopRequested = false;
+let activeGenerationId = null;
 
 env.useBrowserCache = true;
 env.useWasmCache = true;
@@ -65,6 +68,19 @@ function getMessages(payload) {
     ...recent,
     { role: 'user', content: String(payload.prompt || '').slice(0, 4000) },
   ];
+}
+
+
+function resolveModelDescriptor(candidate) {
+  const model = LLM_MODEL_CATALOG.find((item) =>
+    item.id === candidate?.id && item.revision === candidate?.revision
+  );
+  if (!model) {
+    const error = new Error('Model descriptor chưa được xác minh trong danh mục.');
+    error.code = 'INVALID_MODEL';
+    throw error;
+  }
+  return model;
 }
 
 async function getAvailableDtypes(modelId, options = {}) {
@@ -167,30 +183,43 @@ async function checkStorage(modelId, options, cached = false) {
     return { supported: false, sufficient: true };
   }
 
-  const estimate = await navigator.storage.estimate();
-  const quota = Number(estimate.quota);
-  if (!Number.isFinite(quota) || quota <= 0) {
-    return { supported: true, known: false, sufficient: true };
-  }
+  try {
+    const estimate = await navigator.storage.estimate();
+    const quota = Number(estimate.quota);
+    if (!Number.isFinite(quota) || quota <= 0) {
+      return { supported: true, known: false, sufficient: true };
+    }
 
-  const files = await ModelRegistry.get_pipeline_files('text-generation', modelId, options);
-  const metadata = await Promise.all(
-    files.map((file) => ModelRegistry.get_file_metadata(modelId, file))
-  );
-  const downloadBytes = metadata.reduce(
-    (sum, item) => sum + (Number(item?.size) || 0),
-    0
-  );
-  const remaining = Math.max(0, quota - Number(estimate.usage || 0));
-  const required = Math.ceil(downloadBytes * 1.5);
-  return {
-    supported: true,
-    known: true,
-    downloadBytes,
-    remaining,
-    required,
-    sufficient: remaining >= required,
-  };
+    const files = await ModelRegistry.get_pipeline_files(
+      'text-generation', modelId, options
+    );
+    const metadata = await Promise.all(
+      files.map((file) => ModelRegistry.get_file_metadata(
+        modelId, file, { revision: options.revision }
+      ))
+    );
+    const downloadBytes = metadata.reduce(
+      (sum, item) => sum + (Number(item?.size) || 0),
+      0
+    );
+    const remaining = Math.max(0, quota - Number(estimate.usage || 0));
+    const required = Math.ceil(downloadBytes * 1.5);
+    return {
+      supported: true,
+      known: true,
+      downloadBytes,
+      remaining,
+      required,
+      sufficient: remaining >= required,
+    };
+  } catch (error) {
+    return {
+      supported: true,
+      known: false,
+      sufficient: true,
+      warning: error instanceof Error ? error.message : 'Không thể ước lượng dung lượng.',
+    };
+  }
 }
 
 async function unload() {
@@ -199,6 +228,7 @@ async function unload() {
   if (generator?.dispose) await generator.dispose();
   generator = null;
   activeModelId = null;
+  activeModelRevision = null;
   activeDevice = null;
   activeDtype = null;
 }
@@ -216,24 +246,23 @@ function progressCallback(requestId) {
   });
 }
 
-async function createPipeline(modelId, options, requestId) {
-  return pipeline('text-generation', modelId, {
-    device: options.device,
-    dtype: options.dtype,
+async function createPipeline(model, options, requestId) {
+  return pipeline('text-generation', model.id, {
+    ...options,
+    revision: model.revision,
     progress_callback: progressCallback(requestId),
   });
 }
 
-async function load(requestId, modelId) {
-  const selectedId = modelId || DEFAULT_LLM_MODEL_ID;
-  if (!LLM_MODEL_CATALOG.some((item) => item.id === selectedId)) {
-    throw new Error('Model chưa được xác minh trong danh mục.');
-  }
+async function load(requestId, candidate) {
+  const model = resolveModelDescriptor(candidate || DEFAULT_LLM_MODEL);
+  const selectedId = model.id;
 
-  if (generator && activeModelId === selectedId) {
+  if (generator && activeModelId === selectedId && activeModelRevision === model.revision) {
     send(requestId, {
       type: 'loaded',
       modelId: activeModelId,
+      revision: activeModelRevision,
       device: activeDevice,
       dtype: activeDtype,
       cached: true,
@@ -244,12 +273,13 @@ async function load(requestId, modelId) {
   await unload();
   send(requestId, { type: 'progress', progress: { status: 'checking', progress: 0 } });
 
-  const model = LLM_MODEL_CATALOG.find((item) => item.id === selectedId);
   let options = await chooseRuntime(model);
+  let modelOptions = { ...options, revision: model.revision };
   let cached = await ModelRegistry.is_pipeline_cached(
-    'text-generation', selectedId, options
+    'text-generation', selectedId, modelOptions
   ).catch(() => false);
-  let budget = await checkStorage(selectedId, options, cached);
+  let budget = await checkStorage(selectedId, modelOptions, cached);
+
   if (!budget.sufficient) {
     throw new Error(
       'Không đủ dung lượng: cần khoảng ' +
@@ -264,7 +294,7 @@ async function load(requestId, modelId) {
   });
 
   try {
-    generator = await createPipeline(selectedId, options, requestId);
+    generator = await createPipeline(model, options, requestId);
   } catch (initialError) {
     generator = null;
     if (options.device !== 'webgpu') throw initialError;
@@ -273,11 +303,14 @@ async function load(requestId, modelId) {
       type: 'progress',
       progress: { status: 'gpu-fallback', progress: null },
     });
+
     options = await chooseWasmRuntime(model);
+    modelOptions = { ...options, revision: model.revision };
     cached = await ModelRegistry.is_pipeline_cached(
-      'text-generation', selectedId, options
+      'text-generation', selectedId, modelOptions
     ).catch(() => false);
-    budget = await checkStorage(selectedId, options, cached);
+    budget = await checkStorage(selectedId, modelOptions, cached);
+
     if (!budget.sufficient) {
       throw new Error(
         'Không đủ dung lượng cho WASM fallback: cần khoảng ' +
@@ -286,19 +319,22 @@ async function load(requestId, modelId) {
         { cause: initialError }
       );
     }
+
     send(requestId, {
       type: 'progress',
       progress: { status: cached ? 'loading-cache' : 'downloading', progress: 0 },
     });
-    generator = await createPipeline(selectedId, options, requestId);
+    generator = await createPipeline(model, options, requestId);
   }
 
   activeModelId = selectedId;
+  activeModelRevision = model.revision;
   activeDevice = options.device;
   activeDtype = options.dtype;
   send(requestId, {
     type: 'loaded',
     modelId: activeModelId,
+    revision: activeModelRevision,
     device: activeDevice,
     dtype: activeDtype,
     cached,
@@ -327,10 +363,19 @@ function buildGenerationOptions(payload, streamer, criteria) {
 }
 
 async function generate(requestId, payload) {
-  if (!generator) throw new Error('Chưa nạp mô hình AI.');
-  if (generating) throw new Error('Mô hình đang xử lý yêu cầu khác.');
+  if (generating) {
+    const error = new Error('Mô hình đang xử lý yêu cầu khác.');
+    error.code = 'BUSY';
+    throw error;
+  }
+  if (!generator) {
+    const error = new Error('Chưa nạp mô hình AI.');
+    error.code = 'NOT_READY';
+    throw error;
+  }
 
   generating = true;
+  activeGenerationId = requestId;
   stopRequested = false;
   interruptCriteria = new InterruptableStoppingCriteria();
 
@@ -341,7 +386,9 @@ async function generate(requestId, payload) {
       const streamer = new TextStreamer(generator.tokenizer, {
         skip_prompt: true,
         skip_special_tokens: true,
-        callback_function: (chunk) => { generatedText += chunk; },
+        callback_function: (chunk) => {
+          if (!stopRequested) generatedText += chunk;
+        },
       });
       await generator(messages, buildGenerationOptions(payload, streamer, interruptCriteria));
       return generatedText;
@@ -356,7 +403,7 @@ async function generate(requestId, payload) {
       if (activeDevice !== 'webgpu') throw gpuError;
       if (stopRequested) {
         send(requestId, {
-          type: 'complete',
+          type: 'cancelled',
           text: '',
           stopped: true,
           device: activeDevice,
@@ -399,7 +446,7 @@ async function generate(requestId, payload) {
         activeDevice = null;
         activeDtype = null;
         send(requestId, {
-          type: 'complete',
+          type: 'cancelled',
           text: '',
           stopped: true,
           device: null,
@@ -430,7 +477,7 @@ async function generate(requestId, payload) {
         activeDevice = null;
         activeDtype = null;
         send(requestId, {
-          type: 'complete',
+          type: 'cancelled',
           text: '',
           stopped: true,
           device: null,
@@ -453,16 +500,30 @@ async function generate(requestId, payload) {
 
     if (text) send(requestId, { type: 'token', token: text });
     send(requestId, {
-      type: 'complete',
+      type: stopRequested ? 'cancelled' : 'complete',
       text,
       stopped: stopRequested,
       device: activeDevice,
       dtype: activeDtype,
     });
+  } catch (error) {
+    if (stopRequested) {
+      send(requestId, { type: 'cancelled', text: '' });
+      return;
+    }
+    error.code = error.code || 'GENERATION_FAILED';
+    throw error;
   } finally {
     generating = false;
+    activeGenerationId = null;
     interruptCriteria = null;
   }
+}
+
+function cancelGeneration(requestId) {
+  if (!generating || activeGenerationId !== requestId) return;
+  stopRequested = true;
+  interruptCriteria?.interrupt();
 }
 
 self.addEventListener('message', async (event) => {
@@ -471,23 +532,23 @@ self.addEventListener('message', async (event) => {
 
   try {
     if (type === 'load') {
-      await load(requestId, payload.modelId);
+      await load(requestId, payload.model || payload.modelId);
     } else if (type === 'generate') {
       await generate(requestId, payload);
-    } else if (type === 'stop') {
-      stopRequested = true;
-      if (interruptCriteria) interruptCriteria.interrupt();
-      send(requestId, { type: 'stopped' });
+    } else if (type === 'cancel' || type === 'stop') {
+      cancelGeneration(requestId);
     } else if (type === 'unload') {
       await unload();
       send(requestId, { type: 'unloaded' });
     } else if (type === 'remove-cache') {
-      const modelId = payload.modelId || activeModelId || DEFAULT_LLM_MODEL_ID;
-      if (activeModelId === modelId) await unload();
+      const model = resolveModelDescriptor(payload.model || DEFAULT_LLM_MODEL);
+      const modelId = model.id;
+      if (activeModelId === modelId && activeModelRevision === model.revision) {
+        await unload();
+      }
 
-      const model = LLM_MODEL_CATALOG.find((item) => item.id === modelId);
       const dtypes = await getAvailableDtypes(modelId, {
-        revision: model?.revision,
+        revision: model.revision,
       }).catch(() => ['q4f16', 'q4', 'q8', 'int8']);
       const variants = dtypes.length ? dtypes : [null];
       const results = [];
@@ -514,6 +575,7 @@ self.addEventListener('message', async (event) => {
   } catch (error) {
     send(requestId, {
       type: 'error',
+      code: error?.code || 'WORKER_REQUEST_FAILED',
       error: error instanceof Error ? error.message : 'LLM Worker gặp lỗi.',
     });
   }
