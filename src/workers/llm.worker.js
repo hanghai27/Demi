@@ -491,13 +491,13 @@ async function generate(requestId, payload) {
       activeDevice = fallback.device;
       activeDtype = fallback.dtype;
       interruptCriteria = new InterruptableStoppingCriteria();
-      text = await run();
       send(requestId, {
         type: 'runtime-changed',
         device: activeDevice,
         dtype: activeDtype,
         reason: 'webgpu-inference-failed',
       });
+      text = await run();
     }
 
     if (text) send(requestId, { type: 'token', token: text });
