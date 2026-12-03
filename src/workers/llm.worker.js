@@ -15,7 +15,6 @@ import {
 
 let generator = null;
 let activeModelId = null;
-let activeModelRevision = null;
 let activeDevice = null;
 let activeDtype = null;
 let interruptCriteria = null;
@@ -200,10 +199,8 @@ async function unload() {
   if (generator?.dispose) await generator.dispose();
   generator = null;
   activeModelId = null;
-  activeModelRevision = null;
   activeDevice = null;
   activeDtype = null;
-  activeGeneration = null;
 }
 
 function progressCallback(requestId) {
@@ -285,7 +282,8 @@ async function load(requestId, modelId) {
       throw new Error(
         'Không đủ dung lượng cho WASM fallback: cần khoảng ' +
         Math.ceil(budget.required / 1048576) +
-        ' MiB, còn ' + Math.floor(budget.remaining / 1048576) + ' MiB.'
+        ' MiB, còn ' + Math.floor(budget.remaining / 1048576) + ' MiB.',
+        { cause: initialError }
       );
     }
     send(requestId, {
@@ -296,7 +294,6 @@ async function load(requestId, modelId) {
   }
 
   activeModelId = selectedId;
-  activeModelRevision = model.revision;
   activeDevice = options.device;
   activeDtype = options.dtype;
   send(requestId, {
@@ -391,7 +388,8 @@ async function generate(requestId, payload) {
         throw new Error(
           'GPU inference thất bại và không đủ dung lượng để chuyển sang WASM: cần khoảng ' +
           Math.ceil(fallbackBudget.required / 1048576) +
-          ' MiB, còn ' + Math.floor(fallbackBudget.remaining / 1048576) + ' MiB.'
+          ' MiB, còn ' + Math.floor(fallbackBudget.remaining / 1048576) + ' MiB.',
+          { cause: gpuError }
         );
       }
 
@@ -419,7 +417,8 @@ async function generate(requestId, payload) {
         activeDtype = null;
         throw new Error(
           'WebGPU inference thất bại; WASM fallback cũng không tải được: ' +
-          (fallbackError instanceof Error ? fallbackError.message : String(fallbackError))
+          (fallbackError instanceof Error ? fallbackError.message : String(fallbackError)),
+          { cause: fallbackError }
         );
       }
 
@@ -460,8 +459,6 @@ async function generate(requestId, payload) {
       device: activeDevice,
       dtype: activeDtype,
     });
-  } finally {
-    if (activeGeneration === generation) activeGeneration = null;
   }
 }
 
@@ -485,9 +482,10 @@ self.addEventListener('message', async (event) => {
       const modelId = payload.modelId || activeModelId || DEFAULT_LLM_MODEL_ID;
       if (activeModelId === modelId) await unload();
 
-      const dtypes = await getAvailableDtypes(modelId).catch(
-        () => ['q4f16', 'q4', 'q8', 'int8']
-      );
+      const model = LLM_MODEL_CATALOG.find((item) => item.id === modelId);
+      const dtypes = await getAvailableDtypes(modelId, {
+        revision: model?.revision,
+      }).catch(() => ['q4f16', 'q4', 'q8', 'int8']);
       const variants = dtypes.length ? dtypes : [null];
       const results = [];
       for (const dtype of variants) {
