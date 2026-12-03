@@ -459,6 +459,9 @@ async function generate(requestId, payload) {
       device: activeDevice,
       dtype: activeDtype,
     });
+  } finally {
+    generating = false;
+    interruptCriteria = null;
   }
 }
 
