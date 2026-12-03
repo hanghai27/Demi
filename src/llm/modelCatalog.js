@@ -1,14 +1,16 @@
-const DEFAULT_MODEL_ID = 'Mozilla/Qwen2.5-0.5B-Instruct';
-const DEFAULT_MODEL_REVISION = 'adcfa0f08e5fe1bd3eb15ddbed8130295360afc1';
+const DEFAULT_MODEL_ID = 'onnx-community/Qwen2.5-1.5B-Instruct';
+const DEFAULT_MODEL_REVISION = 'd54957e3af1be04546436e874a60fe386041b244';
 
 const defaultModel = Object.freeze({
   id: DEFAULT_MODEL_ID,
-  label: 'Qwen2.5 0.5B Instruct',
-  description: 'Mô hình hội thoại nhỏ, phù hợp để thử nghiệm trên thiết bị có tài nguyên hạn chế.',
+  label: 'Qwen2.5 1.5B Instruct · q4 (WebGPU/WASM)',
+  description:
+    'Trọng số q4 trên WebGPU thường được Transformers.js tự chọn q4f16 (khoảng 1.3–1.5 GB tùy bản), ' +
+    'hoặc q4 khoảng 1.79 GB. Ưu tiên WebGPU và chuyển sang WASM (q4) nếu WebGPU không khả dụng hoặc không nạp được.',
   maxNewTokens: 384,
   revision: DEFAULT_MODEL_REVISION,
   artifactFormat: 'onnx',
-  quantization: 'runtime-selected',
+  quantization: 'auto',
   tokenizerIdentity: `${DEFAULT_MODEL_ID}@${DEFAULT_MODEL_REVISION}/tokenizer.json`,
   chatTemplateIdentity: `${DEFAULT_MODEL_ID}@${DEFAULT_MODEL_REVISION}/tokenizer_config.json`,
   runtimeCompatibility: Object.freeze({
@@ -19,9 +21,10 @@ const defaultModel = Object.freeze({
   license: 'Apache-2.0 for the base model; the ONNX artifact repository does not declare a separate license.',
   provenance: Object.freeze({
     artifactRepository: DEFAULT_MODEL_ID,
-    sourceModel: 'Qwen/Qwen2.5-0.5B-Instruct',
-    sourceRevisionObserved: '7ae557604adf67be50417f59c2c2f167def9a775',
-    conversion: 'ONNX artifacts; model card identifies the Qwen source model but not the exact conversion input revision.',
+    sourceModel: 'Qwen/Qwen2.5-1.5B-Instruct',
+    sourceRevisionObserved: '989aa7980e4cf806f80c7fef2b1adb7bc71aa306',
+    conversion:
+      'ONNX artifacts; model card identifies the Qwen source model but not the exact conversion input revision.',
   }),
 });
 

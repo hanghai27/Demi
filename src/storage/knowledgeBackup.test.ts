@@ -18,6 +18,7 @@ import {
   getKnowledgeRestoreStatus,
   cleanupIncompleteKnowledgeRestores,
 } from './knowledgeBackup.js';
+import { requestResult, transactionResult } from './indexedDbUtils.js';
 
 beforeEach(async () => {
   await deleteKnowledgeDatabase();
@@ -101,13 +102,10 @@ test('streams and restores version history and review proposals without dropping
 
   const database = await openKnowledgeDatabase();
   const clearHistory = database.transaction(['knowledgeVersions', 'knowledgeReviews'], 'readwrite');
+  const clearHistoryDone = transactionResult(clearHistory);
   clearHistory.objectStore('knowledgeVersions').clear();
   clearHistory.objectStore('knowledgeReviews').clear();
-  await new Promise((resolve, reject) => {
-    clearHistory.oncomplete = resolve;
-    clearHistory.onerror = () => reject(clearHistory.error);
-    clearHistory.onabort = () => reject(clearHistory.error);
-  });
+  await clearHistoryDone;
   await putKnowledgeRecords([
     { id: 'local-only', question: 'Lịch sử chỉ có tại máy?', answer: 'Không bị xóa.' },
   ], { source: 'learned' });
@@ -133,7 +131,7 @@ test('streams and restores version history and review proposals without dropping
 
 
 test('cleans abandoned receiving sessions but preserves validated staged restores', async () => {
-  const database = await (await import('./knowledgeDatabase.js')).openKnowledgeDatabase();
+  const database = await openKnowledgeDatabase();
   const transaction = database.transaction(
     ['metadata', 'restoreStaging'],
     'readwrite'
@@ -154,24 +152,17 @@ test('cleans abandoned receiving sessions but preserves validated staged restore
     index: 0,
     record: { id: 'orphan' },
   });
-  await new Promise((resolve, reject) => {
-    transaction.oncomplete = resolve;
-    transaction.onerror = () => reject(transaction.error);
-    transaction.onabort = () => reject(transaction.error);
-  });
+  await transactionResult(transaction);
 
   assert.equal(await cleanupIncompleteKnowledgeRestores(), 1);
   const check = database.transaction(['metadata', 'restoreStaging'], 'readonly');
-  const metadata = await new Promise((resolve, reject) => {
-    const request = check.objectStore('metadata').get('restore:restore-abandoned');
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  const staged = await new Promise((resolve, reject) => {
-    const request = check.objectStore('restoreStaging').get(['restore-abandoned', 'learned', 'orphan']);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
+  const metadataRequest = requestResult(
+    check.objectStore('metadata').get('restore:restore-abandoned')
+  );
+  const stagedRequest = requestResult(
+    check.objectStore('restoreStaging').get(['restore-abandoned', 'learned', 'orphan'])
+  );
+  const [metadata, staged] = await Promise.all([metadataRequest, stagedRequest]);
   assert.equal(metadata, undefined);
   assert.equal(staged, undefined);
 });

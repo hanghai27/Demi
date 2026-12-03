@@ -65,6 +65,9 @@ describe('LLM worker generation protocol', () => {
     transformerMocks.streamers.length = 0;
     transformerMocks.getAvailableDtypes.mockResolvedValue(['q4']);
     transformerMocks.isPipelineCached.mockResolvedValue(true);
+    vi.stubGlobal('navigator', {
+      gpu: { requestAdapter: vi.fn().mockResolvedValue({}) },
+    });
 
     model = vi.fn(() => new Promise((resolve, reject) => {
       resolveGeneration = resolve;
@@ -169,5 +172,66 @@ describe('LLM worker generation protocol', () => {
         error: 'inference failed',
       },
     ]);
+  });
+
+  it('prefers q4f16 for auto quantization when WebGPU supports it', async () => {
+    transformerMocks.getAvailableDtypes.mockResolvedValue(['q4', 'q4f16']);
+
+    await loadModel();
+
+    expect(transformerMocks.pipeline).toHaveBeenCalledWith(
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({ device: 'webgpu', dtype: 'q4f16' })
+    );
+  });
+
+  it('uses WASM when WebGPU is unavailable', async () => {
+    vi.stubGlobal('navigator', {
+      gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
+    });
+
+    await loadModel();
+
+    expect(transformerMocks.pipeline).toHaveBeenCalledWith(
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({ device: 'wasm', dtype: 'q4' })
+    );
+    expect(scope.messages).toContainEqual(expect.objectContaining({
+      requestId: 1,
+      type: 'loaded',
+      device: 'wasm',
+      dtype: 'q4',
+    }));
+  });
+
+  it('falls back to WASM when WebGPU model loading fails', async () => {
+    transformerMocks.getAvailableDtypes.mockResolvedValue(['q4f16', 'q4']);
+    transformerMocks.pipeline
+      .mockRejectedValueOnce(new Error('WebGPU allocation failed'))
+      .mockResolvedValueOnce(model);
+
+    await loadModel();
+
+    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(2);
+    expect(transformerMocks.pipeline).toHaveBeenNthCalledWith(
+      1,
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({ device: 'webgpu', dtype: 'q4f16' })
+    );
+    expect(transformerMocks.pipeline).toHaveBeenNthCalledWith(
+      2,
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({ device: 'wasm', dtype: 'q4' })
+    );
+    expect(scope.messages).toContainEqual(expect.objectContaining({
+      requestId: 1,
+      type: 'loaded',
+      device: 'wasm',
+      dtype: 'q4',
+    }));
   });
 });

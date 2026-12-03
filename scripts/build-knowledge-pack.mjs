@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { normalizeText } from '../src/utils/chatbotEngine.js';
 
 export const KNOWLEDGE_PACK_SCHEMA_VERSION = 1;
-export const MAX_PACK_RECORDS = 20000;
+const MAX_PACK_RECORDS = 20000;
 
 const PROVENANCE_TYPES = new Set([
   'official',
@@ -107,7 +107,7 @@ export function buildKnowledgePack(records, {
   return { manifest, jsonl };
 }
 
-export async function writeKnowledgePack(records, options, outputDirectory) {
+async function writeKnowledgePack(records, options, outputDirectory) {
   const { manifest, jsonl } = buildKnowledgePack(records, options);
   const directory = path.resolve(outputDirectory);
   await mkdir(directory, { recursive: true });
