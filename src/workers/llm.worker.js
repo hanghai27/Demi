@@ -427,10 +427,11 @@ async function generate(requestId, payload) {
 
       const model = LLM_MODEL_CATALOG.find((item) => item.id === activeModelId);
       const fallback = await chooseWasmRuntime(model);
+      const fallbackOptions = { ...fallback, revision: model.revision };
       const fallbackCached = await ModelRegistry.is_pipeline_cached(
-        'text-generation', activeModelId, fallback
+        'text-generation', activeModelId, fallbackOptions
       ).catch(() => false);
-      const fallbackBudget = await checkStorage(activeModelId, fallback, fallbackCached);
+      const fallbackBudget = await checkStorage(activeModelId, fallbackOptions, fallbackCached);
       if (!fallbackBudget.sufficient) {
         throw new Error(
           'GPU inference thất bại và không đủ dung lượng để chuyển sang WASM: cần khoảng ' +
@@ -456,7 +457,7 @@ async function generate(requestId, payload) {
       }
 
       try {
-        generator = await createPipeline(activeModelId, fallback, requestId);
+        generator = await createPipeline(model, fallback, requestId);
       } catch (fallbackError) {
         generator = null;
         activeModelId = null;
