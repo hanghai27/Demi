@@ -49,7 +49,7 @@ export default [
     },
   },
   {
-    files: ['src/components/LearningManager.jsx'],
+    files: ['src/features/learning/learningFeature.jsx'],
     rules: {
       // Fetch state is updated at request start; some stored rows have no unique ID.
       '@eslint-react/no-array-index-key': 'off',

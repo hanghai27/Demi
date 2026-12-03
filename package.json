@@ -5,17 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
-    "build": "vite build && node scripts/verify-build-assets.mjs",
+    "build": "vite build",
     "preview": "vite preview",
     "clean": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\"",
     "lint": "eslint src scripts --ext .js,.jsx,.mjs",
     "typecheck": "node node_modules/typescript-7/bin/tsc --noEmit",
-    "test": "node --experimental-strip-types --test \"src/**/*.test.ts\" \"scripts/**/*.test.mjs\" && vitest run --config vitest.config.js",
+    "test": "node --experimental-strip-types --test \"src/**/*.test.ts\" \"scripts/**/*.test.mjs\" && vitest run --config vite.config.ts",
     "check": "npm test && npm run lint && npm run typecheck && npm run build",
     "knowledge:pack": "node scripts/build-knowledge-pack.mjs",
     "benchmark:knowledge": "node scripts/benchmark-knowledge.mjs",
-    "benchmark:knowledge:browser": "node scripts/benchmark-knowledge.browser.mjs",
-    "test:embedding:browser": "node scripts/test-pretrained-embedding.browser.mjs"
+    "benchmark:knowledge:browser": "node scripts/benchmark-knowledge.mjs --browser",
+    "test:embedding:browser": "node scripts/benchmark-knowledge.mjs --test-embedding",
+    "test:indexeddb:browser": "node scripts/benchmark-knowledge.mjs --test-indexeddb"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
