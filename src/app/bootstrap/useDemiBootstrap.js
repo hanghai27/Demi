@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createKnowledgeSearchClient } from '../../infrastructure/workers/workerClients.js';
 import {
   getKnowledgeMetadata,
@@ -17,12 +17,20 @@ import { cleanupIncompleteKnowledgeRestores } from '../../infrastructure/backup/
 
 const DEFAULT_STEP_TIMEOUT_MS = 120_000;
 
-async function runStep(name, label, operation, onProgress, timeoutMs) {
+/**
+ * Chạy một bước với timeout và hỗ trợ AbortSignal.
+ */
+async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
+  if (signal?.aborted) throw new Error('Tác vụ đã bị hủy.');
+
   onProgress({ name, label, status: 'running' });
   let timer;
+
+  const operationPromise = Promise.resolve().then(() => operation(signal));
+
   try {
     const result = await Promise.race([
-      Promise.resolve().then(operation),
+      operationPromise,
       new Promise((_, reject) => {
         timer = setTimeout(
           () => reject(new Error(`Quá thời gian khi thực hiện bước: ${label}.`)),
@@ -46,6 +54,7 @@ export async function initializeDemi({
   searchClient,
   onProgress = () => {},
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS,
+  signal, // Thêm signal để hỗ trợ cancel
 }) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
     throw new RangeError('Thời hạn khởi tạo phải là số nguyên dương.');
@@ -67,20 +76,22 @@ export async function initializeDemi({
     },
     onProgress,
     timeoutMs,
+    signal
   );
 
   const database = await runStep(
     'database',
     'Mở cơ sở dữ liệu kiến thức',
-    openKnowledgeDatabase,
+    (s) => openKnowledgeDatabase(s), // Nếu openKnowledgeDatabase hỗ trợ signal, truyền vào đây
     onProgress,
     timeoutMs,
+    signal
   );
 
   await runStep(
     'repositories',
     'Đồng bộ kho gốc và khởi tạo kho cá nhân',
-    async () => {
+    async (s) => {
       const [migratedCustomCount, migratedLearnedCount] = await Promise.all([
         initializeCustomKnowledgeRepository({ baseSignature: baseDataSignature }),
         initializeLearnedKnowledgeRepository(),
@@ -97,17 +108,20 @@ export async function initializeDemi({
     },
     onProgress,
     timeoutMs,
+    signal
   );
 
   try {
     await runStep(
       'recovery',
       'Dọn các phiên khôi phục bị gián đoạn',
-      cleanupIncompleteKnowledgeRestores,
+      () => cleanupIncompleteKnowledgeRestores(),
       onProgress,
       timeoutMs,
+      signal
     );
   } catch (error) {
+    if (signal?.aborted) throw error; // Nếu bị abort, văng lỗi ra ngoài ngay
     console.warn('Demi: không dọn được phiên restore cũ; dữ liệu đang hoạt động vẫn được giữ nguyên.', error);
     onProgress({
       name: 'recovery',
@@ -132,7 +146,9 @@ export async function initializeDemi({
     ]),
     onProgress,
     timeoutMs,
+    signal
   );
+
   let embeddingMetadata;
   try {
     embeddingMetadata = await runStep(
@@ -141,8 +157,10 @@ export async function initializeDemi({
       () => getKnowledgeMetadata('pretrained-embedding-v1'),
       onProgress,
       timeoutMs,
+      signal
     );
   } catch (error) {
+    if (signal?.aborted) throw error;
     console.warn('Demi: không đọc được metadata embedding; tìm kiếm từ khóa vẫn khả dụng.', error);
     onProgress({
       name: 'embedding-metadata',
@@ -166,12 +184,7 @@ export async function initializeDemi({
  *   baseDataSignature: string,
  *   searchClientRef: { current: ReturnType<typeof createKnowledgeSearchClient> | null },
  *   indexReadyRef: { current: boolean },
- *   onInitialized: (result: {
- *     learnedRecords: Record<string, unknown>[],
- *     learnedTotal: number,
- *     reviewProposals: Record<string, unknown>[],
- *     embeddingMetadata?: { ready?: boolean, indexed?: number },
- *   }) => void,
+ *   onInitialized: (result: any) => void,
  *   onFailure: (error: unknown) => void,
  * }} options
  */
@@ -188,48 +201,78 @@ export function useDemiBootstrap({
   const [dataLoadError, setDataLoadError] = useState('');
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
 
+  // Dùng useRef để lưu callback mới nhất, tránh việc useEffect chạy lại do callback thay đổi
+  const onInitializedRef = useRef(onInitialized);
+  const onFailureRef = useRef(onFailure);
+
   useEffect(() => {
+    onInitializedRef.current = onInitialized;
+    onFailureRef.current = onFailure;
+  }, [onInitialized, onFailure]);
+
+  useEffect(() => {
+    const abortController = new AbortController();
+    const { signal } = abortController;
     let cancelled = false;
+
     const searchClient = createKnowledgeSearchClient();
     searchClientRef.current = searchClient;
+
+    setIsDataLoading(true);
+    setDataLoadError('');
 
     initializeDemi({
       knowledgeData,
       baseDataSignature,
       searchClient,
+      signal, // Truyền signal vào
       onProgress: (progress) => {
-        if (!cancelled) setBootstrapProgress(progress);
+        if (!cancelled && !signal.aborted) setBootstrapProgress(progress);
       },
-    }).then((result) => {
-      if (cancelled) return;
-      onInitialized(result);
-      setDataLoadError('');
-      indexReadyRef.current = true;
-    }).catch((error) => {
-      console.warn('Demi: IndexedDB chưa sẵn sàng. Chỉ sử dụng dữ liệu gốc đã đóng gói; không nạp kho cá nhân vào RAM.', error);
-      if (!cancelled) {
-        onFailure(error);
-        setDataLoadError(error instanceof Error ? error.message : 'Không thể khởi tạo kho dữ liệu cục bộ.');
-      }
-    }).finally(() => {
-      if (!cancelled) setIsDataLoading(false);
-    });
+    })
+      .then((result) => {
+        if (cancelled || signal.aborted) return;
+        onInitializedRef.current(result);
+        setDataLoadError('');
+        indexReadyRef.current = true;
+      })
+      .catch((error) => {
+        if (cancelled || signal.aborted) return;
+
+        console.warn('Demi: IndexedDB chưa sẵn sàng. Chỉ sử dụng dữ liệu gốc đã đóng gói; không nạp kho cá nhân vào RAM.', error);
+        
+        onFailureRef.current(error);
+        
+        // Cải thiện thông báo lỗi
+        let errorMessage = 'Không thể khởi tạo kho dữ liệu cục bộ.';
+        if (error instanceof Error) {
+          if (error.name === 'SecurityError' || error.message.includes('blocked')) {
+            errorMessage = 'Trình duyệt đang chặn IndexedDB (có thể do chế độ ẩn danh). Vui lòng tắt ẩn danh để lưu dữ liệu.';
+          } else {
+            errorMessage = error.message;
+          }
+        }
+        setDataLoadError(errorMessage);
+      })
+      .finally(() => {
+        if (!cancelled && !signal.aborted) setIsDataLoading(false);
+      });
 
     return () => {
       cancelled = true;
+      abortController.abort(); // Hủy tác vụ khi unmount hoặc re-run
       indexReadyRef.current = false;
-      searchClient.dispose();
-      searchClientRef.current = null;
+      
+      // Đảm bảo dispose an toàn
+      if (searchClient && typeof searchClient.dispose === 'function') {
+        searchClient.dispose();
+      }
+      if (searchClientRef.current === searchClient) {
+        searchClientRef.current = null;
+      }
     };
-  }, [
-    baseDataSignature,
-    bootstrapAttempt,
-    indexReadyRef,
-    knowledgeData,
-    onFailure,
-    onInitialized,
-    searchClientRef,
-  ]);
+    // Loại bỏ onInitialized, onFailure khỏi dependency array vì đã dùng ref
+  }, [baseDataSignature, bootstrapAttempt, indexReadyRef, knowledgeData, searchClientRef]);
 
   const retryBootstrap = useCallback(() => {
     setDataLoadError('');
