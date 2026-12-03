@@ -66,7 +66,11 @@ describe('LLM worker generation protocol', () => {
     transformerMocks.getAvailableDtypes.mockResolvedValue(['q4']);
     transformerMocks.isPipelineCached.mockResolvedValue(true);
     vi.stubGlobal('navigator', {
-      gpu: { requestAdapter: vi.fn().mockResolvedValue({}) },
+      gpu: {
+        requestAdapter: vi.fn().mockResolvedValue({
+          features: new Set(['shader-f16']),
+        }),
+      },
     });
 
     model = vi.fn(() => new Promise((resolve, reject) => {
@@ -107,7 +111,14 @@ describe('LLM worker generation protocol', () => {
 
     expect(scope.messages).toContainEqual({ requestId: 2, type: 'token', token: 'hello' });
     expect(terminals(2)).toEqual([
-      { requestId: 2, type: 'complete', text: 'hello' },
+      {
+        requestId: 2,
+        type: 'complete',
+        text: 'hello',
+        stopped: false,
+        device: 'wasm',
+        dtype: 'q4',
+      },
     ]);
   });
 
@@ -123,7 +134,14 @@ describe('LLM worker generation protocol', () => {
     expect(transformerMocks.interrupts).toHaveLength(1);
     expect(scope.messages.filter((message) => message.type === 'token')).toHaveLength(0);
     expect(terminals(2)).toEqual([
-      { requestId: 2, type: 'cancelled', text: '' },
+      {
+        requestId: 2,
+        type: 'cancelled',
+        text: '',
+        stopped: true,
+        device: 'wasm',
+        dtype: 'q4',
+      },
     ]);
   });
 
@@ -184,6 +202,21 @@ describe('LLM worker generation protocol', () => {
       DEFAULT_LLM_MODEL.id,
       expect.objectContaining({ device: 'webgpu', dtype: 'q4f16' })
     );
+  });
+
+  it('rejects an untrusted model descriptor before touching the cache', async () => {
+    await scope.dispatch({
+      requestId: 9,
+      type: 'remove-cache',
+      model: { id: 'attacker/unknown-model', revision: 'main' },
+    });
+
+    expect(scope.messages).toContainEqual({
+      requestId: 9,
+      type: 'error',
+      code: 'INVALID_MODEL',
+      error: 'Model descriptor chưa được xác minh trong danh mục.',
+    });
   });
 
   it('uses WASM when WebGPU is unavailable', async () => {

@@ -212,7 +212,11 @@ export default function App() {
   }, [clearAllTimers]);
 
   useEffect(() => {
-    const client = createLLMClient();
+    const client = createLLMClient({
+      onRuntimeChanged: ({ device, dtype }) => {
+        setLLMState((current) => ({ ...current, device, dtype }));
+      },
+    });
     llmClientRef.current = client;
     return () => {
       if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
@@ -1100,7 +1104,7 @@ export default function App() {
       ]);
 
       try {
-        await llmClientRef.current.generate({
+        const generationResult = await llmClientRef.current.generate({
           prompt: cleanText,
           history: messages.slice(-6).map((message) => ({
             role: message.sender === 'user' ? 'user' : 'assistant',
@@ -1131,7 +1135,12 @@ export default function App() {
         ));
         activeBotIdRef.current = null;
         setIsStreaming(false);
-        setLLMState((current) => ({ ...current, status: 'loaded' }));
+        setLLMState((current) => ({
+          ...current,
+          status: 'loaded',
+          device: generationResult.device ?? current.device,
+          dtype: generationResult.dtype ?? current.dtype,
+        }));
         scheduleLLMIdleUnload();
       } catch (error) {
         if (generationId !== llmGenerationRef.current) return;

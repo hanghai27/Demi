@@ -1,4 +1,4 @@
-export function createLLMClient({ onToken, onProgress } = {}) {
+export function createLLMClient({ onToken, onProgress, onRuntimeChanged } = {}) {
   let worker = null;
   let nextRequestId = 0;
   let activeGenerationId = null;
@@ -37,6 +37,11 @@ export function createLLMClient({ onToken, onProgress } = {}) {
       if (message.type === 'progress') {
         item.onProgress?.(message.progress);
         onProgress?.(message.progress, message.requestId);
+        return;
+      }
+      if (message.type === 'runtime-changed') {
+        item.onRuntimeChanged?.(message);
+        onRuntimeChanged?.(message, message.requestId);
         return;
       }
       if (message.type === 'error') {
@@ -79,6 +84,7 @@ export function createLLMClient({ onToken, onProgress } = {}) {
         reject,
         onToken: callbacks.onToken,
         onProgress: callbacks.onProgress,
+        onRuntimeChanged: callbacks.onRuntimeChanged,
         text: '',
         isGeneration: type === 'generate',
         cancelSent: false,
