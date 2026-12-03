@@ -4,13 +4,14 @@ import {
   KNOWLEDGE_RESTORE_STAGING_STORE,
   KNOWLEDGE_STORE,
   KNOWLEDGE_VERSIONS_STORE,
-  openKnowledgeDatabase,
-  normalizeKnowledgeRecord,
   getKnowledgePage,
   getKnowledgeReviewPage,
   getKnowledgeVersionPage,
+  normalizeKnowledgeRecord,
+  openKnowledgeDatabase,
+  requestResult,
+  transactionResult,
 } from '../database/knowledgeDatabase.js';
-import { requestResult, transactionResult } from '../database/knowledgeDatabase.js';
 
 const KNOWLEDGE_BACKUP_FORMAT = 'demi-knowledge-stream';
 const KNOWLEDGE_BACKUP_VERSION = 2;
