@@ -8,7 +8,6 @@ import {
 } from '@huggingface/transformers';
 import {
   DEFAULT_LLM_MODEL,
-  DEFAULT_LLM_MODEL_ID,
   LLM_MODEL_CATALOG,
   LLM_CONTEXT_MESSAGE_LIMIT,
   LLM_SYSTEM_PROMPT,
