@@ -111,7 +111,14 @@ describe('LLM worker generation protocol', () => {
 
     expect(scope.messages).toContainEqual({ requestId: 2, type: 'token', token: 'hello' });
     expect(terminals(2)).toEqual([
-      { requestId: 2, type: 'complete', text: 'hello' },
+      {
+        requestId: 2,
+        type: 'complete',
+        text: 'hello',
+        stopped: false,
+        device: 'wasm',
+        dtype: 'q4',
+      },
     ]);
   });
 
@@ -127,7 +134,14 @@ describe('LLM worker generation protocol', () => {
     expect(transformerMocks.interrupts).toHaveLength(1);
     expect(scope.messages.filter((message) => message.type === 'token')).toHaveLength(0);
     expect(terminals(2)).toEqual([
-      { requestId: 2, type: 'cancelled', text: '' },
+      {
+        requestId: 2,
+        type: 'cancelled',
+        text: '',
+        stopped: true,
+        device: 'wasm',
+        dtype: 'q4',
+      },
     ]);
   });
 
