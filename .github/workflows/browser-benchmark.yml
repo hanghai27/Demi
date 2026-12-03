@@ -46,4 +46,4 @@ jobs:
           path: |
             browser-knowledge-benchmark.json
             pretrained-embedding-browser-test.json
-          if-no-files-found: ignore tự động  chạy ko vậy
+          if-no-files-found: ignore
