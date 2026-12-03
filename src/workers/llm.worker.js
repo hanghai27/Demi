@@ -73,7 +73,9 @@ function getMessages(payload) {
 
 function resolveModelDescriptor(candidate) {
   const model = LLM_MODEL_CATALOG.find((item) =>
-    item.id === candidate?.id && item.revision === candidate?.revision
+    typeof candidate === 'string'
+      ? item.id === candidate
+      : item.id === candidate?.id && item.revision === candidate?.revision
   );
   if (!model) {
     const error = new Error('Model descriptor chưa được xác minh trong danh mục.');
