@@ -17,9 +17,6 @@ import { cleanupIncompleteKnowledgeRestores } from '../../infrastructure/backup/
 
 const DEFAULT_STEP_TIMEOUT_MS = 120_000;
 
-/**
- * Chạy một bước với timeout và hỗ trợ AbortSignal.
- */
 function createAbortError() {
   const error = new Error('Tác vụ khởi tạo Demi đã bị hủy.');
   error.name = 'AbortError';
@@ -31,8 +28,8 @@ function throwIfAborted(signal) {
 }
 
 /**
- * Chạy một bước có timeout. AbortSignal ngăn các bước tiếp theo chạy,
- * nhưng không thể tự hủy một thao tác IndexedDB đã bắt đầu.
+ * Timeout hoặc abort dừng chuỗi khởi tạo; thao tác IndexedDB đang chạy
+ * không thể bị hủy an toàn và phải tự hoàn tất trước khi được giải phóng.
  */
 async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
   throwIfAborted(signal);
@@ -77,7 +74,7 @@ export async function initializeDemi({
   searchClient,
   onProgress = () => {},
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS,
-  signal, // Thêm signal để hỗ trợ cancel
+  signal,
 }) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
     throw new RangeError('Thời hạn khởi tạo phải là số nguyên dương.');
