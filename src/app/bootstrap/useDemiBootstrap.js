@@ -20,28 +20,51 @@ const DEFAULT_STEP_TIMEOUT_MS = 120_000;
 /**
  * Chạy một bước với timeout và hỗ trợ AbortSignal.
  */
+function createAbortError() {
+  const error = new Error('Tác vụ khởi tạo Demi đã bị hủy.');
+  error.name = 'AbortError';
+  return error;
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw createAbortError();
+}
+
+/**
+ * Chạy một bước có timeout. AbortSignal ngăn các bước tiếp theo chạy,
+ * nhưng không thể tự hủy một thao tác IndexedDB đã bắt đầu.
+ */
 async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
-  if (signal?.aborted) throw new Error('Tác vụ đã bị hủy.');
-
+  throwIfAborted(signal);
   onProgress({ name, label, status: 'running' });
-  let timer;
 
-  const operationPromise = Promise.resolve().then(() => operation(signal));
+  let timer;
+  const operationPromise = Promise.resolve().then(() => {
+    throwIfAborted(signal);
+    return operation(signal);
+  });
 
   try {
     const result = await Promise.race([
       operationPromise,
       new Promise((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`Quá thời gian khi thực hiện bước: ${label}.`)),
-          timeoutMs,
-        );
+        timer = setTimeout(() => {
+          const error = new Error(`Quá thời gian khi thực hiện bước: ${label}.`);
+          error.name = 'TimeoutError';
+          reject(error);
+        }, timeoutMs);
       }),
     ]);
+
+    throwIfAborted(signal);
     onProgress({ name, label, status: 'complete' });
     return result;
   } catch (error) {
-    onProgress({ name, label, status: 'error' });
+    onProgress({
+      name,
+      label,
+      status: error?.name === 'AbortError' ? 'cancelled' : 'error',
+    });
     throw error;
   } finally {
     clearTimeout(timer);
@@ -82,7 +105,7 @@ export async function initializeDemi({
   const database = await runStep(
     'database',
     'Mở cơ sở dữ liệu kiến thức',
-    (s) => openKnowledgeDatabase(s), // Nếu openKnowledgeDatabase hỗ trợ signal, truyền vào đây
+    () => openKnowledgeDatabase(),
     onProgress,
     timeoutMs,
     signal
@@ -91,12 +114,15 @@ export async function initializeDemi({
   await runStep(
     'repositories',
     'Đồng bộ kho gốc và khởi tạo kho cá nhân',
-    async () => {
+    async (stepSignal) => {
       const [migratedCustomCount, migratedLearnedCount] = await Promise.all([
         initializeCustomKnowledgeRepository({ baseSignature: baseDataSignature }),
         initializeLearnedKnowledgeRepository(),
       ]);
+      throwIfAborted(stepSignal);
+
       await replaceKnowledgeSource('bundled', knowledgeData.qaData);
+      throwIfAborted(stepSignal);
 
       const [customCount, learnedCount] = await Promise.all([
         getCustomKnowledgeCount(),
