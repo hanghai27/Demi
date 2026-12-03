@@ -131,6 +131,7 @@ jobs:
       - name: Run real-browser IndexedDB benchmark
         env:
           DEMI_BENCHMARK_RECORDS: ${{ inputs.records || '1000000' }}
+          DEMI_BENCHMARK_BACKUP: '1'
         run: npm run benchmark:knowledge:browser
       - name: Upload benchmark report
         if: always()
