@@ -18,6 +18,22 @@ import { installKnowledgePack, parseKnowledgePackJsonl, sha256Hex } from './feat
 import { createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, commitStagedKnowledgeRestore, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores } from './infrastructure/backup/knowledgeBackup.js';
 import { getAllCustomKnowledge, getCustomKnowledgeCount, getCustomKnowledgePage, initializeCustomKnowledgeRepository, replaceAllCustomKnowledge, createLearnedKnowledgeReviewProposal, getAllLearnedKnowledge, getLearnedKnowledgeCount, getLearnedKnowledgePage, getLearnedKnowledgeVersions, getPendingLearnedKnowledgeReviews, initializeLearnedKnowledgeRepository, removeLearnedKnowledgeRecord, replaceAllLearnedKnowledge, resolveLearnedKnowledgeReview, saveLearnedKnowledgeRecord } from './infrastructure/database/repositories.js';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.js';
+import { initializeDemi } from './app/bootstrap/useDemiBootstrap.js';
+
+test('stops bootstrap immediately when its AbortSignal is already cancelled', async () => {
+  const controller = new AbortController();
+  controller.abort();
+
+  await assert.rejects(
+    initializeDemi({
+      knowledgeData: { qaData: [] },
+      baseDataSignature: 'test-signature',
+      searchClient: { searchDetailed: async () => ({ result: null }) },
+      signal: controller.signal,
+    }),
+    (error: Error) => error.name === 'AbortError',
+  );
+});
 
 describe("build-knowledge-pack.test.mjs", () => {
 const validRecord = {
