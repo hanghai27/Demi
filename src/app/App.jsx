@@ -368,7 +368,7 @@ export default function App() {
         dataLoadingStatus={bootstrapProgress?.label}
         onRetryDataLoad={retryBootstrap}
       />
-      {showLearningManager && <LearningManager {...learningManagerProps} />}}
+      {showLearningManager && <LearningManager {...learningManagerProps} />}
       <input ref={backupImportInputRef} type="file" accept=".json,application/json" aria-label="Nhập backup Demi" className="hidden" onChange={handleBackupImport} />
       <input ref={streamBackupInputRef} type="file" accept=".ndjson,application/x-ndjson" aria-label="Nhập backup kiến thức streaming" className="hidden" onChange={handleStreamingBackupImport} />
       <input ref={knowledgePackInputRef} type="file" multiple accept=".json,.jsonl,application/json,application/x-ndjson" aria-label="Nhập gói kiến thức Demi" className="hidden" onChange={handleKnowledgePackImport} />
