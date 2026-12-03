@@ -212,7 +212,11 @@ export default function App() {
   }, [clearAllTimers]);
 
   useEffect(() => {
-    const client = createLLMClient();
+    const client = createLLMClient({
+      onRuntimeChanged: ({ device, dtype }) => {
+        setLLMState((current) => ({ ...current, device, dtype }));
+      },
+    });
     llmClientRef.current = client;
     return () => {
       if (llmIdleTimerRef.current) clearTimeout(llmIdleTimerRef.current);
