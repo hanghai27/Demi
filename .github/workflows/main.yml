@@ -110,7 +110,9 @@ jobs:
         uses: actions/deploy-pages@v5
 
   chromium-indexeddb-benchmark:
-    if: github.event_name == 'workflow_dispatch' && inputs.run_benchmarks == true
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.run_benchmarks == true) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[run-browser-benchmark]'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -128,7 +130,7 @@ jobs:
         run: npm run test:embedding:browser
       - name: Run real-browser IndexedDB benchmark
         env:
-          DEMI_BENCHMARK_RECORDS: ${{ inputs.records }}
+          DEMI_BENCHMARK_RECORDS: ${{ inputs.records || '1000000' }}
         run: npm run benchmark:knowledge:browser
       - name: Upload benchmark report
         if: always()
