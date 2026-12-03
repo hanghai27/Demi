@@ -91,7 +91,7 @@ export async function initializeDemi({
   await runStep(
     'repositories',
     'Đồng bộ kho gốc và khởi tạo kho cá nhân',
-    async (s) => {
+    async () => {
       const [migratedCustomCount, migratedLearnedCount] = await Promise.all([
         initializeCustomKnowledgeRepository({ baseSignature: baseDataSignature }),
         initializeLearnedKnowledgeRepository(),
