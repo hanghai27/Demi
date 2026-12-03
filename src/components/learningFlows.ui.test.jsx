@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import ChatInput from './ChatInput';
 import MessageBubble from './MessageBubble';
 import LearningManager from './LearningManager';
@@ -9,7 +9,6 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  window.localStorage.removeItem('demi_bundled_knowledge_backup_v1');
 });
 
 describe('chat learning interactions', () => {
@@ -20,7 +19,7 @@ describe('chat learning interactions', () => {
       <ChatInput
         onSendMessage={onSendMessage}
         onDraftChange={onDraftChange}
-        draft="/learn Xe máy vượt đèn đỏ? |"
+        draft="/learn Câu hỏi về ngôn ngữ? |"
         onStopGenerating={vi.fn()}
         isStreaming={false}
         disabled={false}
@@ -28,23 +27,23 @@ describe('chat learning interactions', () => {
     );
 
     const input = screen.getByLabelText('Nhập câu hỏi cho trợ lý AI Demi');
-    expect(input.value).toBe('/learn Xe máy vượt đèn đỏ? |');
+    expect(input.value).toBe('/learn Câu hỏi về ngôn ngữ? |');
     expect(onSendMessage).not.toHaveBeenCalled();
 
     fireEvent.change(input, {
-      target: { value: '/learn Xe máy vượt đèn đỏ? | Câu trả lời đã nhập' },
+      target: { value: '/learn Câu hỏi về ngôn ngữ? | Câu trả lời đã nhập' },
     });
     fireEvent.submit(input.closest('form'));
 
     expect(onSendMessage).toHaveBeenCalledWith(
-      '/learn Xe máy vượt đèn đỏ? | Câu trả lời đã nhập'
+      '/learn Câu hỏi về ngôn ngữ? | Câu trả lời đã nhập'
     );
     expect(onDraftChange).toHaveBeenLastCalledWith('');
   });
 
   it('passes the original unknown question metadata to the teach action', () => {
     const onTeachQuestion = vi.fn();
-    const original = 'Xe máy vượt đèn đỏ trong trường hợp đặc biệt?';
+    const original = 'Hãy giải thích một khái niệm mới?';
     render(
       <MessageBubble
         message={{
@@ -66,18 +65,9 @@ describe('chat learning interactions', () => {
 
 
 describe('offline application startup', () => {
-  it('uses the bundled traffic data without making a network request', () => {
+  it('uses general bundled knowledge without making a network request', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
-    window.localStorage.setItem('demi_bundled_knowledge_backup_v1', JSON.stringify({
-      suggestedQuestions: [{
-        id: 'stale-suggestion',
-        topic: 'Dữ liệu cũ',
-        question: 'Câu hỏi cũ không được nạp',
-      }],
-      legalSources: [],
-      qaData: [],
-    }));
     Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
       configurable: true,
       value: vi.fn(),
@@ -87,8 +77,11 @@ describe('offline application startup', () => {
     render(<App />);
 
     expect(screen.getByText('Trợ lý AI đa lĩnh vực - Demi')).toBeTruthy();
-    expect(screen.queryByText('Câu hỏi cũ không được nạp')).toBeNull();
-    expect(screen.getAllByText('Mức phạt nồng độ cồn?').length).toBeGreaterThan(0);
+    const welcome = within(screen.getByTestId('chat-messages-area'));
+    expect(welcome.getByRole('heading', { name: 'Bạn muốn bắt đầu từ đâu?' })).toBeTruthy();
+    expect(welcome.getByText('Giúp tôi phân tích một ý tưởng và tìm các hướng tiếp cận.')).toBeTruthy();
+    expect(welcome.queryByText('Bảng chữ cái tiếng Anh gồm những chữ nào?')).toBeNull();
+    expect(screen.getByText('Giúp tôi tóm tắt một chủ đề và nêu những điểm cần kiểm chứng.')).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -97,9 +90,9 @@ describe('offline application startup', () => {
 describe('learning manager interactions', () => {
   const learned = [{
     id: 'learn-1',
-    question: 'Xe máy vượt đèn đỏ?',
+    question: 'Câu hỏi về ngôn ngữ',
     answer: 'Câu trả lời cũ',
-    keywords: ['xe máy', 'vượt đèn đỏ'],
+    keywords: ['ngôn ngữ', 'học tập'],
     status: 'approved',
   }];
 
@@ -153,22 +146,22 @@ describe('learning manager interactions', () => {
     );
 
     fireEvent.change(screen.getByPlaceholderText('Tìm câu hỏi, câu trả lời, từ khóa...'), {
-      target: { value: 'vuot den do' },
+      target: { value: 'cau hoi ve ngon ngu' },
     });
-    expect(screen.getByText('Xe máy vượt đèn đỏ?')).toBeTruthy();
+    expect(screen.getByText('Câu hỏi về ngôn ngữ')).toBeTruthy();
 
     fireEvent.click(screen.getByTitle('Sửa'));
     fireEvent.change(screen.getByLabelText('Câu hỏi'), {
-      target: { value: 'Xe máy đi vào đường cấm?' },
+      target: { value: 'Câu hỏi về thuật toán?' },
     });
     fireEvent.change(screen.getByLabelText('Câu trả lời'), {
-      target: { value: 'Không được đi vào đường cấm.' },
+      target: { value: 'Câu trả lời về thuật toán.' },
     });
     fireEvent.click(screen.getByText('Lưu thay đổi'));
 
     expect(onEdit).toHaveBeenCalledWith('learn-1', {
-      question: 'Xe máy đi vào đường cấm?',
-      answer: 'Không được đi vào đường cấm.',
+      question: 'Câu hỏi về thuật toán?',
+      answer: 'Câu trả lời về thuật toán.',
     });
   });
 
@@ -194,7 +187,8 @@ describe('learning manager interactions', () => {
     fireEvent.click(screen.getByRole('button', { name: /Chưa biết/ }));
     expect(screen.getByText('Câu hỏi chưa biết?')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /Lịch sử/ }));
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Các mục quản lý học tập' }))
+      .getByRole('button', { name: /^Lịch sử\s+\d+$/ }));
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     fireEvent.click(screen.getByText('Khôi phục trước thay đổi'));
     expect(onRestore).toHaveBeenCalledWith(snapshot);
@@ -211,7 +205,7 @@ describe('learning manager interactions', () => {
         exportReview={{
           conflicts: [{
             entry: learned[0],
-            existing: { id: 'redlight', answer: 'Câu trả lời trong dữ liệu gốc' },
+            existing: { id: 'alphabet', answer: 'Câu trả lời trong dữ liệu gốc' },
             reason: 'Câu hỏi có ngữ nghĩa gần giống nhưng câu trả lời khác',
           }],
           stats: { original: 20, learned: 1, added: 0, duplicates: 0, conflicts: 1, total: 20 },
@@ -304,6 +298,73 @@ describe('learning manager interactions', () => {
   });
 
 
+  it('shows both sides of duplicate proposals and requires an explicit decision', () => {
+    const onResolveReview = vi.fn();
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[]}
+        reviewProposals={[{
+          proposalId: 'review-1',
+          recordId: 'learn-1',
+          createdAt: '2026-12-01T00:00:00.000Z',
+          originalRecord: { question: 'Câu hỏi gốc?', answer: 'Câu trả lời cũ.' },
+          proposedRecord: { question: 'Câu hỏi gốc?', answer: 'Câu trả lời đề xuất.' },
+          similarity: 0.9,
+        }]}
+        onResolveReview={onResolveReview}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Rà soát/ }));
+    expect(screen.getByText('Câu trả lời cũ.')).toBeTruthy();
+    expect(screen.getByText('Câu trả lời đề xuất.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Từ chối' }));
+    expect(onResolveReview).toHaveBeenCalledWith('review-1', 'reject');
+    fireEvent.click(screen.getByRole('button', { name: 'Chấp thuận phiên bản mới' }));
+    expect(onResolveReview).toHaveBeenCalledWith('review-1', 'accept');
+  });
+
+  it('allows restoring an older version only as a new version', async () => {
+    const onRestoreVersion = vi.fn().mockResolvedValue(true);
+    const oldVersion = {
+      versionId: 'version-old',
+      status: 'superseded',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      content: { question: learned[0].question, answer: 'Câu trả lời phiên bản cũ.' },
+    };
+    const onLoadVersions = vi.fn().mockResolvedValue([oldVersion]);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(
+      <LearningManager
+        learned={learned}
+        unknown={[]}
+        history={[]}
+        onLoadVersions={onLoadVersions}
+        onRestoreVersion={onRestoreVersion}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Lịch sử phiên bản' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Khôi phục phiên bản này' }));
+    expect(onRestoreVersion).toHaveBeenCalledWith(oldVersion);
+  });
+
   it('deletes one history item only after confirmation', () => {
     const onDeleteHistoryEntry = vi.fn();
     vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -327,7 +388,8 @@ describe('learning manager interactions', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Lịch sử/ }));
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Các mục quản lý học tập' }))
+      .getByRole('button', { name: /^Lịch sử\s+\d+$/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Xóa lịch sử: Lịch sử cần xóa' }));
     expect(onDeleteHistoryEntry).toHaveBeenCalledWith(0);
   });
@@ -352,7 +414,8 @@ describe('learning manager interactions', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Lịch sử/ }));
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Các mục quản lý học tập' }))
+      .getByRole('button', { name: /^Lịch sử\s+\d+$/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Xóa toàn bộ lịch sử' }));
     expect(onClearHistory).toHaveBeenCalledOnce();
   });

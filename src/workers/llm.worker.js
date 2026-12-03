@@ -15,6 +15,7 @@ import {
 
 let generator = null;
 let activeModelId = null;
+let activeModelRevision = null;
 let activeDevice = null;
 let activeDtype = null;
 let interruptCriteria = null;
@@ -199,9 +200,10 @@ async function unload() {
   if (generator?.dispose) await generator.dispose();
   generator = null;
   activeModelId = null;
+  activeModelRevision = null;
   activeDevice = null;
   activeDtype = null;
-  generating = false;
+  activeGeneration = null;
 }
 
 function progressCallback(requestId) {
@@ -294,6 +296,7 @@ async function load(requestId, modelId) {
   }
 
   activeModelId = selectedId;
+  activeModelRevision = model.revision;
   activeDevice = options.device;
   activeDtype = options.dtype;
   send(requestId, {
@@ -458,8 +461,7 @@ async function generate(requestId, payload) {
       dtype: activeDtype,
     });
   } finally {
-    interruptCriteria = null;
-    generating = false;
+    if (activeGeneration === generation) activeGeneration = null;
   }
 }
 
@@ -492,7 +494,7 @@ self.addEventListener('message', async (event) => {
         results.push(await ModelRegistry.clear_pipeline_cache(
           'text-generation',
           modelId,
-          dtype ? { dtype } : {}
+          { ...(dtype ? { dtype } : {}), revision: model.revision }
         ));
       }
 

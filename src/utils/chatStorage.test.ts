@@ -57,7 +57,7 @@ function createMemoryStorage() {
 test('saveChatHistory and loadChatHistory persist messages and reset isStreaming', () => {
   const storage = createMemoryStorage();
   const messages = [
-    { id: 'u1', sender: 'user', text: 'Mức phạt nồng độ cồn?', time: '10:00' },
+    { id: 'u1', sender: 'user', text: 'What is recursion?', time: '10:00' },
     {
       id: 'b1',
       sender: 'bot',
@@ -71,7 +71,7 @@ test('saveChatHistory and loadChatHistory persist messages and reset isStreaming
 
   const loaded = loadChatHistory(storage);
   assert.equal(loaded.length, 2);
-  assert.equal(loaded[0].text, 'Mức phạt nồng độ cồn?');
+  assert.equal(loaded[0].text, 'What is recursion?');
   assert.equal(loaded[1].isStreaming, false);
 });
 
@@ -249,7 +249,7 @@ test('knowledge import rejects malformed or unsafe entries', () => {
 
 test('learned and unknown questions persist without duplicate unknown records', () => {
   const storage = createMemoryStorage();
-  const learned = [{id:'l1',question:'Xe máy vượt đèn đỏ?',answer:'Trả lời',keywords:['xe máy','đèn đỏ'],status:'approved'}];
+  const learned = [{id:'l1',question:'What is a function?',answer:'Trả lời',keywords:['function','programming'],status:'approved'}];
   assert.equal(saveLearnedKnowledge(learned, storage), true);
   assert.deepEqual(loadLearnedKnowledge(storage), learned);
   assert.equal(recordUnknownQuestion('Câu hỏi chưa biết?', storage), true);
@@ -259,7 +259,7 @@ test('learned and unknown questions persist without duplicate unknown records', 
   assert.deepEqual(loadLearnedKnowledge(storage), []);
 });
 test('smart export preserves root schema and reports conflicting answers', () => {
-  const learned = [{id:'learn1',question:'Mức phạt nồng độ cồn?',keywords:['nồng độ cồn'],answer:'Câu trả lời khác'}];
+  const learned = [{id:'learn1',question:'What is the English alphabet?',keywords:['english alphabet'],answer:'Câu trả lời khác'}];
   const report = createKnowledgeExportReport(demiKnowledgeData, learned);
   assert.deepEqual(Object.keys(report.data), Object.keys(demiKnowledgeData));
   assert.deepEqual(report.data.legalSources, demiKnowledgeData.legalSources);
@@ -267,16 +267,16 @@ test('smart export preserves root schema and reports conflicting answers', () =>
   assert.ok(report.stats.conflicts >= 0);
 });
 
-test('semantic duplicate detection matches paraphrases but separates vehicle types', () => {
- const a={question:'Cách tính mức phạt xe máy vượt đèn đỏ?'};
- const b={question:'Mức phạt khi xe máy vượt đèn đỏ là bao nhiêu?'};
- const car={question:'Mức phạt ô tô vượt đèn đỏ là bao nhiêu?'};
+test('semantic duplicate detection matches paraphrases and separates unrelated topics', () => {
+ const a={question:'How do I explain an algorithm?'};
+ const b={question:'Explain an algorithm in simple steps?'};
+ const unrelated={question:'How can I improve my writing?'};
  assert.equal(semanticDuplicate(a,b),true);
- assert.equal(semanticDuplicate(a,car),false);
+ assert.equal(semanticDuplicate(a,unrelated),false);
 });
 test('export conflict resolution lets the user keep either answer', () => {
- const learned=[{id:'learn-x',question:'Mức phạt xe máy vượt đèn đỏ?',keywords:['xe máy','vượt đèn đỏ'],answer:'Câu trả lời đã học'}];
- assert.equal(semanticDuplicate({question:'Mức phạt xe máy vượt đèn đỏ?'},{question:'vượt đèn đỏ'}),true);
+ const learned=[{id:'learn-x',question:'What is the English alphabet?',keywords:['english alphabet'],answer:'A different definition.'}];
+ assert.equal(semanticDuplicate({question:'What is the English alphabet?'},{question:'English alphabet'}),true);
  const report=createKnowledgeExportReport(demiKnowledgeData,learned);
  assert.ok(report.conflicts.length>0);
  const existing=resolveKnowledgeExportConflicts(demiKnowledgeData,learned,['keep_existing']);
@@ -329,21 +329,21 @@ test('ID-based legacy merge preserves fields not present in an incoming update',
 });
 
 
-test('choosing a narrower learned legal scope never overwrites a broader multi-vehicle answer', () => {
+test('choosing a learned answer preserves the original knowledge entry', () => {
   const base = {
     ...demiKnowledgeData,
     qaData: [{
-      id: 'redlight-all-vehicles',
-      keywords: ['vượt đèn đỏ', 'xe máy vượt đèn đỏ', 'ô tô vượt đèn đỏ'],
-      answer: 'Câu trả lời gốc áp dụng cho nhiều loại phương tiện.',
-      sourceNote: 'Trường gốc phải giữ nguyên.',
+      id: 'algorithm-explainer',
+      keywords: ['explain an algorithm'],
+      answer: 'The original explanation.',
+      sourceNote: 'Keep this original field.',
     }],
   };
   const learned = [{
-    id: 'learned-motorcycle-redlight',
-    question: 'Mức phạt xe máy vượt đèn đỏ?',
-    keywords: ['xe máy', 'vượt đèn đỏ'],
-    answer: 'Câu trả lời riêng cho xe máy.',
+    id: 'learned-algorithm-explainer',
+    question: 'Explain an algorithm',
+    keywords: ['algorithm'],
+    answer: 'A new explanation.',
   }];
   const report = createKnowledgeExportReport(base, learned);
   assert.equal(report.conflicts.length, 1);
@@ -382,10 +382,16 @@ test('rejects learned entries that are not approved', () => {
 
 
 test('rejects malformed legal source URLs and effective dates on JSON import', () => {
+  const source = {
+    id: 'test-source',
+    title: 'Test source',
+    url: 'https://example.com/source',
+    effectiveDate: '2025-01-01',
+  };
   const badUrl = {
     ...demiKnowledgeData,
     legalSources: [{
-      ...demiKnowledgeData.legalSources[0],
+      ...source,
       id: 'bad-url',
       url: 'file:///local-law.pdf',
     }],
@@ -395,7 +401,7 @@ test('rejects malformed legal source URLs and effective dates on JSON import', (
   const badDate = {
     ...demiKnowledgeData,
     legalSources: [{
-      ...demiKnowledgeData.legalSources[0],
+      ...source,
       id: 'bad-date',
       effectiveDate: '15-08-2026',
     }],
@@ -459,20 +465,20 @@ test('chat history preserves original unknown-question metadata after reload', (
   assert.equal(loadChatHistory(storage)[0].knowledgeOrigin, 'user_learning');
 });
 
-test('export refuses unresolved choices and preserves extension fields on selected replacement', () => {
+test('export keeps the original entry and its fields when accepting a learned conflict', () => {
   const base = {
     ...demiKnowledgeData,
     qaData: [{
-      id: 'extended-redlight',
-      keywords: ['xe máy vượt đèn đỏ'],
+      id: 'extended-algorithm',
+      keywords: ['explain an algorithm'],
       answer: 'Câu trả lời gốc.',
       legalNote: 'Không được xóa trường này.',
     }],
   };
   const learned = [{
-    id: 'learned-redlight',
-    question: 'Mức phạt xe máy vượt đèn đỏ?',
-    keywords: ['xe máy', 'vượt đèn đỏ'],
+    id: 'learned-algorithm',
+    question: 'Explain an algorithm',
+    keywords: ['algorithm'],
     answer: 'Câu trả lời đã học.',
   }];
   const report = createKnowledgeExportReport(base, learned);
@@ -483,10 +489,12 @@ test('export refuses unresolved choices and preserves extension fields on select
 
   const resolved = resolveKnowledgeExportConflicts(base, learned, ['keep_learned']);
   assert.equal(resolved.conflicts.length, 0);
-  assert.equal(resolved.data.qaData.length, 1);
-  assert.equal(resolved.data.qaData[0].answer, learned[0].answer);
+  assert.equal(resolved.data.qaData.length, 2);
+  assert.equal(resolved.data.qaData[0].answer, base.qaData[0].answer);
   assert.equal(resolved.data.qaData[0].legalNote, 'Không được xóa trường này.');
-  assert.deepEqual(Object.keys(resolved.data.qaData[0]).sort(), Object.keys(base.qaData[0]).sort());
+  assert.ok(resolved.data.qaData.some((entry: { answer: string }) =>
+    entry.answer === learned[0].answer
+  ));
 });
 
 test('snapshot restore rolls back earlier writes when a later localStorage write fails', () => {
@@ -588,7 +596,8 @@ test('full backup exports all offline data in one versioned JSON and restores it
 
   const backup = createFullBackup(demiKnowledgeData, storage);
   assert.equal(backup.format, 'demi-backup');
-  assert.equal(backup.schemaVersion, 1);
+  assert.equal(backup.schemaVersion, 2);
+  assert.deepEqual(backup.knowledgeHistory, { versions: [], reviews: [] });
   assert.deepEqual(backup.bundledKnowledge, demiKnowledgeData);
   const backupStorage = backup.storage as Record<string, any>;
   assert.equal(backupStorage[CHAT_STORAGE_KEY].length, 1);
@@ -605,6 +614,43 @@ test('full backup exports all offline data in one versioned JSON and restores it
   assert.equal(loadUnknownQuestions(storage)[0].question, 'Câu chưa biết?');
   assert.equal(loadLearningHistory(storage)[0].question, 'Câu hỏi được dạy?');
   assert.equal(loadLearningSettings(storage).learningCount, 12);
+});
+
+test('full backup reads legacy schema and defaults missing knowledge history safely', () => {
+  const backup = createFullBackup(demiKnowledgeData, createMemoryStorage());
+  const legacy = parseFullBackup(JSON.stringify({ ...backup, schemaVersion: 1, knowledgeHistory: undefined }));
+  assert.equal(legacy.schemaVersion, 2);
+  assert.deepEqual(legacy.knowledgeHistory, { versions: [], reviews: [] });
+});
+
+test('full backup validates and round-trips version and review history', () => {
+  const history = {
+    versions: [{
+      source: 'learned',
+      recordId: 'entry-1',
+      versionId: 'version-1',
+      content: { id: 'entry-1', question: 'Cũ?', answer: 'Cũ.' },
+      createdAt: new Date().toISOString(),
+      recordedAt: new Date().toISOString(),
+      status: 'superseded',
+    }],
+    reviews: [{
+      proposalId: 'review-1',
+      source: 'learned',
+      recordId: 'entry-1',
+      originalRecord: { id: 'entry-1', question: 'Cũ?', answer: 'Cũ.' },
+      proposedRecord: { id: 'entry-1', question: 'Cũ?', answer: 'Mới.' },
+      basedOnVersionId: 'version-1',
+      status: 'pending_review',
+      createdAt: new Date().toISOString(),
+    }],
+  };
+  const backup = createFullBackup(demiKnowledgeData, createMemoryStorage(), {}, history);
+  assert.deepEqual(parseFullBackup(JSON.stringify(backup)).knowledgeHistory, history);
+  assert.throws(() => parseFullBackup(JSON.stringify({
+    ...backup,
+    knowledgeHistory: { versions: [{ ...history.versions[0], status: 'deleted' }], reviews: [] },
+  })), /lịch sử kiến thức/);
 });
 
 test('full backup uses authoritative IndexedDB overrides instead of stale or malformed localStorage mirrors', () => {

@@ -1,12 +1,15 @@
-import { normalizeVietnamese } from '../utils/chatbotEngine.js';
+import {
+  extractKeywords,
+  normalizeSearchText,
+  normalizeText,
+} from '../utils/chatbotEngine.js';
 
-export const OFFLINE_EMBEDDING_VERSION = 1;
-export const OFFLINE_EMBEDDING_DIMENSIONS = 128;
+const OFFLINE_EMBEDDING_DIMENSIONS = 128;
 
 function hashFeature(value) {
   let hash = 2166136261;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
+  for (const character of value) {
+    hash ^= character.codePointAt(0);
     hash = Math.imul(hash, 16777619);
   }
   return hash >>> 0;
@@ -18,15 +21,14 @@ export function embedTextOffline(input, dimensions = OFFLINE_EMBEDDING_DIMENSION
   if (!Number.isInteger(dimensions) || dimensions < 32 || dimensions > 4096) {
     throw new RangeError('Số chiều embedding phải từ 32 đến 4.096.');
   }
-  const text = normalizeVietnamese(input).replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
   const features = [];
-  const words = text.split(' ').filter(Boolean);
+  const words = extractKeywords(`${normalizeText(input)} ${normalizeSearchText(input)}`);
   for (const word of words) {
     features.push(['w:' + word, 1]);
-    const padded = '^' + word + '$';
+    const padded = ['^', ...Array.from(word), '$'];
     for (let size = 3; size <= 4; size += 1) {
       for (let index = 0; index <= padded.length - size; index += 1) {
-        features.push(['c:' + padded.slice(index, index + size), 0.35]);
+        features.push(['c:' + padded.slice(index, index + size).join(''), 0.35]);
       }
     }
   }

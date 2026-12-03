@@ -4,16 +4,23 @@ import assert from 'node:assert/strict';
 import {
   countKnowledgeRecords,
   clearPretrainedEmbeddingIndex,
+  createKnowledgeReviewProposal,
   deleteKnowledgeDatabase,
   deleteKnowledgeRecord,
   getKnowledgePage,
   getKnowledgeMetadata,
+  getKnowledgeReviewPage,
+  getKnowledgeVersions,
+  getKnowledgeVersionPage,
+  mergeKnowledgeHistory,
+  getKnowledgeReviewProposals,
   KNOWLEDGE_DB_NAME,
   KNOWLEDGE_STORE,
   openKnowledgeDatabase,
   listKnowledgeRecords,
   normalizeKnowledgeRecord,
   removeKnowledgePack,
+  resolveKnowledgeReviewProposal,
   replaceKnowledgePack,
   putKnowledgeRecord,
   putKnowledgeRecords,
@@ -44,9 +51,9 @@ test('upgrades an existing version-one index without losing knowledge', async ()
       store.put({
         id: 'legacy-indexed',
         source: 'learned',
-        question: 'Kiến thức đã có từ phiên bản cũ',
+        question: 'Kiến thức có từ phiên bản cũ',
         answer: 'Không bị mất sau khi nâng cấp.',
-        normalizedQuestion: 'kien thuc da co tu phien ban cu',
+        normalizedQuestion: 'kien thuc co tu phien ban cu',
         normalizedAliases: [],
         tokens: ['kien', 'thuc', 'phien', 'ban', 'cu'],
         categoryId: 'general',
@@ -62,14 +69,103 @@ test('upgrades an existing version-one index without losing knowledge', async ()
   });
 
   const database = await openKnowledgeDatabase();
-  assert.equal(database.version, 11);
+  assert.equal(database.version, 13);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
     .indexNames.contains('normalizedQuestionSource'), true);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
     .indexNames.contains('normalizedQuestion'), false);
 
-  const results = await searchKnowledgeCandidates('Kiến thức đã có từ phiên bản cũ');
+  const results = await searchKnowledgeCandidates('Kiến thức có từ phiên bản cũ');
   assert.equal(results.some((record) => record.id === 'legacy-indexed'), true);
+  const accentlessResults = await searchKnowledgeCandidates('Kien thuc co tu phien ban cu');
+  assert.equal(accentlessResults.some((record) => record.id === 'legacy-indexed'), true);
+  const page = await getKnowledgePage({
+    source: 'learned',
+    query: 'Kien thuc co tu phien ban cu',
+    limit: 1,
+  });
+  assert.equal(page.records[0].question, 'Kiến thức có từ phiên bản cũ');
+  const versions = await getKnowledgeVersions('legacy-indexed');
+  assert.equal(versions.length, 1);
+  assert.equal(versions[0].versionId, 'baseline-v11');
+  assert.equal(versions[0].content.answer, 'Không bị mất sau khi nâng cấp.');
+});
+
+test('keeps previous knowledge versions when a record is updated or deleted', async () => {
+  await putKnowledgeRecord({
+    id: 'versioned-entry',
+    question: 'Câu hỏi phiên bản',
+    answer: 'Nội dung cũ.',
+  }, { source: 'learned' });
+  await putKnowledgeRecord({
+    id: 'versioned-entry',
+    question: 'Câu hỏi phiên bản',
+    answer: 'Nội dung mới.',
+  }, { source: 'learned' });
+
+  const updatedVersions = await getKnowledgeVersions('versioned-entry');
+  assert.equal(updatedVersions.length, 2);
+  assert.equal(updatedVersions[0].content.answer, 'Nội dung cũ.');
+  assert.equal(updatedVersions[0].status, 'superseded');
+  assert.equal(updatedVersions[1].content.answer, 'Nội dung mới.');
+  assert.equal(updatedVersions[1].status, 'active');
+
+  await deleteKnowledgeRecord('versioned-entry', { source: 'learned' });
+  const afterDelete = await getKnowledgeVersions('versioned-entry');
+  assert.equal(afterDelete.length, 2);
+  assert.ok(afterDelete.every((version: { status: string }) => version.status === 'superseded'));
+});
+
+test('merges imported history without overwriting existing versions or review decisions', async () => {
+  await putKnowledgeRecord({
+    id: 'merge-history',
+    question: 'Câu hỏi lịch sử?',
+    answer: 'Nội dung gốc.',
+  }, { source: 'learned' });
+  const proposal = await createKnowledgeReviewProposal({
+    recordId: 'merge-history',
+    source: 'learned',
+    proposedRecord: {
+      id: 'merge-history',
+      question: 'Câu hỏi lịch sử?',
+      answer: 'Nội dung đề xuất.',
+    },
+    similarity: 0.9,
+  });
+  await resolveKnowledgeReviewProposal(proposal.proposalId, 'reject');
+  await putKnowledgeRecord({
+    id: 'merge-history',
+    question: 'Câu hỏi lịch sử?',
+    answer: 'Nội dung mới.',
+  }, { source: 'learned' });
+  const importedVersions = await getKnowledgeVersions('merge-history');
+  const importedProposal = { ...proposal, status: 'pending_review' };
+
+  await mergeKnowledgeHistory({ versions: importedVersions, reviews: [importedProposal] });
+  const reviews = await getKnowledgeReviewProposals({ status: 'rejected' });
+  assert.equal(reviews.length, 1);
+  assert.equal(reviews[0].proposalId, proposal.proposalId);
+
+  const firstVersionPage = await getKnowledgeVersionPage({ limit: 1 });
+  assert.equal(firstVersionPage.records.length, 1);
+  if (firstVersionPage.hasMore) {
+    const nextVersionPage = await getKnowledgeVersionPage({
+      afterKey: firstVersionPage.nextCursor,
+      limit: 1,
+    });
+    assert.notEqual(nextVersionPage.records[0].versionId, firstVersionPage.records[0].versionId);
+  }
+  const reviewPage = await getKnowledgeReviewPage({ limit: 1 });
+  assert.equal(reviewPage.records.length, 1);
+
+  await assert.rejects(mergeKnowledgeHistory({
+    versions: [{
+      ...importedVersions[0],
+      content: { ...importedVersions[0].content, answer: 'Không được phép ghi đè.' },
+    }],
+    reviews: [],
+  }));
+  assert.equal((await getKnowledgeVersions('merge-history'))[0].content.answer, 'Nội dung gốc.');
 });
 
 test('builds source-scoped token postings for keyset text filtering', async () => {
@@ -88,7 +184,7 @@ test('builds source-scoped token postings for keyset text filtering', async () =
     request.onsuccess = () => resolve(request.result as { sourceTokenIds: string[] });
     request.onerror = () => reject(request.error);
   });
-  assert.ok(record.sourceTokenIds.includes('learned|dung|source-token-record'));
+  assert.ok(record.sourceTokenIds.includes('learned|dùng|source-token-record'));
 });
 
 test('persists migration metadata independently from knowledge records', async () => {
@@ -151,23 +247,23 @@ test('normalizes a knowledge record without requiring extracted keywords', () =>
     keywords: [],
   }, 'learned');
 
-  assert.equal(record.normalizedQuestion, 'cau hoi ngan');
+  assert.equal(record.normalizedQuestion, 'câu hỏi ngắn');
   assert.deepEqual(record.keywords, []);
   assert.equal(record.status, 'approved');
   assert.equal(record.source, 'learned');
 });
 
-test('imports legacy traffic records that only contain keywords and answers', async () => {
+test('imports legacy records that only contain keywords and answers', async () => {
   await putKnowledgeRecords([{
-    id: 'legacy-traffic',
-    keywords: ['xe máy', 'đội mũ bảo hiểm'],
-    answer: 'Luôn đội mũ bảo hiểm đạt chuẩn.',
+    id: 'legacy-language',
+    keywords: ['học ngôn ngữ', 'từ vựng'],
+    answer: 'Luyện từ vựng theo ngữ cảnh và ôn tập đều đặn.',
   }], { source: 'bundled' });
 
-  const results = await searchKnowledgeCandidates('đội mũ bảo hiểm');
+  const results = await searchKnowledgeCandidates('học ngôn ngữ');
   assert.equal(results.length, 1);
-  assert.equal(results[0].id, 'legacy-traffic');
-  assert.equal(results[0].question, 'xe máy đội mũ bảo hiểm');
+  assert.equal(results[0].id, 'legacy-language');
+  assert.equal(results[0].question, 'học ngôn ngữ từ vựng');
 });
 
 test('keeps draft, rejected, and archived knowledge out of published search', async () => {
@@ -188,15 +284,15 @@ test('keeps draft, rejected, and archived knowledge out of published search', as
 test('filters text with source-scoped keyset postings and returns stable pages', async () => {
   await putKnowledgeRecords(Array.from({ length: 620 }, (_, index) => ({
     id: `page-${String(index).padStart(4, '0')}`,
-    question: `Nội dung chung về an toàn giao thông số ${index}`,
+    question: `Nội dung chung về kỹ năng học tập số ${index}`,
     answer: index % 3 === 0
-      ? 'Quy tắc ưu tiên người đi bộ tại nơi sang đường.'
+      ? 'Kế hoạch học tập ưu tiên thực hành.'
       : 'Nội dung kiểm thử không chứa cụm từ mục tiêu.',
   })), { source: 'learned', batchSize: 100 });
 
   const first = await getKnowledgePage({
     source: 'learned',
-    query: 'ưu tiên người đi bộ',
+    query: 'ưu tiên thực hành',
     limit: 10,
   });
   assert.equal(first.records.length, 10);
@@ -205,14 +301,14 @@ test('filters text with source-scoped keyset postings and returns stable pages',
 
   const second = await getKnowledgePage({
     source: 'learned',
-    query: 'ưu tiên người đi bộ',
+    query: 'ưu tiên thực hành',
     limit: 10,
     afterId: first.nextCursor,
   });
   assert.equal(second.records.length, 10);
   assert.notEqual(second.records[0].id, first.records[0].id);
   assert.ok(second.records.every((record) => record.id > first.nextCursor));
-  assert.equal(first.records.some((record) => !record.answer.includes('ưu tiên người đi bộ')), false);
+  assert.equal(first.records.some((record) => !record.answer.includes('ưu tiên thực hành')), false);
 });
 
 test('stores and retrieves records by exact question, aliases, and indexed tokens', async () => {
@@ -224,10 +320,10 @@ test('stores and retrieves records by exact question, aliases, and indexed token
       answer: 'Xin chào! Mình có thể giúp gì?',
     },
     {
-      id: 'road-safety',
-      question: 'Đi xe máy trời mưa cần chú ý gì?',
-      answer: 'Giảm tốc độ và giữ khoảng cách an toàn.',
-      categoryId: 'traffic-safety',
+      id: 'language-learning',
+      question: 'Học một ngôn ngữ mới như thế nào?',
+      answer: 'Luyện tập từng bước và ôn lại kiến thức.',
+      categoryId: 'learning-skills',
     },
   ], { source: 'pack', batchSize: 1 });
 
@@ -238,8 +334,8 @@ test('stores and retrieves records by exact question, aliases, and indexed token
   const alias = await searchKnowledgeCandidates('Chào bạn');
   assert.equal(alias.some((item) => item.id === 'greeting'), true);
 
-  const token = await searchKnowledgeCandidates('xe máy trời mưa');
-  assert.equal(token.some((item) => item.id === 'road-safety'), true);
+  const token = await searchKnowledgeCandidates('ngôn ngữ mới');
+  assert.equal(token.some((item) => item.id === 'language-learning'), true);
   assert.equal(await countKnowledgeRecords(), 2);
 });
 
@@ -504,16 +600,16 @@ test('paginates by stable source-scoped ID cursor without duplicates or skipped 
 test('continues pagination across non-matching records and filters by normalized query', async () => {
   await putKnowledgeRecords([
     { id: 'a', question: 'Nội dung không liên quan', answer: 'Khác.' },
-    { id: 'b', question: 'An toàn giao thông', answer: 'Đội mũ bảo hiểm.' },
+    { id: 'b', question: 'Tư duy giải quyết vấn đề', answer: 'Phân tích từng bước.' },
     { id: 'c', question: 'Cũng không liên quan', answer: 'Khác.' },
-    { id: 'd', question: 'An toàn giao thông khi mưa', answer: 'Giảm tốc độ.' },
+    { id: 'd', question: 'Tư duy giải quyết vấn đề khi thiếu dữ kiện', answer: 'Kiểm tra giả định.' },
   ], { source: 'learned' });
 
   const first = await getKnowledgePage({
-    source: 'learned', query: 'AN TOÀN GIAO THÔNG', limit: 1,
+    source: 'learned', query: 'TƯ DUY GIẢI QUYẾT VẤN ĐỀ', limit: 1,
   });
   const second = await getKnowledgePage({
-    source: 'learned', query: 'an toan giao thong',
+    source: 'learned', query: 'tu duy giai quyet van',
     afterId: first.nextCursor, limit: 1,
   });
 
@@ -563,15 +659,15 @@ test('uses the token index for answer-text search and stable filtered pagination
 
 test('performs local offline vector similarity retrieval from the indexed vector-key postings', async () => {
   await putKnowledgeRecords([
-    { id: 'helmet', question: 'Đội mũ bảo hiểm khi đi xe máy', answer: 'Chọn mũ đạt chuẩn và cài quai đúng cách.' },
+    { id: 'language', question: 'Học ngôn ngữ qua thực hành', answer: 'Luyện nghe, nói, đọc và viết đều đặn.' },
     { id: 'weather', question: 'Dự báo thời tiết ngày mai', answer: 'Trời có thể có mưa.' },
   ], { source: 'learned' });
 
-  const results = await searchKnowledgeVectors('mũ bảo hiểm xe máy', {
+  const results = await searchKnowledgeVectors('học ngôn ngữ qua thực hành', {
     limit: 10,
     minScore: -1,
   });
   assert.equal(results.length > 0, true);
-  assert.equal(results[0].record.id, 'helmet');
+  assert.equal(results[0].record.id, 'language');
   assert.equal(results[0].score > 0, true);
 });

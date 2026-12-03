@@ -1,9 +1,9 @@
 import { findBestAnswer } from '../utils/chatbotEngine.js';
-import { searchKnowledgeHybridCandidates } from '../storage/knowledgeDatabase.js';
 import { installKnowledgePack } from '../storage/knowledgePack.js';
 import {
   clearPretrainedEmbeddingIndex,
   rebuildPretrainedEmbeddingIndex,
+  searchKnowledgeHybridCandidates,
   setKnowledgeMetadata,
 } from '../storage/knowledgeDatabase.js';
 

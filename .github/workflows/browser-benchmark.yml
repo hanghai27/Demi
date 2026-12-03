@@ -3,7 +3,7 @@ name: Browser knowledge benchmark
 on:
   push:
     branches:
-      - fix/demi-scalable-local-knowledge
+      - main
   pull_request:
     branches:
       - main

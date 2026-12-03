@@ -1,8 +1,8 @@
 import { pipeline, env, ModelRegistry } from '@huggingface/transformers';
 
-export const PRETRAINED_EMBEDDING_MODEL =
+const PRETRAINED_EMBEDDING_MODEL =
   'onnx-community/granite-embedding-97m-multilingual-r2-ONNX';
-export const PRETRAINED_EMBEDDING_DTYPE = 'q8';
+const PRETRAINED_EMBEDDING_DTYPE = 'q8';
 export const PRETRAINED_EMBEDDING_DIMENSIONS = 384;
 export const PRETRAINED_EMBEDDING_VERSION = 1;
 
@@ -16,8 +16,21 @@ function configureBrowserCache() {
   env.allowLocalModels = false;
 }
 
+function validateFloat32Embedding(vector) {
+  if (!(vector instanceof Float32Array) || vector.length !== PRETRAINED_EMBEDDING_DIMENSIONS) {
+    throw new TypeError('Vector pretrained không hợp lệ.');
+  }
+  let norm = 0;
+  for (const value of vector) {
+    if (!Number.isFinite(value)) {
+      throw new TypeError('Vector pretrained chứa giá trị không hữu hạn.');
+    }
+    norm += value * value;
+  }
+  if (norm === 0) throw new RangeError('Vector pretrained không được rỗng.');
+}
+
 async function createExtractor({ onProgress } = {}) {
-  configureBrowserCache();
   return pipeline('feature-extraction', PRETRAINED_EMBEDDING_MODEL, {
     dtype: PRETRAINED_EMBEDDING_DTYPE,
     progress_callback: typeof onProgress === 'function' ? onProgress : undefined,
@@ -82,8 +95,6 @@ export async function embedTextsPretrained(texts, { allowDownload = false, onPro
 }
 
 export async function installPretrainedEmbeddingModel(onProgress) {
-  extractorPromise = null;
-  cacheCheckPromise = Promise.resolve(false);
   const vectors = await embedTextsPretrained(
     ['Demi kiểm tra mô hình embedding tiếng Việt chạy ngoại tuyến.'],
     { allowDownload: true, onProgress }
@@ -108,9 +119,7 @@ export async function removePretrainedEmbeddingModel() {
 }
 
 export function quantizePretrainedEmbedding(vector) {
-  if (!(vector instanceof Float32Array) || vector.length !== PRETRAINED_EMBEDDING_DIMENSIONS) {
-    throw new TypeError('Vector pretrained không hợp lệ.');
-  }
+  validateFloat32Embedding(vector);
   const quantized = new Int8Array(vector.length);
   for (let index = 0; index < vector.length; index += 1) {
     quantized[index] = Math.max(-127, Math.min(127, Math.round(vector[index] * 127)));
@@ -119,7 +128,11 @@ export function quantizePretrainedEmbedding(vector) {
 }
 
 export function pretrainedEmbeddingKeys(vector, count = 8) {
-  if (!(vector instanceof Float32Array) || vector.length !== PRETRAINED_EMBEDDING_DIMENSIONS) return [];
+  validateFloat32Embedding(vector);
+  if (!Number.isInteger(count) || count < 1 || count > PRETRAINED_EMBEDDING_DIMENSIONS) {
+    throw new RangeError('Số khóa embedding không hợp lệ.');
+  }
+
   return [...vector.keys()]
     .filter((index) => vector[index] !== 0)
     .sort((left, right) => Math.abs(vector[right]) - Math.abs(vector[left]) || left - right)
@@ -128,10 +141,24 @@ export function pretrainedEmbeddingKeys(vector, count = 8) {
 }
 
 export function cosineQuantizedEmbedding(left, right) {
-  if (!(left instanceof Int8Array) || !(right instanceof Float32Array) || left.length !== right.length) {
+  if (!(left instanceof Int8Array) || !(right instanceof Float32Array) ||
+    left.length !== PRETRAINED_EMBEDDING_DIMENSIONS || right.length !== left.length) {
     throw new TypeError('Không thể so sánh hai vector embedding khác kích thước.');
   }
   let score = 0;
-  for (let index = 0; index < left.length; index += 1) score += (left[index] / 127) * right[index];
-  return Math.max(-1, Math.min(1, score));
+  let leftNorm = 0;
+  let rightNorm = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    const rightValue = right[index];
+    if (!Number.isFinite(rightValue)) {
+      throw new TypeError('Vector truy vấn chứa giá trị không hữu hạn.');
+    }
+    score += left[index] * rightValue;
+    leftNorm += left[index] * left[index];
+    rightNorm += rightValue * rightValue;
+  }
+  if (leftNorm === 0 || rightNorm === 0) {
+    throw new RangeError('Không thể tính cosine với vector rỗng.');
+  }
+  return Math.max(-1, Math.min(1, score / Math.sqrt(leftNorm * rightNorm)));
 }

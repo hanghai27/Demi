@@ -4,27 +4,45 @@ import './index.css';
 
 createRoot(document.getElementById('root')!).render(<App />);
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+
+function removeLegacyDemiServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+
+  const legacyScriptPath = new URL(
+    `${import.meta.env.BASE_URL}sw.js`,
+    window.location.origin
+  ).pathname;
+
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, {
-      scope: import.meta.env.BASE_URL,
-    }).then(() => navigator.serviceWorker.ready).then((registration) => {
-      const basePath = new URL(import.meta.env.BASE_URL, window.location.origin).pathname;
-      const assets = performance.getEntriesByType('resource')
-        .map((entry) => entry.name)
-        .filter((value) => {
-          try {
-            const url = new URL(value);
-            return url.origin === window.location.origin &&
-              url.pathname.startsWith(basePath) &&
-              /\.(?:js|css|mjs|wasm)$/i.test(url.pathname);
-          } catch {
-            return false;
-          }
+    void (async () => {
+      try {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        const legacyRegistrations = registrations.filter((registration) => {
+          const worker = registration.active || registration.waiting || registration.installing;
+          if (!worker) return false;
+
+          const scriptUrl = new URL(worker.scriptURL);
+          return scriptUrl.origin === window.location.origin &&
+            scriptUrl.pathname === legacyScriptPath;
         });
-      registration.active?.postMessage({ type: 'PRECACHE_ASSETS', urls: assets });
-    }).catch((error) => {
-      console.warn('Demi: không thể đăng ký bộ nhớ ứng dụng.', error);
-    });
+
+        await Promise.all(
+          legacyRegistrations.map((registration) => registration.unregister())
+        );
+
+        if ('caches' in window) {
+          const cacheNames = await caches.keys();
+          await Promise.all(
+            cacheNames
+              .filter((name) => name.startsWith('demi-shell-'))
+              .map((name) => caches.delete(name))
+          );
+        }
+      } catch (error) {
+        console.warn('Demi: không thể dọn bộ nhớ Service Worker cũ.', error);
+      }
+    })();
   });
 }
+
+removeLegacyDemiServiceWorker();

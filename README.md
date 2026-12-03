@@ -13,21 +13,20 @@ Luồng chat tìm kiếm tri thức trước. Câu trả lời có độ tin c�
 
 ## Tính năng
 
-- Hỗ trợ nhiều lĩnh vực; dữ liệu an toàn giao thông vẫn được giữ như một bộ kiến thức chuyên biệt.
-- Chuẩn hóa tiếng Việt, token Unicode, so khớp ký tự n-gram và xếp hạng ứng viên.
+- Hỗ trợ hội thoại đa ngôn ngữ; kho kiến thức mẫu tập trung vào các tác vụ tổng quát và bảng chữ cái tiếng Anh A–Z.
+- Chuẩn hóa Unicode NFC, tìm kiếm không phân biệt dấu Latin, token Unicode, so khớp ký tự n-gram và xếp hạng ứng viên.
 - Tìm kiếm lai bằng chỉ mục token, embedding pretrained tùy chọn và phương án dự phòng.
-- Nạp model hội thoại Qwen2.5 0.5B Instruct thông qua Transformers.js.
-- Tách LLM khỏi Main Thread bằng Worker riêng; thử WebGPU và chuyển sang WASM khi cần.
+- Nạp model hội thoại Qwen2.5 1.5B Instruct ONNX thông qua Transformers.js.
+- Tách LLM khỏi Main Thread bằng Worker riêng; ưu tiên WebGPU và chuyển sang WASM khi WebGPU không khả dụng hoặc nạp model thất bại.
 - Streaming token, nút dừng, giới hạn lịch sử hội thoại và tự giải phóng model sau thời gian không hoạt động.
 - Quản lý riêng model hội thoại và model embedding; gỡ model hội thoại không chủ đích xóa chỉ mục tìm kiếm.
 - Nhập/xuất kiến thức, backup/restore, streaming backup và cài gói kiến thức có kiểm tra metadata.
 
 ## Giới hạn hiện tại
 
-- Model hội thoại là tùy chọn và hiện danh mục mới có một model 0.5B. Chưa bật các tier 1.5B/3B khi chưa xác minh artifact, mức dùng RAM và chất lượng trên trình duyệt.
-- Model nhỏ không tương đương các dịch vụ AI quy mô lớn. Chất lượng, tốc độ và khả năng chạy phụ thuộc thiết bị, trình duyệt, backend và dữ liệu tham khảo.
+- Model hội thoại là tùy chọn và hiện danh mục có một model 1.5B; trọng số q4 tự ưu tiên q4f16 trên WebGPU và dùng q4 trên WASM khi cần.
+- Model không tương đương các dịch vụ AI quy mô lớn. Chất lượng, tốc độ và khả năng chạy phụ thuộc thiết bị, trình duyệt, backend và dữ liệu tham khảo.
 - Model cần tải tài nguyên ở lần đầu; sau đó trình duyệt có thể tái sử dụng cache. Dữ liệu cache có thể bị trình duyệt xóa khi thiếu dung lượng hoặc theo cài đặt người dùng.
-- Service Worker lưu app shell và các tài nguyên JS/CSS/WASM cùng origin sau lần truy cập đầu; cache có thể bị trình duyệt dọn và không bảo đảm khởi chạy nếu chưa từng mở ứng dụng khi có mạng.
 - ChatbotEngine là bộ máy truy xuất và xếp hạng, không tự tạo kiến thức. LLM có thể trả lời sai; cần kiểm chứng thông tin quan trọng.
 - Không có API AI cloud hoặc yêu cầu API key trong kiến trúc hiện tại.
 
@@ -41,6 +40,14 @@ npm run dev
 ```
 
 ## Kiểm tra chất lượng
+
+Chạy toàn bộ các cổng kiểm tra dự án:
+
+```bash
+npm run check
+```
+
+Hoặc chạy riêng từng bước:
 
 ```bash
 npm run lint
@@ -77,11 +84,10 @@ npm run knowledge:pack -- ./knowledge-source.json programming.vi vi programming 
 
 Mỗi bản ghi cần ID, nội dung, trạng thái xuất bản, provenance và giấy phép. Giao diện cài gói kiểm tra cấu trúc, checksum, số bản ghi và metadata trước khi đưa vào kho.
 
-## Ứng dụng cài đặt và lưu trữ
+## Lưu trữ trình duyệt
 
-- PWA manifest và Service Worker hỗ trợ cài ứng dụng, cache trang chính cùng tài nguyên cùng origin.
-- Điều hướng dùng mạng trước, sau đó dùng bản trang chính đã cache khi không có kết nối.
-- Tệp model tải từ máy chủ model được quản lý riêng bằng Browser Cache của Transformers.js; Service Worker không xóa hoặc thay thế cache này.
+- Kiến thức và lịch sử được lưu theo cơ chế lưu trữ của ứng dụng trong trình duyệt.
+- Tệp model được quản lý bằng Browser Cache của Transformers.js.
 - Cache trình duyệt có thể bị xóa do quota, chính sách lưu trữ hoặc thao tác người dùng.
 
 ## Model và lưu trữ

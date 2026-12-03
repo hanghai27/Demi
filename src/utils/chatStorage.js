@@ -1,10 +1,10 @@
-import { areQuestionsCompatible, areQuestionScopesEquivalent, calculateSimilarity, getQuestionDimensions, normalizeVietnamese } from './chatbotEngine.js';
+import { calculateSimilarity, normalizeText } from './chatbotEngine.js';
 
 export const CHAT_STORAGE_KEY = 'demi_atgt_chat_history_v1';
 export const CUSTOM_KNOWLEDGE_KEY = 'demi_atgt_custom_knowledge_v1';
 export const CUSTOM_KNOWLEDGE_BASE_KEY = 'demi_atgt_custom_knowledge_base_v1';
 
-export const KNOWLEDGE_LIMITS = Object.freeze({
+const KNOWLEDGE_LIMITS = Object.freeze({
   // IndexedDB is authoritative; these limits validate legacy JSON imports/backups.
   // Keep them high enough to avoid silently rejecting large local knowledge stores.
   maxFileEntries: 1000000,
@@ -153,24 +153,17 @@ export function saveCustomKnowledge(entries, customStorage, baseSignature) {
     return false;
   }
 
-  try {
-    storage.setItem(CUSTOM_KNOWLEDGE_KEY, JSON.stringify(validated));
-    if (baseSignature !== undefined && previousSignature !== baseSignature) {
-      storage.setItem(CUSTOM_KNOWLEDGE_BASE_KEY, baseSignature);
-    }
-    return true;
-  } catch (error) {
-    try {
-      if (previousKnowledge === null) storage.removeItem(CUSTOM_KNOWLEDGE_KEY);
-      else storage.setItem(CUSTOM_KNOWLEDGE_KEY, previousKnowledge);
-      if (previousSignature === null) storage.removeItem(CUSTOM_KNOWLEDGE_BASE_KEY);
-      else storage.setItem(CUSTOM_KNOWLEDGE_BASE_KEY, previousSignature);
-    } catch {
-      // Best-effort rollback if browser storage is unavailable or full.
-    }
-    console.error('Không thể lưu dữ liệu học cục bộ:', error);
-    return false;
+  const writes = new Map([[CUSTOM_KNOWLEDGE_KEY, JSON.stringify(validated)]]);
+  if (baseSignature !== undefined && previousSignature !== baseSignature) {
+    writes.set(CUSTOM_KNOWLEDGE_BASE_KEY, baseSignature);
   }
+  return writeStorageAtomically(storage, writes, {
+    previous: new Map([
+      [CUSTOM_KNOWLEDGE_KEY, previousKnowledge],
+      [CUSTOM_KNOWLEDGE_BASE_KEY, previousSignature],
+    ]),
+    onError: (error) => console.error('Không thể lưu dữ liệu học cục bộ:', error),
+  });
 }
 
 export function parseKnowledgeFile(jsonText) {
@@ -358,11 +351,11 @@ export function clearChatHistory(customStorage) {
 }
 
 export const LEARNED_KEY = 'custom_learned';
-export const UNKNOWN_QUESTIONS_KEY = 'custom_unknown_questions';
-export const LEARNING_HISTORY_KEY = 'custom_learning_history';
+const UNKNOWN_QUESTIONS_KEY = 'custom_unknown_questions';
+const LEARNING_HISTORY_KEY = 'custom_learning_history';
 export const LEARNING_SETTINGS_KEY = 'custom_learning_settings';
-export const BACKUP_FORMAT = 'demi-backup';
-export const BACKUP_SCHEMA_VERSION = 1;
+const BACKUP_FORMAT = 'demi-backup';
+const BACKUP_SCHEMA_VERSION = 2;
 
 const BACKUP_STORAGE_KEYS = [
   CHAT_STORAGE_KEY,
@@ -378,6 +371,7 @@ const MAX_UNKNOWN_QUESTIONS = 1000;
 const MAX_LEARNING_HISTORY = 100;
 const MAX_RESTORABLE_SNAPSHOTS = 10;
 const MAX_LEARNED_ENTRIES = 1000000;
+const MAX_KNOWLEDGE_HISTORY_RECORDS = 1000000;
 
 function safeRead(storage, key, fallback) {
   try { const raw = storage?.getItem(key); return raw ? JSON.parse(raw) : fallback; }
@@ -386,6 +380,30 @@ function safeRead(storage, key, fallback) {
 function safeWrite(storage, key, value) {
   try { if (!storage) return false; storage.setItem(key, JSON.stringify(value)); return true; }
   catch { return false; }
+}
+function rollbackStorageWrites(storage, previous) {
+  try {
+    previous?.forEach((value, key) => {
+      if (value === null) storage.removeItem(key);
+      else storage.setItem(key, value);
+    });
+  } catch {
+    // Best-effort rollback if storage remains unavailable.
+  }
+}
+function writeStorageAtomically(storage, writes, { previous, onError } = {}) {
+  try {
+    previous ??= new Map([...writes.keys()].map((key) => [key, storage.getItem(key)]));
+    writes.forEach((value, key) => {
+      if (value === null) storage.removeItem(key);
+      else storage.setItem(key, value);
+    });
+    return true;
+  } catch (error) {
+    rollbackStorageWrites(storage, previous);
+    onError?.(error);
+    return false;
+  }
 }
 function canReplaceStoredValue(storage, key, validator) {
   try {
@@ -453,8 +471,8 @@ export function recordUnknownQuestion(question, customStorage) {
     !canReplaceStoredValue(storage, UNKNOWN_QUESTIONS_KEY, validateUnknownQuestions)) return false;
   const items = validateUnknownQuestions(safeRead(storage, UNKNOWN_QUESTIONS_KEY, []));
   if (!items) return false;
-  const normalized = normalizeVietnamese(question);
-  if (items.some((item) => normalizeVietnamese(item.question) === normalized)) return true;
+  const normalized = normalizeText(question);
+  if (items.some((item) => normalizeText(item.question) === normalized)) return true;
   return safeWrite(storage, UNKNOWN_QUESTIONS_KEY, [
     { question: question.trim(), createdAt: new Date().toISOString() }, ...items,
   ].slice(0, MAX_UNKNOWN_QUESTIONS));
@@ -499,31 +517,13 @@ export function clearLearningHistory(customStorage) {
   if (!storage || !canReplaceStoredValue(storage, LEARNING_HISTORY_KEY, validateLearningHistory)) return false;
   return safeWrite(storage, LEARNING_HISTORY_KEY, []);
 }
-export function deleteLearnedKnowledge(id, customStorage) {
-  const items = loadLearnedKnowledge(customStorage);
-  return items.some((item) => item.id === id) &&
-    saveLearnedKnowledge(items.filter((item) => item.id !== id), customStorage);
-}
 export function clearLearnedKnowledge(customStorage) {
   const storage = resolveStorage(customStorage);
   if (!storage) return false;
-  const keys = [LEARNED_KEY, UNKNOWN_QUESTIONS_KEY];
-  let previous;
-  try {
-    previous = new Map(keys.map((key) => [key, storage.getItem(key)]));
-    keys.forEach((key) => storage.removeItem(key));
-    return true;
-  } catch {
-    try { previous?.forEach((value, key) => value === null ? storage.removeItem(key) : storage.setItem(key, value)); }
-    catch { /* best-effort rollback */ }
-    return false;
-  }
-}
-export function updateLearnedKnowledge(id, patch, customStorage) {
-  const items = loadLearnedKnowledge(customStorage), index = items.findIndex((item) => item.id === id);
-  if (index < 0 || !patch || typeof patch !== 'object') return false;
-  items[index] = { ...items[index], ...patch, id: items[index].id, updatedAt: new Date().toISOString() };
-  return saveLearnedKnowledge(items, customStorage);
+  return writeStorageAtomically(storage, new Map([
+    [LEARNED_KEY, null],
+    [UNKNOWN_QUESTIONS_KEY, null],
+  ]));
 }
 export function loadLearningSettings(customStorage) {
   const value = safeRead(resolveStorage(customStorage), LEARNING_SETTINGS_KEY, {});
@@ -553,22 +553,13 @@ export function restoreLearningSnapshot(snapshot, customStorage) {
     [UNKNOWN_QUESTIONS_KEY, JSON.stringify(snapshot.unknown)],
     [LEARNING_HISTORY_KEY, JSON.stringify(snapshot.history)],
   ]);
-  let previous;
-  try {
-    previous = new Map([...values.keys()].map((key) => [key, storage.getItem(key)]));
-    values.forEach((value, key) => storage.setItem(key, value));
-    return true;
-  } catch {
-    try { previous?.forEach((value, key) => value === null ? storage.removeItem(key) : storage.setItem(key, value)); }
-    catch { /* best-effort rollback */ }
-    return false;
-  }
+  return writeStorageAtomically(storage, values);
 }
 
 function validateBackupPayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
     payload.format !== BACKUP_FORMAT ||
-    payload.schemaVersion !== BACKUP_SCHEMA_VERSION) {
+    ![1, BACKUP_SCHEMA_VERSION].includes(payload.schemaVersion)) {
     throw new Error('Định dạng hoặc phiên bản backup Demi không được hỗ trợ.');
   }
   if (!payload.bundledKnowledge || typeof payload.bundledKnowledge !== 'object') {
@@ -625,6 +616,39 @@ function validateBackupPayload(payload) {
     storage[key] = value;
   }
 
+  const rawHistory = payload.knowledgeHistory ?? { versions: [], reviews: [] };
+  const validSource = (source) => ['bundled', 'custom', 'learned', 'pack'].includes(source);
+  const validVersions = Array.isArray(rawHistory.versions) &&
+    rawHistory.versions.length <= MAX_KNOWLEDGE_HISTORY_RECORDS &&
+    rawHistory.versions.every((version) => version && validSource(version.source) &&
+      typeof version.recordId === 'string' && version.recordId.trim() &&
+      typeof version.versionId === 'string' && version.versionId.trim() &&
+      version.content && typeof version.content === 'object' &&
+      version.content.id === version.recordId &&
+      typeof version.content.question === 'string' && typeof version.content.answer === 'string' &&
+      ['active', 'superseded'].includes(version.status) &&
+      typeof version.createdAt === 'string' && !Number.isNaN(Date.parse(version.createdAt)) &&
+      typeof version.recordedAt === 'string' && !Number.isNaN(Date.parse(version.recordedAt)));
+  const validReviews = Array.isArray(rawHistory.reviews) &&
+    rawHistory.reviews.length <= MAX_KNOWLEDGE_HISTORY_RECORDS &&
+    rawHistory.reviews.every((proposal) => proposal &&
+      typeof proposal.proposalId === 'string' && proposal.proposalId.trim() &&
+      validSource(proposal.source) && typeof proposal.recordId === 'string' &&
+      proposal.originalRecord && proposal.proposedRecord &&
+      proposal.originalRecord.id === proposal.recordId &&
+      typeof proposal.originalRecord.question === 'string' &&
+      typeof proposal.originalRecord.answer === 'string' &&
+      proposal.proposedRecord.id === proposal.recordId &&
+      typeof proposal.proposedRecord.question === 'string' &&
+      typeof proposal.proposedRecord.answer === 'string' &&
+      typeof proposal.basedOnVersionId === 'string' && proposal.basedOnVersionId &&
+      ['pending_review', 'accepted', 'rejected', 'stale'].includes(proposal.status) &&
+      typeof proposal.createdAt === 'string' && !Number.isNaN(Date.parse(proposal.createdAt)));
+  if (!rawHistory || typeof rawHistory !== 'object' ||
+    !validVersions || !validReviews) {
+    throw new Error('Dữ liệu lịch sử kiến thức trong backup không hợp lệ.');
+  }
+
   return {
     format: BACKUP_FORMAT,
     schemaVersion: BACKUP_SCHEMA_VERSION,
@@ -632,10 +656,22 @@ function validateBackupPayload(payload) {
     exportedAt: typeof payload.exportedAt === 'string' ? payload.exportedAt : '',
     bundledKnowledge,
     storage,
+    knowledgeHistory: {
+      versions: rawHistory.versions,
+      reviews: rawHistory.reviews,
+    },
   };
 }
 
-export function createFullBackup(bundledKnowledge, customStorage, storageOverrides = {}) {
+/**
+ * @param {{ versions: Record<string, unknown>[], reviews: Record<string, unknown>[] }} [knowledgeHistory]
+ */
+export function createFullBackup(
+  bundledKnowledge,
+  customStorage,
+  storageOverrides = {},
+  knowledgeHistory = { versions: [], reviews: [] }
+) {
   const target = resolveStorage(customStorage);
   if (!target) throw new Error('Không thể truy cập bộ nhớ trình duyệt để tạo backup.');
   const overrideKeys = Object.keys(storageOverrides);
@@ -662,6 +698,7 @@ export function createFullBackup(bundledKnowledge, customStorage, storageOverrid
     exportedAt: new Date().toISOString(),
     bundledKnowledge,
     storage,
+    knowledgeHistory,
   });
 }
 
@@ -689,25 +726,7 @@ export function restoreFullBackup(payload, customStorage) {
     key,
     backup.storage[key] === null ? null : JSON.stringify(backup.storage[key]),
   ]));
-  let previous;
-  try {
-    previous = new Map([...writes.keys()].map((key) => [key, target.getItem(key)]));
-    writes.forEach((value, key) => {
-      if (value === null) target.removeItem(key);
-      else target.setItem(key, value);
-    });
-    return true;
-  } catch {
-    try {
-      previous?.forEach((value, key) => {
-        if (value === null) target.removeItem(key);
-        else target.setItem(key, value);
-      });
-    } catch {
-      // Best-effort rollback if the browser storage remains unavailable.
-    }
-    return false;
-  }
+  return writeStorageAtomically(target, writes);
 }
 
 function questionText(item) {
@@ -715,12 +734,7 @@ function questionText(item) {
 }
 export function semanticDuplicate(left, right) {
   const a = questionText(left), b = questionText(right);
-  if (!normalizeVietnamese(a) || !normalizeVietnamese(b) || !areQuestionsCompatible(a, b)) return false;
-  const leftDimensions = getQuestionDimensions(a);
-  const rightDimensions = getQuestionDimensions(b);
-  const sharesAction = leftDimensions.actions.some((value) => rightDimensions.actions.includes(value));
-  const similarity = calculateSimilarity(a, b);
-  return similarity >= 0.48 || (sharesAction && similarity >= 0.4);
+  return Boolean(normalizeText(a) && normalizeText(b) && calculateSimilarity(a, b) >= 0.45);
 }
 function findSemanticMatch(candidate, entries) {
   for (let index = 0; index < entries.length; index += 1) {
@@ -831,29 +845,6 @@ export function resolveKnowledgeExportConflicts(baseData, learnedEntries, resolu
         return;
       }
 
-      const existing = qaData[match.index];
-      const existingScope = [
-        existing.question || '',
-        ...(Array.isArray(existing.keywords) ? existing.keywords : []),
-      ].join(' ');
-
-      if (areQuestionScopesEquivalent(candidate.question, existingScope)) {
-        // Only replace in-place when the legal scope is exactly equivalent.
-        // Preserve all original fields and the source QA record schema.
-        qaData[match.index] = {
-          ...existing,
-          keywords: [...new Set([
-            ...(Array.isArray(existing.keywords) ? existing.keywords : []),
-            entry.question.trim(),
-            ...(entry.keywords || []),
-          ])],
-          answer: candidate.answer,
-        };
-        return;
-      }
-
-      // A narrower/broader scope is related, not interchangeable. Keep the
-      // original answer intact and add the explicitly selected learned item.
       let generatedId = typeof entry.id === 'string' ? entry.id.trim() : '';
       if (!generatedId || ids.has(generatedId)) {
         let suffix = 1;

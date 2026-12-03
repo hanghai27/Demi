@@ -1,48 +1,31 @@
-import { spawn } from 'node:child_process';
-import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
+import {
+  closeBrowserTest,
+  startViteServer,
+  waitForServer,
+} from './browserTestUtils.mjs';
 
 const total = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '1000000', 10);
 const port = Number.parseInt(process.env.DEMI_BENCHMARK_PORT || '4174', 10);
 const url = `http://127.0.0.1:${port}`;
 
-async function stopServer(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const exited = new Promise((resolve) => child.once('exit', resolve));
-  child.kill('SIGTERM');
-  const stopped = await Promise.race([exited.then(() => true), delay(5000).then(() => false)]);
-  if (!stopped) {
-    child.kill('SIGKILL');
-    await exited;
-  }
-}
 if (!Number.isSafeInteger(total) || total < 1) throw new RangeError('DEMI_BENCHMARK_RECORDS must be positive.');
 
-const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
-  stdio: 'inherit',
-  env: { ...process.env, DISABLE_HMR: 'true', GITHUB_ACTIONS: 'false', GITHUB_REPOSITORY: '' },
-});
+const server = startViteServer(port);
 let browser;
 try {
-  let ready = false;
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    if (server.exitCode !== null) throw new Error('Vite benchmark server exited before becoming ready.');
-    try {
-      const response = await fetch(url);
-      if (response.ok) { ready = true; break; }
-    } catch {
-      // The local server may still be starting; retry on the next interval.
-    }
-    await delay(500);
-  }
-  if (!ready) throw new Error('Timed out waiting for Vite benchmark server.');
+  await waitForServer(server, url, {
+    exitMessage: 'Vite benchmark server exited before becoming ready.',
+    timeoutMessage: 'Timed out waiting for Vite benchmark server.',
+  });
 
   browser = await chromium.launch({ headless: true, args: ['--enable-precise-memory-info'] });
   const page = await browser.newPage();
+  const pageErrors = [];
   page.setDefaultTimeout(30 * 60 * 1000);
   page.on('console', (message) => process.stdout.write('[browser] ' + message.text() + '\\n'));
-  page.on('pageerror', (error) => process.stderr.write('[browser error] ' + error.message + '\\n'));
+  page.on('pageerror', (error) => pageErrors.push(error.message));
   await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
   const cdp = await page.context().newCDPSession(page);
   let defaultQuota = null;
@@ -167,15 +150,17 @@ try {
     };
   }, { total, defaultQuota });
 
+  if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
+
   result.nodeProcessMemory = process.memoryUsage();
   await writeFile('browser-knowledge-benchmark.json', JSON.stringify(result, null, 2));
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (result.recordsCounted !== total || result.recordsWritten !== total ||
-    result.firstPageRecords !== Math.min(50, total)) process.exitCode = 1;
+    result.firstPageRecords !== Math.min(50, total) ||
+    result.randomReadRecords !== Math.min(100, total) || result.searchCandidates < 1) process.exitCode = 1;
 } catch (error) {
   console.error(error);
   process.exitCode = 1;
 } finally {
-  await browser?.close();
-  await stopServer(server);
+  await closeBrowserTest(browser, server);
 }

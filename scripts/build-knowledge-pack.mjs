@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { normalizeVietnamese } from '../src/utils/chatbotEngine.js';
+import { normalizeText } from '../src/utils/chatbotEngine.js';
 
 export const KNOWLEDGE_PACK_SCHEMA_VERSION = 1;
-export const MAX_PACK_RECORDS = 20000;
+const MAX_PACK_RECORDS = 20000;
 
 const PROVENANCE_TYPES = new Set([
   'official',
@@ -57,9 +57,9 @@ export function validatePackRecords(records, packId = '') {
     }
 
     const fingerprint = createHash('sha256')
-      .update(normalizeVietnamese(title))
+      .update(normalizeText(title))
       .update('\n')
-      .update(normalizeVietnamese(content))
+      .update(normalizeText(content))
       .digest('hex');
     if (fingerprints.has(fingerprint)) {
       throw new Error(`Bản ghi "${id}" trùng nội dung chuẩn hóa với một bản ghi khác.`);
@@ -107,7 +107,7 @@ export function buildKnowledgePack(records, {
   return { manifest, jsonl };
 }
 
-export async function writeKnowledgePack(records, options, outputDirectory) {
+async function writeKnowledgePack(records, options, outputDirectory) {
   const { manifest, jsonl } = buildKnowledgePack(records, options);
   const directory = path.resolve(outputDirectory);
   await mkdir(directory, { recursive: true });
