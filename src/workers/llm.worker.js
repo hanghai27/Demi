@@ -19,6 +19,7 @@ let activeDevice = null;
 let activeDtype = null;
 let interruptCriteria = null;
 let generating = false;
+let stopRequested = false;
 
 env.useBrowserCache = true;
 env.useWasmCache = true;
@@ -90,17 +91,17 @@ async function chooseRuntime(modelId) {
     return { device: 'webgpu', dtype: 'q4f16', reason: 'webgpu-shader-f16' };
   }
 
-  // Ưu tiên định dạng không phụ thuộc FP16 cho GPU/driver không hỗ trợ shader-f16.
-  if (adapter) {
-    const dtype = ['q4', 'q8'].find((item) => dtypes.includes(item));
-    if (dtype) return { device: 'webgpu', dtype, reason: 'webgpu-compatible-dtype' };
-  }
-
+  // Không có shader-f16 thì tránh WebGPU: một số kernel Gather vẫn yêu cầu f16
+  // dù adapter đã hỗ trợ WebGPU. WASM là đường chạy an toàn hơn cho trường hợp này.
   const dtype = ['q4', 'q8', 'int8'].find((item) => dtypes.includes(item));
   if (!dtype) {
-    throw new Error('Model không có định dạng tương thích với WebGPU hoặc WASM trên thiết bị này.');
+    throw new Error('Model không có định dạng tương thích với WASM trên thiết bị này.');
   }
-  return { device: 'wasm', dtype, reason: adapter ? 'webgpu-no-compatible-dtype' : 'webgpu-unavailable' };
+  return {
+    device: 'wasm',
+    dtype,
+    reason: adapter ? 'webgpu-missing-shader-f16' : 'webgpu-unavailable',
+  };
 }
 
 async function chooseWasmRuntime(modelId) {
@@ -269,6 +270,7 @@ async function generate(requestId, payload) {
   if (generating) throw new Error('Mô hình đang xử lý yêu cầu khác.');
 
   generating = true;
+  stopRequested = false;
   interruptCriteria = new InterruptableStoppingCriteria();
 
   try {
@@ -290,7 +292,7 @@ async function generate(requestId, payload) {
     } catch (gpuError) {
       // Một số driver cho pipeline khởi tạo thành công nhưng lỗi ở OrtRun/Gather khi suy luận.
       // Không phát token trước khi hoàn tất để lần chạy lại không tạo câu trả lời bị nhân đôi.
-      if (activeDevice !== 'webgpu' || interruptCriteria?.interrupted) throw gpuError;
+      if (activeDevice !== 'webgpu' || stopRequested) throw gpuError;
 
       send(requestId, {
         type: 'progress',
@@ -337,6 +339,7 @@ self.addEventListener('message', async (event) => {
     } else if (type === 'generate') {
       await generate(requestId, payload);
     } else if (type === 'stop') {
+      stopRequested = true;
       if (interruptCriteria) interruptCriteria.interrupt();
       send(requestId, { type: 'stopped' });
     } else if (type === 'unload') {
