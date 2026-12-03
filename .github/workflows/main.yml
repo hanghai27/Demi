@@ -112,7 +112,7 @@ jobs:
   chromium-indexeddb-benchmark:
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.run_benchmarks == true) ||
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.body, '[run-browser-benchmark]'))
+      (github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'maintenance/quality-hardening')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
