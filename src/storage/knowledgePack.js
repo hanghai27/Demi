@@ -3,7 +3,7 @@ import { normalizeText } from '../utils/chatbotEngine.js';
 
 export const KNOWLEDGE_PACK_SCHEMA_VERSION = 1;
 export const MAX_KNOWLEDGE_PACK_BYTES = 32 * 1024 * 1024;
-export const MAX_KNOWLEDGE_PACK_RECORDS = 20000;
+const MAX_KNOWLEDGE_PACK_RECORDS = 20000;
 
 function validateManifest(manifest) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {

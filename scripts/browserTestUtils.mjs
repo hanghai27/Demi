@@ -20,7 +20,7 @@ export function startViteServer(port) {
   });
 }
 
-export async function stopServer(child) {
+async function stopServer(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
 
   const exited = new Promise((resolve) => child.once('exit', resolve));

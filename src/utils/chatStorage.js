@@ -4,7 +4,7 @@ export const CHAT_STORAGE_KEY = 'demi_atgt_chat_history_v1';
 export const CUSTOM_KNOWLEDGE_KEY = 'demi_atgt_custom_knowledge_v1';
 export const CUSTOM_KNOWLEDGE_BASE_KEY = 'demi_atgt_custom_knowledge_base_v1';
 
-export const KNOWLEDGE_LIMITS = Object.freeze({
+const KNOWLEDGE_LIMITS = Object.freeze({
   // IndexedDB is authoritative; these limits validate legacy JSON imports/backups.
   // Keep them high enough to avoid silently rejecting large local knowledge stores.
   maxFileEntries: 1000000,
@@ -351,11 +351,11 @@ export function clearChatHistory(customStorage) {
 }
 
 export const LEARNED_KEY = 'custom_learned';
-export const UNKNOWN_QUESTIONS_KEY = 'custom_unknown_questions';
-export const LEARNING_HISTORY_KEY = 'custom_learning_history';
+const UNKNOWN_QUESTIONS_KEY = 'custom_unknown_questions';
+const LEARNING_HISTORY_KEY = 'custom_learning_history';
 export const LEARNING_SETTINGS_KEY = 'custom_learning_settings';
-export const BACKUP_FORMAT = 'demi-backup';
-export const BACKUP_SCHEMA_VERSION = 2;
+const BACKUP_FORMAT = 'demi-backup';
+const BACKUP_SCHEMA_VERSION = 2;
 
 const BACKUP_STORAGE_KEYS = [
   CHAT_STORAGE_KEY,
@@ -524,12 +524,6 @@ export function clearLearnedKnowledge(customStorage) {
     [LEARNED_KEY, null],
     [UNKNOWN_QUESTIONS_KEY, null],
   ]));
-}
-export function updateLearnedKnowledge(id, patch, customStorage) {
-  const items = loadLearnedKnowledge(customStorage), index = items.findIndex((item) => item.id === id);
-  if (index < 0 || !patch || typeof patch !== 'object') return false;
-  items[index] = { ...items[index], ...patch, id: items[index].id, updatedAt: new Date().toISOString() };
-  return saveLearnedKnowledge(items, customStorage);
 }
 export function loadLearningSettings(customStorage) {
   const value = safeRead(resolveStorage(customStorage), LEARNING_SETTINGS_KEY, {});

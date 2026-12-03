@@ -3,14 +3,14 @@ import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from './offl
 import { requestResult, transactionResult } from './indexedDbUtils.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-export const KNOWLEDGE_DB_VERSION = 13;
+const KNOWLEDGE_DB_VERSION = 13;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
 export const KNOWLEDGE_VERSIONS_STORE = 'knowledgeVersions';
 export const KNOWLEDGE_REVIEWS_STORE = 'knowledgeReviews';
-export const KNOWLEDGE_BATCH_SIZE = 250;
-export const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
+const KNOWLEDGE_BATCH_SIZE = 250;
+const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
 
 let databasePromise;
 let pretrainedEmbeddingMetadataPromise;
@@ -509,15 +509,6 @@ export async function getKnowledgeVersions(recordId, { source = 'learned' } = {}
   const versions = await requestResult(request);
   await completed;
   return versions.sort((left, right) => left.recordedAt.localeCompare(right.recordedAt));
-}
-
-export async function getAllKnowledgeVersions() {
-  const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(KNOWLEDGE_VERSIONS_STORE, 'readonly');
-  const completed = transactionResult(transaction);
-  const versions = await requestResult(transaction.objectStore(KNOWLEDGE_VERSIONS_STORE).getAll());
-  await completed;
-  return versions;
 }
 
 export async function getKnowledgeVersionPage({ afterKey = null, limit = 200 } = {}) {

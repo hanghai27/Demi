@@ -1,8 +1,8 @@
 import { pipeline, env, ModelRegistry } from '@huggingface/transformers';
 
-export const PRETRAINED_EMBEDDING_MODEL =
+const PRETRAINED_EMBEDDING_MODEL =
   'onnx-community/granite-embedding-97m-multilingual-r2-ONNX';
-export const PRETRAINED_EMBEDDING_DTYPE = 'q8';
+const PRETRAINED_EMBEDDING_DTYPE = 'q8';
 export const PRETRAINED_EMBEDDING_DIMENSIONS = 384;
 export const PRETRAINED_EMBEDDING_VERSION = 1;
 

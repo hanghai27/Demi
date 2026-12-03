@@ -4,8 +4,7 @@ import {
   normalizeText,
 } from '../utils/chatbotEngine.js';
 
-export const OFFLINE_EMBEDDING_VERSION = 2;
-export const OFFLINE_EMBEDDING_DIMENSIONS = 128;
+const OFFLINE_EMBEDDING_DIMENSIONS = 128;
 
 function hashFeature(value) {
   let hash = 2166136261;

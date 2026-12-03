@@ -12,9 +12,9 @@ import {
 } from './knowledgeDatabase.js';
 import { requestResult, transactionResult } from './indexedDbUtils.js';
 
-export const KNOWLEDGE_BACKUP_FORMAT = 'demi-knowledge-stream';
-export const KNOWLEDGE_BACKUP_VERSION = 2;
-export const KNOWLEDGE_BACKUP_CHUNK_SIZE = 250;
+const KNOWLEDGE_BACKUP_FORMAT = 'demi-knowledge-stream';
+const KNOWLEDGE_BACKUP_VERSION = 2;
+const KNOWLEDGE_BACKUP_CHUNK_SIZE = 250;
 const SOURCES = ['bundled', 'custom', 'learned', 'pack'];
 const VERSION_STATUSES = ['active', 'superseded'];
 const REVIEW_STATUSES = ['pending_review', 'accepted', 'rejected', 'stale'];

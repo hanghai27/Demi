@@ -58,6 +58,11 @@ test('bundled starter questions and records are generic and have unique IDs', ()
   assert.ok(suggestedQuestions.every(({ id, topic, question }) =>
     id.trim() && topic.trim() && question.trim()
   ));
+  assert.ok(suggestedQuestions.every(({ id, topic, question }) =>
+    !['sug-capabilities', 'sug-translation', 'sug-privacy'].includes(id) &&
+    !['Dịch thuật', 'Khả năng AI', 'Quyền riêng tư'].includes(topic) &&
+    !/Demi có thể hỗ trợ những lĩnh vực nào\?|Dữ liệu trò chuyện của Demi được xử lý ở đâu\?/u.test(question)
+  ));
   assert.ok(qaData.every(({ id, keywords, answer }) =>
     id.trim() && keywords.length > 0 && keywords.every((word) => word.trim()) && answer.trim()
   ));

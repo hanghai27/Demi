@@ -1,11 +1,6 @@
 {
   "suggestedQuestions": [
     {
-      "id": "sug-capabilities",
-      "topic": "Tổng quan",
-      "question": "Demi có thể hỗ trợ những việc gì?"
-    },
-    {
       "id": "sug-programming",
       "topic": "Lập trình",
       "question": "Bạn có thể giúp tôi tìm lỗi trong đoạn code này không?"
@@ -29,11 +24,6 @@
       "id": "sug-writing",
       "topic": "Viết nội dung",
       "question": "Bạn có thể giúp tôi viết và chỉnh sửa văn bản không?"
-    },
-    {
-      "id": "sug-translation",
-      "topic": "Dịch thuật",
-      "question": "Bạn có thể hỗ trợ dịch thuật như thế nào?"
     },
     {
       "id": "sug-research",

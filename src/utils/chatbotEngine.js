@@ -1,7 +1,7 @@
-export const FALLBACK_MESSAGE =
+const FALLBACK_MESSAGE =
   'Xin lỗi, mình chưa có thông tin về câu hỏi này. Bạn có muốn dạy mình không? Hãy gõ: /learn [câu hỏi] | [câu trả lời]';
 
-export const MEDIUM_MATCH_MESSAGE =
+const MEDIUM_MATCH_MESSAGE =
   'Mình tìm thấy nội dung tương tự nhưng chưa đủ chắc chắn để trả lời chính xác. Bạn có thể diễn đạt rõ hơn hoặc thêm ngữ cảnh không?';
 
 export function normalizeText(text) {
@@ -179,10 +179,6 @@ export function findBestAnswer(question, entries = [], options = {}) {
   return { status: 'unknown', answer: FALLBACK_MESSAGE, question };
 }
 
-export function findBotResponse(input, entries = []) {
-  return findBestAnswer(input, entries).answer;
-}
-
 export function learnFromCommand(payload, existing = []) {
   const raw = String(payload ?? '');
   const separatorIndex = raw.indexOf('|');
@@ -195,10 +191,17 @@ export function learnFromCommand(payload, existing = []) {
   const validation = validateLearnedKnowledge({ question, answer });
   if (!validation.valid) return { ok: false, error: validation.error };
 
-  const duplicate = existing.find((item) =>
-    item?.question &&
-    calculateSimilarity(question, item.question) >= 0.58
-  );
+  let duplicate;
+  let duplicateSimilarity = 0;
+  for (const item of existing) {
+    if (!item?.question) continue;
+    const similarity = calculateSimilarity(question, item.question);
+    if (similarity >= 0.58) {
+      duplicate = item;
+      duplicateSimilarity = similarity;
+      break;
+    }
+  }
   const now = new Date().toISOString();
 
   if (duplicate) {
@@ -207,7 +210,7 @@ export function learnFromCommand(payload, existing = []) {
       updated: false,
       reviewRequired: true,
       duplicate,
-      similarity: calculateSimilarity(question, duplicate.question),
+      similarity: duplicateSimilarity,
       entry: {
         ...duplicate,
         question,

@@ -70,13 +70,44 @@ async function chooseRuntime(model) {
   const adapter = typeof navigator !== 'undefined' && navigator.gpu
     ? await navigator.gpu.requestAdapter().catch(() => null)
     : null;
-  if (adapter) {
-    const dtype = ['q4f16', 'q4', 'q8'].find((item) => dtypes.includes(item));
+  const expectedDevices = model.runtimeCompatibility?.expectedDevices || ['webgpu', 'wasm'];
+  const quantization = model.quantization || 'runtime-selected';
+  if (adapter && expectedDevices.includes('webgpu')) {
+    const preferredDtypes = quantization === 'auto'
+      ? ['q4f16', 'q4']
+      : quantization === 'runtime-selected'
+        ? ['q4f16', 'q4', 'q8']
+        : [quantization];
+    const dtype = preferredDtypes.find((item) => dtypes.includes(item));
     if (dtype) return { device: 'webgpu', dtype };
   }
-  const dtype = ['q4', 'q8', 'int8'].find((item) => dtypes.includes(item));
+  if (!expectedDevices.includes('wasm')) {
+    throw new Error('Mô hình này yêu cầu WebGPU; không tải mô hình khi WebGPU không khả dụng.');
+  }
+  const preferredDtypes = quantization === 'auto'
+    ? ['q4', 'q8', 'int8']
+    : quantization === 'runtime-selected'
+      ? ['q4', 'q8', 'int8']
+      : [quantization];
+  const dtype = preferredDtypes.find((item) => dtypes.includes(item));
   if (!dtype) throw new Error('Model không có định dạng lượng tử hóa phù hợp.');
   return { device: 'wasm', dtype };
+}
+
+function createGenerator(modelId, requestId, options) {
+  return pipeline('text-generation', modelId, {
+    ...options,
+    progress_callback: (event) => send(requestId, {
+      type: 'progress',
+      progress: {
+        status: event.status || 'loading',
+        file: event.file || '',
+        progress: Number.isFinite(event.progress) ? event.progress : null,
+        loaded: event.loaded || 0,
+        total: event.total || 0,
+      },
+    }),
+  });
 }
 
 async function checkStorage(model, options) {
@@ -120,7 +151,7 @@ async function load(requestId, candidate) {
   await unload();
   send(requestId, { type: 'progress', progress: { status: 'checking', progress: 0 } });
   const options = await chooseRuntime(model);
-  const budget = await checkStorage(model, options);
+  let budget = await checkStorage(model, options);
   if (!budget.sufficient) {
     throw new Error('Không đủ dung lượng: cần khoảng ' + Math.ceil(budget.required / 1048576) + ' MiB, còn ' + Math.floor(budget.remaining / 1048576) + ' MiB.');
   }
@@ -131,29 +162,43 @@ async function load(requestId, candidate) {
     progress: { status: cached ? 'loading-cache' : 'downloading', progress: 0 },
   });
   try {
-    generator = await pipeline('text-generation', selectedId, {
-      ...modelOptions,
-      progress_callback: (event) => send(requestId, { type: 'progress', progress: { status: event.status || 'loading', file: event.file || '', progress: Number.isFinite(event.progress) ? event.progress : null, loaded: event.loaded || 0, total: event.total || 0 } }),
-    });
+    generator = await createGenerator(selectedId, requestId, modelOptions);
   } catch (error) {
     generator = null;
     if (options.device !== 'webgpu') throw error;
-    send(requestId, { type: 'progress', progress: { status: 'gpu-fallback', progress: null } });
     const dtypes = await ModelRegistry.get_available_dtypes(selectedId, { revision: model.revision });
-    const wasmDtype = ['q4', 'q8', 'int8'].find((item) => dtypes.includes(item));
-    if (!wasmDtype) throw error;
-    options.device = 'wasm';
-    options.dtype = wasmDtype;
+    const expectedDevices = model.runtimeCompatibility?.expectedDevices || ['webgpu', 'wasm'];
+    const quantization = model.quantization || 'runtime-selected';
+    const fallbackDtype = expectedDevices.includes('wasm')
+      ? ['q4', 'q8', 'int8'].find((item) => dtypes.includes(item))
+      : quantization === 'auto'
+        ? ['q4', 'q4f16'].find((item) => item !== options.dtype && dtypes.includes(item))
+        : null;
+    if (!fallbackDtype) throw error;
+    options.device = expectedDevices.includes('wasm') ? 'wasm' : 'webgpu';
+    options.dtype = fallbackDtype;
+    send(requestId, {
+      type: 'progress',
+      progress: {
+        status: options.device === 'wasm' ? 'gpu-fallback' : 'quantization-fallback',
+        progress: null,
+      },
+    });
     const fallbackOptions = { ...options, revision: model.revision };
+    const fallbackBudget = await checkStorage(model, fallbackOptions);
+    if (!fallbackBudget.sufficient) {
+      throw new Error('Không đủ dung lượng cho phương án dự phòng (' + fallbackOptions.device +
+        '): cần khoảng ' +
+        Math.ceil(fallbackBudget.required / 1048576) + ' MiB, còn ' +
+        Math.floor(fallbackBudget.remaining / 1048576) + ' MiB.', { cause: error });
+    }
+    budget = fallbackBudget;
     cached = await ModelRegistry.is_pipeline_cached('text-generation', selectedId, fallbackOptions).catch(() => false);
     send(requestId, {
       type: 'progress',
       progress: { status: cached ? 'loading-cache' : 'downloading', progress: 0 },
     });
-    generator = await pipeline('text-generation', selectedId, {
-      ...fallbackOptions,
-      progress_callback: (event) => send(requestId, { type: 'progress', progress: { status: event.status || 'loading', file: event.file || '', progress: Number.isFinite(event.progress) ? event.progress : null } }),
-    });
+    generator = await createGenerator(selectedId, requestId, fallbackOptions);
   }
   activeModelId = selectedId;
   activeModelRevision = model.revision;
