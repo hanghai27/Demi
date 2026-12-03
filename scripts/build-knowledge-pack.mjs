@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { normalizeText } from '../src/utils/chatbotEngine.js';
+import { normalizeText } from '../src/utils/textNormalization.js';
 
 export const KNOWLEDGE_PACK_SCHEMA_VERSION = 1;
 const MAX_PACK_RECORDS = 20000;
@@ -72,6 +72,10 @@ export function validatePackRecords(records, packId = '') {
   return records;
 }
 
+/**
+ * @param {Record<string, unknown>[]} records
+ * @param {{ packId?: string, locale?: string, categoryId?: string, version?: string }} options
+ */
 export function buildKnowledgePack(records, {
   packId,
   locale = 'vi',

@@ -1,4 +1,5 @@
-import { calculateSimilarity, normalizeText } from './chatbotEngine.js';
+import { calculateSimilarity } from '../engines/retrieval/chatbotEngine.js';
+import { normalizeText } from './textNormalization.js';
 
 export const CHAT_STORAGE_KEY = 'demi_atgt_chat_history_v1';
 export const CUSTOM_KNOWLEDGE_KEY = 'demi_atgt_custom_knowledge_v1';

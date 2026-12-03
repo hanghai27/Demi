@@ -1,0 +1,263 @@
+import { useCallback, useRef, useState } from 'react';
+import { ChatSidebar } from '../features/chat/ChatComponents.jsx';
+import ChatWindow from '../features/chat/ChatComponents.jsx';
+import LearningManager from '../features/learning/learningFeature.jsx';
+import demiKnowledgeData from '../data/demi-knowledge.json' with {
+  type: 'json',
+};
+import { useModelRuntime } from '../features/models/useModelRuntime.js';
+import { useDemiBootstrap } from './bootstrap/useDemiBootstrap.js';
+import { useChatConversation } from '../features/chat/chatRuntime.js';
+import { createBackupManagement } from '../features/backup/backupService.js';
+import { createKnowledgeController } from '../features/knowledge/knowledgePack.js';
+import { createChatController } from '../features/chat/chatRuntime.js';
+import { useLearningManagement } from '../features/learning/learningFeature.jsx';
+
+export default function App() {
+  const [knowledgeSnapshot, setKnowledgeSnapshot] = useState(() => {
+    return { data: demiKnowledgeData, signature: JSON.stringify(demiKnowledgeData) };
+  });
+  const { data: knowledgeData, signature: baseDataSignature } =
+    knowledgeSnapshot;
+  const [inputDraft, setInputDraft] = useState('');
+  const [showLearningManager, setShowLearningManager] = useState(false);
+  const [exportReview, setExportReview] = useState(null);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  const knowledgeImportInputRef = useRef(null);
+  const backupImportInputRef = useRef(null);
+  const streamBackupInputRef = useRef(null);
+  const knowledgePackInputRef = useRef(null);
+  const searchClientRef = useRef(null);
+  const indexReadyRef = useRef(false);
+  const {
+    embeddingState,
+    setEmbeddingState,
+    llmState,
+    setLLMState,
+    llmClientRef,
+    scheduleLLMIdleUnload,
+    clearLLMIdleUnload,
+    beginLLMGeneration,
+    invalidateLLMGeneration,
+    isCurrentLLMGeneration,
+    stopLLMGeneration,
+    loadLLM: handleLoadLLM,
+    unloadLLM: handleUnloadLLM,
+    removeLLM: handleRemoveLLM,
+    installEmbeddingModel: handleInstallEmbeddingModel,
+    removeEmbeddingModel: handleRemoveEmbeddingModel,
+  } = useModelRuntime({ searchClientRef });
+
+  const {
+    messages,
+    setMessages,
+    isTyping,
+    setIsTyping,
+    isStreaming,
+    setIsStreaming,
+    thinkingTimerRef,
+    activeBotIdRef,
+    clearAllTimers,
+    stopStreamingCleanly,
+    startTypewriterReply,
+    appendBotReply,
+    clearConversation,
+  } = useChatConversation({
+    llmState,
+    llmClientRef,
+    invalidateLLMGeneration,
+    clearLLMIdleUnload,
+    stopLLMGeneration,
+    scheduleLLMIdleUnload,
+  });
+
+  const learning = useLearningManagement({
+    appendBotReply,
+    clearExportReview: () => setExportReview(null),
+  });
+  const {
+    learnedKnowledge,
+    learnedTotal,
+    reviewProposals,
+    unknownQuestions,
+    setUnknownQuestions,
+    learningHistory,
+    learningCount,
+    handleBootstrapInitialized: initializeLearningState,
+    handleBootstrapFailure,
+    refreshLearnedKnowledge,
+    refreshReviewProposals,
+    refreshAfterFullRestore,
+    handleLearnCommand,
+    handleResolveReviewProposal,
+    handleLoadLearnedVersions,
+    handleRestoreLearnedVersion,
+    handleRestoreLearning,
+    handleDeleteHistoryEntry,
+    handleClearLearningHistory,
+    handleEditLearned,
+    handleDeleteLearned,
+    handleClearLearned,
+    loadLearnedKnowledgePage,
+  } = learning;
+  const {
+    handleBackupExport,
+    handleStreamingBackupExport,
+    handleStreamingBackupImport,
+    handleBackupImport,
+  } = createBackupManagement({
+    knowledgeData,
+    setKnowledgeSnapshot,
+    setMessages,
+    refreshAfterFullRestore,
+    refreshLearnedKnowledge,
+    refreshReviewProposals,
+    clearExportReview: () => setExportReview(null),
+    appendBotReply,
+  });
+
+  const handleBootstrapInitialized = useCallback((result) => {
+    initializeLearningState(result);
+    if (result.embeddingMetadata?.ready) {
+      setEmbeddingState({
+        status: 'ready',
+        progress: {
+          stage: 'complete',
+          processed: result.embeddingMetadata.indexed || 0,
+          total: result.embeddingMetadata.indexed || 0,
+        },
+        error: '',
+      });
+    }
+  }, [initializeLearningState, setEmbeddingState]);
+
+  const {
+    isDataLoading,
+    setIsDataLoading,
+    bootstrapProgress,
+    dataLoadError,
+    retryBootstrap,
+  } = useDemiBootstrap({
+    knowledgeData,
+    baseDataSignature,
+    searchClientRef,
+    indexReadyRef,
+    onInitialized: handleBootstrapInitialized,
+    onFailure: handleBootstrapFailure,
+  });
+
+  const {
+    handleKnowledgeImport,
+    handleKnowledgePackImport,
+    handleExportButtonClick,
+    exportKnowledge,
+    resolveExport,
+  } = createKnowledgeController({
+    knowledgeData,
+    baseDataSignature,
+    searchClientRef,
+    indexReadyRef,
+    setIsDataLoading,
+    setExportReview,
+    setShowLearningManager,
+    appendBotReply,
+  });
+
+  const handleStreamingBackupImportButtonClick = () => streamBackupInputRef.current?.click();
+
+  const handleBackupImportButtonClick = () => backupImportInputRef.current?.click();
+
+  const handleKnowledgePackImportButtonClick = () => {
+    knowledgePackInputRef.current?.click();
+  };
+
+  const handleImportButtonClick = () => {
+    appendBotReply(
+      'Chọn tệp JSON kho kiến thức Demi có đủ suggestedQuestions và qaData để nhập.'
+    );
+    knowledgeImportInputRef.current?.click();
+  };
+
+  const { handleSendMessage, handleClearHistory } = createChatController({
+    isTyping,
+    isStreaming,
+    isDataLoading,
+    setMessages,
+    messages,
+    knowledgeData,
+    searchClientRef,
+    indexReadyRef,
+    clearAllTimers,
+    setIsTyping,
+    setIsStreaming,
+    appendBotReply,
+    handleLearnCommand,
+    handleImportButtonClick,
+    handleExportButtonClick,
+    clearLLMIdleUnload,
+    thinkingTimerRef,
+    llmState,
+    llmClientRef,
+    setUnknownQuestions,
+    startTypewriterReply,
+    scheduleLLMIdleUnload,
+    beginLLMGeneration,
+    activeBotIdRef,
+    setLLMState,
+    isCurrentLLMGeneration,
+    invalidateLLMGeneration,
+    stopLLMGeneration,
+    clearConversation,
+  });
+
+  return (
+    <div className="flex h-dvh min-h-0 min-w-0 overflow-hidden bg-slate-100 text-slate-900">
+      <ChatSidebar
+        onSelectQuestion={handleSendMessage}
+        onNewChat={handleClearHistory}
+        suggestedQuestions={knowledgeData.suggestedQuestions}
+        disabled={isTyping || isStreaming || isDataLoading}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+      />
+
+      <ChatWindow
+        messages={messages}
+        onOpenLearningManager={() => setShowLearningManager(true)}
+        onTeachQuestion={(question) => setInputDraft('/learn ' + question + ' |')}
+        suggestedQuestions={knowledgeData.suggestedQuestions}
+        isTyping={isTyping}
+        isStreaming={isStreaming}
+        onSendMessage={handleSendMessage}
+        inputDraft={inputDraft}
+        onInputDraftChange={setInputDraft}
+        onStopGenerating={stopStreamingCleanly}
+        onClearHistory={handleClearHistory}
+        onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+        onImportKnowledge={handleImportButtonClick}
+        onImportKnowledgePack={handleKnowledgePackImportButtonClick}
+        onExportKnowledge={handleExportButtonClick}
+        knowledgeActionsDisabled={
+          isTyping || isStreaming || isDataLoading
+        }
+        isDataLoading={isDataLoading}
+        dataLoadError={dataLoadError}
+        dataLoadingStatus={bootstrapProgress?.label}
+        onRetryDataLoad={retryBootstrap}
+      />
+      {showLearningManager && <LearningManager llmState={llmState} onLoadLLM={handleLoadLLM} onUnloadLLM={handleUnloadLLM} onRemoveLLM={handleRemoveLLM} learned={learnedKnowledge} unknown={unknownQuestions} history={learningHistory} reviewProposals={reviewProposals} onResolveReview={handleResolveReviewProposal} onLoadVersions={handleLoadLearnedVersions} onRestoreVersion={handleRestoreLearnedVersion} learningCount={learningCount} originalCount={knowledgeData.qaData.length} exportReview={exportReview} onEdit={handleEditLearned} onDelete={handleDeleteLearned} onClearAll={handleClearLearned} onExport={exportKnowledge} onResolveExport={resolveExport} onRestore={handleRestoreLearning} onDeleteHistoryEntry={handleDeleteHistoryEntry} onClearHistory={handleClearLearningHistory} onExportBackup={handleBackupExport} onImportBackup={handleBackupImportButtonClick} onExportStreamingBackup={handleStreamingBackupExport} onImportStreamingBackup={handleStreamingBackupImportButtonClick} onLoadPage={loadLearnedKnowledgePage} learnedTotal={learnedTotal} onInstallEmbeddingModel={handleInstallEmbeddingModel} onRemoveEmbeddingModel={handleRemoveEmbeddingModel} embeddingState={embeddingState} onCancelExport={() => {setShowLearningManager(false);setExportReview(null);}} />}
+      <input ref={backupImportInputRef} type="file" accept=".json,application/json" aria-label="Nhập backup Demi" className="hidden" onChange={handleBackupImport} />
+      <input ref={streamBackupInputRef} type="file" accept=".ndjson,application/x-ndjson" aria-label="Nhập backup kiến thức streaming" className="hidden" onChange={handleStreamingBackupImport} />
+      <input ref={knowledgePackInputRef} type="file" multiple accept=".json,.jsonl,application/json,application/x-ndjson" aria-label="Nhập gói kiến thức Demi" className="hidden" onChange={handleKnowledgePackImport} />
+      <input
+        ref={knowledgeImportInputRef}
+        type="file"
+        accept=".json,application/json"
+        aria-label="Nhập tệp dữ liệu JSON"
+        className="hidden"
+        onChange={handleKnowledgeImport}
+      />
+    </div>
+  );
+}

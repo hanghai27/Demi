@@ -1,0 +1,1256 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { normalizeSearchText } from '../../utils/textNormalization.js';
+import { LLM_MODEL_CATALOG } from '../../engines/llm/modelCatalog.js';
+import {
+  getAllLearnedKnowledge,
+  getLearnedKnowledgeCandidates,
+  getLearnedKnowledgeCount,
+  getLearnedKnowledgePage,
+  getLearnedKnowledgeRecord,
+  getLearnedKnowledgeVersions,
+  getPendingLearnedKnowledgeReviews,
+  createLearnedKnowledgeReviewProposal,
+  removeLearnedKnowledgeRecord,
+  replaceAllLearnedKnowledge,
+  resolveLearnedKnowledgeReview,
+  saveLearnedKnowledgeRecord,
+} from '../../infrastructure/database/repositories.js';
+import {
+  clearLearnedKnowledge,
+  clearLearningHistory,
+  createLearningSnapshot,
+  deleteLearningHistoryEntry,
+  loadLearnedKnowledge,
+  loadLearningHistory,
+  loadLearningSettings,
+  loadUnknownQuestions,
+  recordLearningHistory,
+  restoreLearningSnapshot,
+  saveLearnedKnowledge,
+  saveLearningSettings,
+} from '../../utils/chatStorage.js';
+import { calculateSimilarity } from '../../engines/retrieval/chatbotEngine.js';
+import { learnFromCommand, validateLearnedKnowledge } from '../../engines/learning/learningEngine.js';
+import { extractKeywords } from '../../utils/textNormalization.js';
+import {
+  BookOpen,
+  Check,
+  Clock3,
+  Download,
+  HelpCircle,
+  AlertTriangle,
+  Pencil,
+  RotateCcw,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+
+const TABS = [
+  { id: 'knowledge', label: 'Kiến thức', Icon: BookOpen },
+  { id: 'review', label: 'Rà soát', Icon: AlertTriangle },
+  { id: 'unknown', label: 'Chưa biết', Icon: HelpCircle },
+  { id: 'history', label: 'Lịch sử', Icon: Clock3 },
+];
+
+const EXPORT_STAT_LABELS = [
+  ['Gốc', 'original'],
+  ['Đã học', 'learned'],
+  ['Mới thêm', 'added'],
+  ['Trùng xử lý', 'duplicates'],
+  ['Xung đột', 'conflicts'],
+  ['Bỏ qua', 'skipped'],
+  ['Tổng hợp nhất', 'total'],
+];
+
+function formatDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('vi-VN');
+}
+
+function historyActionLabel(action) {
+  switch (action) {
+    case 'learn':
+      return 'Học mới';
+    case 'update':
+      return 'Cập nhật';
+    case 'edit':
+      return 'Chỉnh sửa';
+    case 'delete':
+      return 'Xóa kiến thức';
+    case 'clear':
+      return 'Xóa toàn bộ';
+    case 'restore':
+      return 'Khôi phục';
+    default:
+      return 'Thay đổi';
+  }
+}
+
+export default function LearningManager({
+  learned = [],
+  unknown = [],
+  history = [],
+  reviewProposals = [],
+  onResolveReview,
+  onLoadVersions,
+  onRestoreVersion,
+  learningCount = 0,
+  originalCount = 0,
+  exportReview = null,
+  onEdit,
+  onDelete,
+  onClearAll,
+  onExport,
+  onResolveExport,
+  onCancelExport,
+  onRestore,
+  onDeleteHistoryEntry,
+  onClearHistory,
+  onExportBackup,
+  onImportBackup,
+  onExportStreamingBackup,
+  onImportStreamingBackup,
+  onLoadPage,
+  learnedTotal,
+  onInstallEmbeddingModel,
+  onRemoveEmbeddingModel,
+  embeddingState = { status: 'not-installed', progress: null, error: '' },
+  llmState = { status: 'not-loaded', progress: null, error: '' },
+  onLoadLLM,
+  onUnloadLLM,
+  onRemoveLLM,
+}) {
+  const [tab, setTab] = useState('knowledge');
+  const [query, setQuery] = useState('');
+  const [editing, setEditing] = useState(null);
+  const [question, setQuestion] = useState('');
+  const [answer, setAnswer] = useState('');
+  const [pageRecords, setPageRecords] = useState([]);
+  const [pageCursor, setPageCursor] = useState(null);
+  const [pageHasMore, setPageHasMore] = useState(false);
+  const [pageLoading, setPageLoading] = useState(false);
+  const [pageError, setPageError] = useState('');
+  const [versionRecords, setVersionRecords] = useState({});
+  const [versionLoading, setVersionLoading] = useState({});
+  const [versionErrors, setVersionErrors] = useState({});
+  const pageRequestRef = useRef(0);
+  const PAGE_SIZE = 50;
+
+  useEffect(() => {
+    if (!onLoadPage) return undefined;
+    const requestId = ++pageRequestRef.current;
+    setPageLoading(true);
+    setPageError('');
+    onLoadPage({ query, limit: PAGE_SIZE, afterId: null })
+      .then((page) => {
+        if (pageRequestRef.current !== requestId) return;
+        setPageRecords(page.records || []);
+        setPageCursor(page.nextCursor || null);
+        setPageHasMore(Boolean(page.hasMore));
+      })
+      .catch((error) => {
+        if (pageRequestRef.current === requestId) {
+          setPageError(error instanceof Error ? error.message : 'Không tải được kiến thức.');
+        }
+      })
+      .finally(() => {
+        if (pageRequestRef.current === requestId) setPageLoading(false);
+      });
+    return () => { pageRequestRef.current += 1; };
+  }, [query, onLoadPage]);
+
+  const loadMore = async () => {
+    if (!onLoadPage || !pageHasMore || pageLoading || !pageCursor) return;
+    const requestId = pageRequestRef.current;
+    setPageLoading(true);
+    setPageError('');
+    try {
+      const page = await onLoadPage({ query, limit: PAGE_SIZE, afterId: pageCursor });
+      if (pageRequestRef.current !== requestId) return;
+      setPageRecords((current) => {
+        const knownIds = new Set(current.map((item) => item.id));
+        return [...current, ...(page.records || []).filter((item) => !knownIds.has(item.id))];
+      });
+      setPageCursor(page.nextCursor || null);
+      setPageHasMore(Boolean(page.hasMore));
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : 'Không tải thêm được kiến thức.');
+    } finally {
+      if (pageRequestRef.current === requestId) setPageLoading(false);
+    }
+  };
+
+  const filtered = useMemo(() => {
+    if (onLoadPage) return pageRecords;
+
+    const normalizedQuery = normalizeSearchText(query);
+    if (!normalizedQuery) return learned;
+
+    return learned.filter((item) => {
+      const searchableText = [
+        item.question,
+        item.answer,
+        ...(Array.isArray(item.keywords) ? item.keywords : []),
+      ].join(' ');
+
+      return normalizeSearchText(searchableText).includes(normalizedQuery);
+    });
+  }, [learned, query, onLoadPage, pageRecords]);
+
+  const startEdit = (item) => {
+    setEditing(item.id);
+    setQuestion(item.question);
+    setAnswer(item.answer);
+  };
+
+  const saveEdit = async () => {
+    if (!question.trim() || !answer.trim()) return;
+
+    const saved = await onEdit(editing, {
+      question: question.trim(),
+      answer: answer.trim(),
+    });
+
+    if (saved === false) return;
+    setEditing(null);
+  };
+
+  const deleteItem = async (id) => {
+    if (window.confirm('Xóa kiến thức này?')) await onDelete(id);
+  };
+
+  const clearAll = async () => {
+    if (window.confirm('Xóa toàn bộ kiến thức đã học và câu hỏi chưa biết? Lịch sử học được giữ lại để có thể xem và khôi phục.')) {
+      await onClearAll();
+    }
+  };
+
+  const removeEmbeddingModel = async () => {
+    if (window.confirm('Gỡ mô hình embedding và chỉ mục vector pretrained? Kiến thức của bạn vẫn được giữ nguyên.')) {
+      await onRemoveEmbeddingModel?.();
+    }
+  };
+
+  const toggleVersions = async (recordId) => {
+    if (versionRecords[recordId]) {
+      setVersionRecords((current) => ({ ...current, [recordId]: null }));
+      return;
+    }
+    if (!onLoadVersions) return;
+    setVersionLoading((current) => ({ ...current, [recordId]: true }));
+    setVersionErrors((current) => ({ ...current, [recordId]: '' }));
+    try {
+      const versions = await onLoadVersions(recordId);
+      setVersionRecords((current) => ({ ...current, [recordId]: versions }));
+    } catch (error) {
+      setVersionErrors((current) => ({
+        ...current,
+        [recordId]: error instanceof Error ? error.message : 'Không tải được lịch sử phiên bản.',
+      }));
+    } finally {
+      setVersionLoading((current) => ({ ...current, [recordId]: false }));
+    }
+  };
+
+  const resolveExport = () => {
+    const choices = [...document.querySelectorAll('[data-conflict-index]')]
+      .map((element) => element.value);
+    onResolveExport(choices);
+  };
+
+  return (
+    <section
+      className="fixed inset-0 z-[60] flex items-stretch justify-end bg-slate-950/50"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Quản lý kiến thức học được"
+    >
+      <div className="flex h-full w-full max-w-2xl flex-col overflow-hidden bg-slate-50 shadow-2xl">
+        <header className="flex shrink-0 items-center justify-between border-b bg-white px-4 py-3 sm:px-5 sm:py-4">
+          <div>
+            <h2 className="font-display text-lg font-bold text-[#0B2545]">
+              Quản lý học tập
+            </h2>
+            <p className="text-xs text-slate-500">
+              Dữ liệu lưu cục bộ trên trình duyệt
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCancelExport}
+            aria-label="Đóng"
+            className="rounded-lg p-2 hover:bg-slate-100"
+          >
+            <X size={18} />
+          </button>
+        </header>
+
+        <nav
+          aria-label="Các mục quản lý học tập"
+          className="grid grid-cols-4 gap-1 border-b bg-white p-2 sm:gap-2 sm:p-3"
+        >
+          {TABS.map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              aria-current={tab === id ? 'page' : undefined}
+              onClick={() => {
+                setTab(id);
+                setEditing(null);
+              }}
+              className={
+                'flex min-w-0 items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs font-semibold sm:gap-2 sm:px-2 sm:text-sm ' +
+                (tab === id
+                  ? 'bg-blue-50 text-blue-800'
+                  : 'text-slate-600 hover:bg-slate-100')
+              }
+            >
+              <Icon size={16} className="shrink-0" />
+              {label}
+              <span className="shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] sm:px-2 sm:text-xs">
+                {id === 'knowledge'
+                  ? (learnedTotal ?? learned.length)
+                  : id === 'review'
+                    ? reviewProposals.length
+                  : id === 'unknown'
+                    ? unknown.length
+                    : history.length}
+              </span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-5">
+          {tab === 'knowledge' && (
+            <>
+              <section className="mb-4 rounded-xl border border-violet-200 bg-violet-50 p-3" aria-label="Quản lý mô hình AI sinh văn bản">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-sm font-semibold text-slate-800">Mô hình AI hội thoại</h3>
+                    <p className="mt-1 text-xs text-slate-600">{LLM_MODEL_CATALOG[0].label} · sinh câu trả lời · WebGPU hoặc WASM</p>
+                    <p className="mt-1 text-[11px] text-slate-500">{LLM_MODEL_CATALOG[0].description} Model chỉ được nạp khi bạn yêu cầu. Gỡ model không xóa kho kiến thức hay mô hình tìm kiếm.</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {llmState.status === 'loaded' || llmState.status === 'generating' ? (
+                      <button type="button" onClick={onUnloadLLM} disabled={llmState.status === 'generating'} className="rounded-lg border border-violet-300 bg-white px-3 py-2 text-xs font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50">Giải phóng RAM</button>
+                    ) : (
+                      <button type="button" onClick={onLoadLLM} disabled={!onLoadLLM || ['loading', 'removing'].includes(llmState.status)} className="rounded-lg bg-violet-700 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50">{llmState.status === 'loading' ? 'Đang nạp…' : 'Nạp mô hình AI'}</button>
+                    )}
+                    <button type="button" onClick={() => { if (window.confirm('Gỡ các tệp đã lưu của mô hình hội thoại? Mô hình tìm kiếm và kho kiến thức sẽ được giữ nguyên.')) onRemoveLLM?.(); }} disabled={!onRemoveLLM || ['loading', 'generating', 'removing'].includes(llmState.status)} className="rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50">Gỡ dữ liệu model</button>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                  <span>Trạng thái: {({ 'not-loaded': 'Chưa nạp', loading: 'Đang nạp', loaded: 'Sẵn sàng', generating: 'Đang trả lời', removing: 'Đang gỡ', error: 'Có lỗi' })[llmState.status] || llmState.status}</span>
+                  {llmState.device && <span>Backend: {llmState.device === 'webgpu' ? 'WebGPU' : 'WASM'}</span>}
+                  {llmState.dtype && <span>Định dạng: {llmState.dtype}</span>}
+                  {llmState.cached !== null && <span>{llmState.cached ? 'Nguồn: cache trình duyệt' : 'Nguồn: tải mới'}</span>}
+                </div>
+                {llmState.progress && (
+                  <div className="mt-3">
+                    <div className="mb-1 flex justify-between text-xs text-slate-600">
+                      <span>{llmState.progress.status || 'Đang xử lý model'}</span>
+                      <span>{Number.isFinite(llmState.progress.progress) ? Math.round(llmState.progress.progress) + '%' : '…'}</span>
+                    </div>
+                    {Number.isFinite(llmState.progress.progress) && <div className="h-2 overflow-hidden rounded-full bg-violet-100"><div className="h-full rounded-full bg-violet-700" style={{ width: Math.max(0, Math.min(100, llmState.progress.progress)) + '%' }} /></div>}
+                  </div>
+                )}
+                {llmState.error && <p role="alert" className="mt-2 text-xs text-red-700">{llmState.error}</p>}
+              </section>
+              <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-slate-800">Mô hình tìm kiếm ngữ nghĩa</h3>
+                    <p className="mt-1 text-xs text-slate-600">
+                      Granite Multilingual R2 · ONNX INT8 · 384 chiều · tải khoảng 98 MB
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={onInstallEmbeddingModel}
+                      disabled={!onInstallEmbeddingModel || ['downloading', 'indexing', 'removing'].includes(embeddingState.status)}
+                      className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {embeddingState.status === 'ready'
+                        ? 'Cập nhật / lập lại chỉ mục'
+                        : embeddingState.status === 'downloading'
+                          ? 'Đang tải mô hình…'
+                          : embeddingState.status === 'indexing'
+                            ? 'Đang tạo chỉ mục…'
+                            : embeddingState.status === 'removing'
+                              ? 'Đang gỡ mô hình…'
+                              : 'Tải và cài mô hình'}
+                    </button>
+                    {['ready', 'error'].includes(embeddingState.status) && (
+                      <button
+                        type="button"
+                        onClick={removeEmbeddingModel}
+                        disabled={!onRemoveEmbeddingModel}
+                        className="flex items-center gap-1 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Trash2 size={14} />
+                        Gỡ mô hình
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {embeddingState.progress?.stage === 'download' && Number.isFinite(embeddingState.progress.progress) && (
+                  <div className="mt-3">
+                    <div className="mb-1 flex justify-between text-xs text-slate-600">
+                      <span>Đang tải tài nguyên mô hình</span>
+                      <span>{Math.round(embeddingState.progress.progress)}%</span>
+                    </div>
+                    <div className="h-2 overflow-hidden rounded-full bg-blue-100">
+                      <div className="h-full rounded-full bg-blue-700" style={{ width: Math.max(0, Math.min(100, embeddingState.progress.progress)) + '%' }} />
+                    </div>
+                  </div>
+                )}
+                {embeddingState.progress?.stage === 'index' && (
+                  <p className="mt-2 text-xs text-slate-600">
+                    Đã lập chỉ mục {embeddingState.progress.processed.toLocaleString('vi-VN')} / {embeddingState.progress.total.toLocaleString('vi-VN')} bản ghi
+                  </p>
+                )}
+                {embeddingState.progress?.stage === 'remove-index' && (
+                  <p className="mt-2 text-xs text-slate-600">
+                    Đang gỡ chỉ mục {embeddingState.progress.processed.toLocaleString('vi-VN')} / {embeddingState.progress.total.toLocaleString('vi-VN')} bản ghi
+                  </p>
+                )}
+                {embeddingState.status === 'ready' && (
+                  <p className="mt-2 text-xs text-emerald-700">
+                    Đã lưu mô hình trong cache trình duyệt và lập chỉ mục vector pretrained.
+                  </p>
+                )}
+                {embeddingState.error && (
+                  <p role="alert" className="mt-2 text-xs text-red-700">{embeddingState.error}</p>
+                )}
+              </div>
+
+              <div className="mb-4 grid grid-cols-2 gap-3">
+                <StatCard label="Kiến thức gốc" value={originalCount} />
+                <StatCard label="Đã học" value={learnedTotal ?? learned.length} />
+                <StatCard label="Câu hỏi chưa biết" value={unknown.length} />
+                <StatCard label="Tổng lượt học" value={learningCount} />
+              </div>
+
+              <label className="mb-3 flex items-center gap-2 rounded-xl border bg-white px-3">
+                <Search size={16} className="text-slate-400" />
+                <input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="Tìm câu hỏi, câu trả lời, từ khóa..."
+                  aria-label="Tìm kiếm kiến thức"
+                  className="h-10 min-w-0 flex-1 text-sm outline-none"
+                />
+              </label>
+
+              {pageError && <p role="alert" className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{pageError}</p>}
+              {pageLoading && filtered.length === 0 ? (
+                <EmptyState>Đang tải kiến thức...</EmptyState>
+              ) : filtered.length === 0 ? (
+                <EmptyState>Chưa có kiến thức phù hợp.</EmptyState>
+              ) : (
+                <div className="space-y-3">
+                  {filtered.map((item) => (
+                    <article
+                      key={item.id}
+                      className="rounded-xl border bg-white p-4"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <h3 className="font-semibold text-slate-900">
+                            {item.question}
+                          </h3>
+                          <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">
+                            {item.answer}
+                          </p>
+                          <p className="mt-2 break-words text-[11px] text-slate-400">
+                            {(item.keywords || []).join(' · ')} · {item.status || 'approved'}{item.source === 'user_learning' ? ' · Người dùng dạy' : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startEdit(item)}
+                            title="Sửa"
+                            aria-label={`Sửa: ${item.question}`}
+                            className="rounded-lg p-2 text-blue-700 hover:bg-blue-50"
+                          >
+                            <Pencil size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteItem(item.id)}
+                            title="Xóa"
+                            aria-label={`Xóa: ${item.question}`}
+                            className="rounded-lg p-2 text-rose-700 hover:bg-rose-50"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {editing === item.id && (
+                        <div className="mt-3 space-y-2 border-t pt-3">
+                          <label className="block">
+                            <span className="sr-only">Câu hỏi</span>
+                            <input
+                              value={question}
+                              onChange={(event) => setQuestion(event.target.value)}
+                              aria-label="Câu hỏi"
+                              maxLength={500}
+                              className="w-full rounded-lg border px-3 py-2 text-sm"
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="sr-only">Câu trả lời</span>
+                            <textarea
+                              value={answer}
+                              onChange={(event) => setAnswer(event.target.value)}
+                              aria-label="Câu trả lời"
+                              maxLength={10000}
+                              rows={4}
+                              className="w-full rounded-lg border px-3 py-2 text-sm"
+                            />
+                          </label>
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditing(null)}
+                              className="rounded-lg px-3 py-2 text-sm"
+                            >
+                              Hủy
+                            </button>
+                            <button
+                              type="button"
+                              onClick={saveEdit}
+                              className="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white"
+                            >
+                              Lưu thay đổi
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      <div className="mt-3 border-t pt-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleVersions(item.id)}
+                          disabled={!onLoadVersions || versionLoading[item.id]}
+                          className="rounded-lg border px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-50"
+                        >
+                          {versionLoading[item.id]
+                            ? 'Đang tải phiên bản…'
+                            : versionRecords[item.id]
+                              ? 'Ẩn lịch sử phiên bản'
+                              : 'Lịch sử phiên bản'}
+                        </button>
+                        {versionErrors[item.id] && <p role="alert" className="mt-2 text-xs text-red-700">{versionErrors[item.id]}</p>}
+                        {versionRecords[item.id] && (
+                          <ol className="mt-3 space-y-2">
+                            {versionRecords[item.id].map((version) => (
+                              <li key={version.versionId} className="rounded-lg bg-slate-50 p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                  <span className="font-semibold text-slate-700">
+                                    {version.status === 'active' ? 'Phiên bản hiện hành' : 'Phiên bản cũ'}
+                                  </span>
+                                  <time className="text-slate-500">{formatDate(version.createdAt)}</time>
+                                </div>
+                                <p className="mt-2 text-sm font-medium">{version.content.question}</p>
+                                <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{version.content.answer}</p>
+                                {version.status !== 'active' && onRestoreVersion && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      if (window.confirm('Khôi phục nội dung này thành một phiên bản mới? Các phiên bản hiện có vẫn được giữ lại.')) {
+                                        const restored = await onRestoreVersion(version);
+                                        if (restored) {
+                                          const versions = await onLoadVersions(item.id);
+                                          setVersionRecords((current) => ({ ...current, [item.id]: versions }));
+                                        }
+                                      }
+                                    }}
+                                    className="mt-2 rounded-lg border px-3 py-1.5 text-xs font-semibold text-blue-700"
+                                  >
+                                    Khôi phục phiên bản này
+                                  </button>
+                                )}
+                              </li>
+                            ))}
+                          </ol>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+              {onLoadPage && pageHasMore && (
+                <div className="mt-4 flex justify-center">
+                  <button type="button" onClick={loadMore} disabled={pageLoading} className="rounded-lg border bg-white px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50">
+                    {pageLoading ? 'Đang tải...' : 'Tải thêm kiến thức'}
+                  </button>
+                </div>
+              )}
+
+              <div className="mt-5 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={onExport}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B2545] px-4 py-2.5 text-sm font-semibold text-white"
+                >
+                  <Download size={16} />
+                  Export JSON
+                </button>
+                <button type="button" onClick={onExportBackup} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-800">Export Backup</button>
+                <button type="button" onClick={onImportBackup} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 px-4 py-2.5 text-sm font-semibold text-blue-800">Import Backup</button>
+                <button type="button" onClick={onExportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800">Export Streaming</button>
+                <button type="button" onClick={onImportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 px-4 py-2.5 text-sm font-semibold text-emerald-800">Import Streaming</button>
+                <button
+                  type="button"
+                  onClick={clearAll}
+                  className="inline-flex items-center gap-2 rounded-lg border border-rose-200 px-4 py-2.5 text-sm font-semibold text-rose-700"
+                >
+                  <Trash2 size={16} />
+                  Xóa toàn bộ
+                </button>
+              </div>
+            </>
+          )}
+
+          {tab === 'review' && (
+            <div className="space-y-3">
+              {reviewProposals.length ? reviewProposals.map((proposal) => (
+                <article key={proposal.proposalId} className="rounded-xl border bg-white p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-semibold text-slate-900">Đề xuất cập nhật knowledge</h3>
+                    <span className="text-xs text-slate-500">{formatDate(proposal.createdAt)}</span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Mức tương đồng: {Number.isFinite(proposal.similarity) ? Math.round(proposal.similarity * 100) + '%' : 'chưa xác định'}
+                  </p>
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    <section className="rounded-lg bg-slate-50 p-3">
+                      <h4 className="text-xs font-bold uppercase text-slate-500">Đang lưu</h4>
+                      <p className="mt-2 text-sm font-semibold">{proposal.originalRecord.question}</p>
+                      <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{proposal.originalRecord.answer}</p>
+                    </section>
+                    <section className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                      <h4 className="text-xs font-bold uppercase text-amber-800">Đề xuất</h4>
+                      <p className="mt-2 text-sm font-semibold">{proposal.proposedRecord.question}</p>
+                      <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700">{proposal.proposedRecord.answer}</p>
+                    </section>
+                  </div>
+                  <div className="mt-3 flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onResolveReview?.(proposal.proposalId, 'reject')}
+                      className="rounded-lg border px-3 py-2 text-xs font-semibold text-slate-700"
+                    >
+                      Từ chối
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResolveReview?.(proposal.proposalId, 'accept')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white"
+                    >
+                      <Check size={14} />
+                      Chấp thuận phiên bản mới
+                    </button>
+                  </div>
+                </article>
+              )) : <EmptyState>Không có đề xuất nào đang chờ rà soát.</EmptyState>}
+            </div>
+          )}
+
+          {tab === 'unknown' && (
+            <div className="space-y-3">
+              {unknown.length ? (
+                unknown.map((item, index) => (
+                  <article
+                    key={`${item.question}-${index}`}
+                    className="rounded-xl border bg-white p-4"
+                  >
+                    <p className="font-medium text-slate-800">{item.question}</p>
+                    <p className="mt-1 text-xs text-slate-400">
+                      {formatDate(item.createdAt)}
+                    </p>
+                  </article>
+                ))
+              ) : (
+                <EmptyState>Chưa ghi nhận câu hỏi chưa biết.</EmptyState>
+              )}
+            </div>
+          )}
+
+          {tab === 'history' && (
+            <div className="space-y-3">
+              {history.length > 0 && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm('Xóa toàn bộ lịch sử học? Kiến thức đã học và câu hỏi chưa biết sẽ không bị ảnh hưởng.')) {
+                        onClearHistory?.();
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                  >
+                    <Trash2 size={14} />
+                    Xóa toàn bộ lịch sử
+                  </button>
+                </div>
+              )}
+              {history.length ? (
+                history.map((item, index) => (
+                  <article
+                    key={`${item.at || item.id || 'history'}-${index}`}
+                    className="rounded-xl border bg-white p-4"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-blue-800">
+                        <Clock3 size={14} />
+                        {historyActionLabel(item.action)}
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Xóa lịch sử: ${item.question || item.id || index + 1}`}
+                        onClick={() => {
+                          if (window.confirm('Xóa mục lịch sử này? Dữ liệu kiến thức hiện tại không bị ảnh hưởng.')) {
+                            onDeleteHistoryEntry?.(index);
+                          }
+                        }}
+                        className="rounded-lg p-1.5 text-rose-700 hover:bg-rose-50"
+                        title="Xóa mục lịch sử"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                    <p className="mt-1 text-sm text-slate-800">
+                      {item.question || item.id || 'Thay đổi dữ liệu'}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-400">
+                      {formatDate(item.at)}
+                    </p>
+                    {item.before && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm('Khôi phục trạng thái kiến thức trước thay đổi này?')) {
+                            onRestore(item.before);
+                          }
+                        }}
+                        className="mt-2 inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold text-blue-700"
+                      >
+                        <RotateCcw size={13} />
+                        Khôi phục trước thay đổi
+                      </button>
+                    )}
+                  </article>
+                ))
+              ) : (
+                <EmptyState>Lịch sử học đã được xóa hoặc chưa có thao tác nào.</EmptyState>
+              )}
+            </div>
+          )}
+
+          {exportReview && (
+            <ExportConflictReview
+              review={exportReview}
+              onResolve={resolveExport}
+              onCancel={onCancelExport}
+            />
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+async function loadLearnedKnowledgeOverview() {
+  const [page, total] = await Promise.all([
+    getLearnedKnowledgePage({ limit: 50 }),
+    getLearnedKnowledgeCount(),
+  ]);
+  return { records: page.records, total };
+}
+
+function getStoredLearningCount() {
+  const count = Number(loadLearningSettings().learningCount);
+  return Number.isSafeInteger(count) && count >= 0 ? count : 0;
+}
+
+export function useLearningManagement({ appendBotReply, clearExportReview }) {
+  const [learnedKnowledge, setLearnedKnowledge] = useState([]);
+  const [learnedTotal, setLearnedTotal] = useState(0);
+  const [reviewProposals, setReviewProposals] = useState([]);
+  const [unknownQuestions, setUnknownQuestions] = useState(() => loadUnknownQuestions());
+  const [learningHistory, setLearningHistory] = useState(() => loadLearningHistory());
+  const [learningCount, setLearningCount] = useState(getStoredLearningCount);
+
+  const handleBootstrapInitialized = useCallback((result) => {
+    setLearnedKnowledge(result.learnedRecords);
+    setLearnedTotal(result.learnedTotal);
+    setReviewProposals(result.reviewProposals);
+  }, []);
+
+  const handleBootstrapFailure = useCallback(() => {
+    setLearnedKnowledge([]);
+    setLearnedTotal(0);
+  }, []);
+
+  const refreshLearnedKnowledge = async () => {
+    const { records, total } = await loadLearnedKnowledgeOverview();
+    setLearnedKnowledge(records);
+    setLearnedTotal(total);
+    return { records, total };
+  };
+
+  const refreshReviewProposals = async () => {
+    const proposals = await getPendingLearnedKnowledgeReviews();
+    setReviewProposals(proposals);
+    return proposals;
+  };
+
+  const refreshAfterFullRestore = async () => {
+    await refreshLearnedKnowledge();
+    await refreshReviewProposals();
+    setUnknownQuestions(loadUnknownQuestions());
+    setLearningHistory(loadLearningHistory());
+    setLearningCount(getStoredLearningCount());
+  };
+
+  const handleLearnCommand = async (payload) => {
+    const rawPayload = String(payload ?? '');
+    const separatorIndex = rawPayload.indexOf('|');
+    if (separatorIndex < 1) {
+      appendBotReply(learnFromCommand(payload, []).error);
+      return;
+    }
+    const question = rawPayload.slice(0, separatorIndex).trim();
+    const answer = rawPayload.slice(separatorIndex + 1).trim();
+    const validation = validateLearnedKnowledge({ question, answer });
+    if (!validation.valid) {
+      appendBotReply(validation.error);
+      return;
+    }
+
+    let candidates;
+    try {
+      candidates = await getLearnedKnowledgeCandidates(question);
+    } catch (error) {
+      appendBotReply('Không thể kiểm tra kiến thức trùng lặp: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      return;
+    }
+    const result = learnFromCommand(payload, candidates);
+
+    if (!result.ok) {
+      appendBotReply(result.error);
+      return;
+    }
+
+    if (result.reviewRequired) {
+      try {
+        await createLearnedKnowledgeReviewProposal({
+          recordId: result.duplicate.id,
+          proposedRecord: result.entry,
+          similarity: result.similarity,
+        });
+        await refreshReviewProposals();
+        appendBotReply('Đã tạo đề xuất rà soát vì nội dung gần trùng. Kiến thức hiện tại vẫn được giữ nguyên; hãy mở Quản lý học tập để chấp thuận hoặc từ chối.');
+      } catch (error) {
+        appendBotReply('Không tạo được đề xuất rà soát: ' +
+          (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      }
+      return;
+    }
+
+    const before = createLearningSnapshot();
+    try {
+      await saveLearnedKnowledgeRecord(result.entry);
+    } catch (error) {
+      appendBotReply(
+        'Không lưu được kiến thức vào IndexedDB: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.')
+      );
+      return;
+    }
+
+    const legacyLearned = loadLearnedKnowledge();
+    const nextLearned = [result.entry, ...legacyLearned.filter((item) => item.id !== result.entry.id)];
+    const legacyMirrorSaved = saveLearnedKnowledge(nextLearned);
+    await refreshLearnedKnowledge();
+    const currentLearningCount = getStoredLearningCount();
+    const nextLearningCount = currentLearningCount + 1;
+    const countSaved = saveLearningSettings({
+      ...loadLearningSettings(),
+      learningCount: nextLearningCount,
+    });
+    setLearningCount(nextLearningCount);
+    const historySaved = recordLearningHistory({
+      action: 'learn',
+      id: result.entry.id,
+      question: result.entry.question,
+      before,
+    });
+    setLearningHistory(loadLearningHistory());
+    const successMessage = 'Đã học câu hỏi mới thành công! Kiến thức được sử dụng ngay.';
+    const persistenceWarnings = [];
+    if (!legacyMirrorSaved) persistenceWarnings.push('bản sao tương thích localStorage chưa cập nhật');
+    if (!historySaved) persistenceWarnings.push('không lưu được lịch sử thao tác');
+    if (!countSaved) persistenceWarnings.push('không lưu được bộ đếm lượt học');
+    appendBotReply(
+      persistenceWarnings.length
+        ? `${successMessage} Lưu ý: ${persistenceWarnings.join(' và ')}.`
+        : successMessage
+    );
+  };
+
+  const handleResolveReviewProposal = async (proposalId, decision) => {
+    const before = createLearningSnapshot();
+    try {
+      const result = await resolveLearnedKnowledgeReview(proposalId, decision);
+      await refreshReviewProposals();
+      if (result?.status === 'stale') {
+        appendBotReply('Đề xuất đã cũ vì kiến thức gốc thay đổi. Không có dữ liệu nào bị ghi đè; hãy tạo đề xuất mới.');
+        return false;
+      }
+      if (result?.status === 'rejected') {
+        appendBotReply('Đã từ chối đề xuất. Kiến thức hiện tại không thay đổi.');
+        return true;
+      }
+      if (result?.status !== 'accepted') {
+        appendBotReply('Không thể hoàn tất rà soát đề xuất.');
+        return false;
+      }
+
+      const nextLearned = await getAllLearnedKnowledge();
+      const mirrorSaved = saveLearnedKnowledge(nextLearned);
+      await refreshLearnedKnowledge();
+      const historySaved = recordLearningHistory({
+        action: 'update',
+        id: result.record.id,
+        question: result.record.question,
+        before,
+      });
+      setLearningHistory(loadLearningHistory());
+      const nextLearningCount = learningCount + 1;
+      saveLearningSettings({ ...loadLearningSettings(), learningCount: nextLearningCount });
+      setLearningCount(nextLearningCount);
+      appendBotReply(
+        mirrorSaved && historySaved
+          ? 'Đã chấp thuận đề xuất. Phiên bản cũ vẫn được giữ trong lịch sử.'
+          : 'Đã chấp thuận và lưu phiên bản mới. Một bản sao tương thích hoặc lịch sử thao tác chưa được cập nhật.'
+      );
+      return true;
+    } catch (error) {
+      appendBotReply('Không thể xử lý đề xuất: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      return false;
+    }
+  };
+
+  const handleRestoreLearnedVersion = async (version) => {
+    const before = createLearningSnapshot();
+    try {
+      await saveLearnedKnowledgeRecord({
+        ...version.content,
+        id: version.recordId,
+        status: 'approved',
+        updatedAt: new Date().toISOString(),
+      });
+      const nextLearned = await getAllLearnedKnowledge();
+      const mirrorSaved = saveLearnedKnowledge(nextLearned);
+      await refreshLearnedKnowledge();
+      const historySaved = recordLearningHistory({
+        action: 'restore',
+        id: version.recordId,
+        question: version.content.question,
+        before,
+      });
+      setLearningHistory(loadLearningHistory());
+      if (!mirrorSaved || !historySaved) {
+        appendBotReply('Đã khôi phục thành phiên bản mới; một bản sao tương thích hoặc lịch sử thao tác chưa được cập nhật.');
+      }
+      return true;
+    } catch (error) {
+      appendBotReply('Không thể khôi phục phiên bản: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      return false;
+    }
+  };
+
+  const handleRestoreLearning = async (snapshot) => {
+    const before = createLearningSnapshot();
+    if (!restoreLearningSnapshot(snapshot)) {
+      appendBotReply('Không thể khôi phục dữ liệu học.');
+      return;
+    }
+
+    const restoredLearned = loadLearnedKnowledge();
+    try {
+      await replaceAllLearnedKnowledge(restoredLearned);
+    } catch (error) {
+      appendBotReply('Khôi phục localStorage thành công nhưng không đồng bộ được IndexedDB: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      return;
+    }
+    await refreshLearnedKnowledge();
+    setUnknownQuestions(loadUnknownQuestions());
+    setLearningHistory(loadLearningHistory());
+    recordLearningHistory({
+      action: 'restore',
+      question: 'Khôi phục bản sao lưu học tập',
+      before,
+    });
+    setLearningHistory(loadLearningHistory());
+  };
+
+  const handleDeleteHistoryEntry = (index) => {
+    if (!deleteLearningHistoryEntry(index)) {
+      appendBotReply('Không thể xóa mục lịch sử. Dữ liệu lưu trữ có thể không hợp lệ.');
+      return false;
+    }
+    setLearningHistory(loadLearningHistory());
+    return true;
+  };
+
+  const handleClearLearningHistory = () => {
+    if (!clearLearningHistory()) {
+      appendBotReply('Không thể xóa lịch sử học. Dữ liệu lưu trữ có thể không hợp lệ.');
+      return false;
+    }
+    setLearningHistory([]);
+    appendBotReply('Đã xóa toàn bộ lịch sử thao tác. Kiến thức đã học và câu hỏi chưa biết vẫn được giữ nguyên.');
+    return true;
+  };
+
+  const handleEditLearned = async (id, patch) => {
+    const question = typeof patch?.question === 'string' ? patch.question.trim() : '';
+    const answer = typeof patch?.answer === 'string' ? patch.answer.trim() : '';
+    const validation = validateLearnedKnowledge({ question, answer });
+    if (!validation.valid) {
+      appendBotReply(validation.error);
+      return false;
+    }
+
+    const updatedEntry = await getLearnedKnowledgeRecord(id);
+    if (!updatedEntry) return false;
+    const candidates = await getLearnedKnowledgeCandidates(question);
+    const duplicate = candidates.find((item) =>
+      item.id !== id &&
+      calculateSimilarity(question, item.question) >= 0.58
+    );
+    if (duplicate) {
+      appendBotReply(`Câu hỏi này gần trùng với kiến thức “${duplicate.question}”. Hãy chỉnh sửa mục đã có để tránh tạo hai câu trả lời cạnh tranh.`);
+      return false;
+    }
+
+    const before = createLearningSnapshot();
+    const nextEntry = {
+      ...updatedEntry,
+      question,
+      answer,
+      keywords: extractKeywords(question),
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await saveLearnedKnowledgeRecord(nextEntry);
+    } catch (error) {
+      appendBotReply('Không lưu được thay đổi vào IndexedDB: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      return false;
+    }
+    const legacyLearned = loadLearnedKnowledge();
+    const nextLearned = legacyLearned.some((item) => item.id === id)
+      ? legacyLearned.map((item) => item.id === id ? nextEntry : item)
+      : [...legacyLearned, nextEntry];
+    const legacyMirrorSaved = saveLearnedKnowledge(nextLearned);
+    await refreshLearnedKnowledge();
+    const historySaved = recordLearningHistory({ action: 'edit', id, question, before });
+    setLearningHistory(loadLearningHistory());
+    if (!legacyMirrorSaved) appendBotReply('Đã lưu kiến thức trong IndexedDB nhưng bản sao tương thích localStorage chưa cập nhật.');
+    if (!historySaved) appendBotReply('Đã lưu kiến thức nhưng không ghi được lịch sử thao tác.');
+    return true;
+  };
+
+  const handleDeleteLearned = async (id) => {
+    const item = learnedKnowledge.find((entry) => entry.id === id);
+    const before = createLearningSnapshot();
+
+    try {
+      await removeLearnedKnowledgeRecord(id);
+    } catch (error) {
+      appendBotReply('Không thể xóa kiến thức khỏi IndexedDB: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      return;
+    }
+
+    const remainingLearned = loadLearnedKnowledge().filter((entry) => entry.id !== id);
+    const legacyMirrorSaved = saveLearnedKnowledge(remainingLearned);
+    await refreshLearnedKnowledge();
+    const historySaved = recordLearningHistory({
+      action: 'delete',
+      id,
+      question: item?.question,
+      before,
+    });
+    setLearningHistory(loadLearningHistory());
+    if (!legacyMirrorSaved) appendBotReply('Đã xóa kiến thức trong IndexedDB nhưng bản sao tương thích localStorage chưa cập nhật.');
+    if (!historySaved) appendBotReply('Đã xóa kiến thức nhưng không ghi được lịch sử thao tác.');
+  };
+
+  const handleClearLearned = async () => {
+    const before = createLearningSnapshot();
+    try {
+      await replaceAllLearnedKnowledge([]);
+    } catch (error) {
+      appendBotReply('Không thể xóa kho kiến thức trong IndexedDB: ' +
+        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      return;
+    }
+
+    clearLearnedKnowledge();
+    setLearnedKnowledge([]);
+    setLearnedTotal(0);
+    setUnknownQuestions([]);
+    clearExportReview();
+    const historySaved = recordLearningHistory({
+      action: 'clear',
+      question: 'Xóa toàn bộ dữ liệu học',
+      before,
+    });
+    setLearningHistory(loadLearningHistory());
+    appendBotReply(
+      historySaved
+        ? 'Đã xóa toàn bộ dữ liệu học trên trình duyệt.'
+        : 'Đã xóa dữ liệu học nhưng không lưu được lịch sử thao tác.'
+    );
+  };
+
+  return {
+    learnedKnowledge,
+    learnedTotal,
+    reviewProposals,
+    unknownQuestions,
+    setUnknownQuestions,
+    learningHistory,
+    learningCount,
+    setLearningCount,
+    handleBootstrapInitialized,
+    handleBootstrapFailure,
+    refreshLearnedKnowledge,
+    refreshReviewProposals,
+    refreshAfterFullRestore,
+    handleLearnCommand,
+    handleResolveReviewProposal,
+    handleLoadLearnedVersions: getLearnedKnowledgeVersions,
+    handleRestoreLearnedVersion,
+    handleRestoreLearning,
+    handleDeleteHistoryEntry,
+    handleClearLearningHistory,
+    handleEditLearned,
+    handleDeleteLearned,
+    handleClearLearned,
+    loadLearnedKnowledgePage: getLearnedKnowledgePage,
+  };
+}
+
+function StatCard({ label, value }) {
+  return (
+    <div className="rounded-xl border bg-white p-3">
+      <p className="text-xs text-slate-500">{label}</p>
+      <strong className="text-2xl text-[#0B2545]">{value}</strong>
+    </div>
+  );
+}
+
+function EmptyState({ children }) {
+  return (
+    <p className="py-10 text-center text-sm text-slate-500">{children}</p>
+  );
+}
+
+function ExportConflictReview({ review, onResolve, onCancel }) {
+  return (
+    <section
+      aria-label="Giải quyết xung đột Export"
+      className="mt-5 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4"
+    >
+      <h3 className="font-bold text-amber-950">
+        Kiểm tra xung đột trước khi Export
+      </h3>
+      <p className="mt-1 text-xs text-amber-900">
+        Chọn cách xử lý cho từng trường hợp. Không có câu trả lời khác nhau nào
+        bị ghi đè tự động.
+      </p>
+
+      <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+        {EXPORT_STAT_LABELS.map(([label, key]) => (
+          <div key={key} className="rounded-lg bg-white p-2">
+            <span className="block text-slate-500">{label}</span>
+            <strong className="text-base text-slate-900">
+              {review.stats[key] ?? 0}
+            </strong>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-3 space-y-3">
+        {review.conflicts.map((conflict, index) => (
+          <div
+            key={`${conflict.entry?.id || 'conflict'}-${index}`}
+            className="rounded-xl border bg-white p-3"
+          >
+            <p className="text-xs font-semibold text-slate-500">
+              {conflict.reason}
+            </p>
+            <p className="mt-2 text-sm font-semibold">
+              {conflict.entry?.question || '(Câu hỏi rỗng)'}
+            </p>
+            <p className="mt-1 text-xs text-slate-600">
+              Đã có: {conflict.existing?.answer || '(Không có bản ghi hiện tại)'}
+            </p>
+            <p className="mt-1 text-xs text-slate-600">
+              Đã học: {conflict.entry?.answer || '(Trống)'}
+            </p>
+            <label className="mt-3 block">
+              <span className="sr-only">Cách xử lý xung đột {index + 1}</span>
+              <select
+                data-conflict-index={index}
+                defaultValue=""
+                className="w-full rounded-lg border px-3 py-2 text-sm"
+              >
+                <option value="" disabled>
+                  Chọn cách xử lý xung đột
+                </option>
+                <option value="keep_existing">Giữ bản ghi hiện tại</option>
+                <option value="keep_learned">Dùng câu trả lời đã học (giữ riêng nếu khác phạm vi)</option>
+                <option value="skip">Bỏ qua mục này</option>
+              </select>
+            </label>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={onResolve}
+          className="inline-flex items-center gap-2 rounded-lg bg-amber-700 px-4 py-2.5 text-sm font-semibold text-white"
+        >
+          <Check size={16} />
+          Áp dụng và tải JSON
+        </button>
+        <button
+          type="button"
+          onClick={onCancel}
+          className="rounded-lg border px-4 py-2.5 text-sm"
+        >
+          Hủy Export
+        </button>
+      </div>
+    </section>
+  );
+}

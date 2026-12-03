@@ -1,12 +1,79 @@
-import 'fake-indexeddb/auto';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
 import {
   countKnowledgeRecords,
   deleteKnowledgeDatabase,
   getKnowledgePage,
   putKnowledgeRecords,
   searchKnowledgeCandidates,
-} from '../src/storage/knowledgeDatabase.js';
+} from '../src/infrastructure/database/knowledgeDatabase.js';
 
+export function startViteServer(port) {
+  return spawn(process.execPath, [
+    'node_modules/vite/bin/vite.js',
+    '--host',
+    '127.0.0.1',
+    '--port',
+    String(port),
+    '--strictPort',
+  ], {
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      DISABLE_HMR: 'true',
+      GITHUB_ACTIONS: 'false',
+      GITHUB_REPOSITORY: '',
+    },
+  });
+}
+
+async function stopServer(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.kill('SIGTERM');
+  const stopped = await Promise.race([
+    exited.then(() => true),
+    delay(5000).then(() => false),
+  ]);
+  if (!stopped) {
+    child.kill('SIGKILL');
+    await exited;
+  }
+}
+
+export async function closeBrowserTest(browser, server) {
+  try {
+    await browser?.close();
+  } finally {
+    await stopServer(server);
+  }
+}
+
+export async function waitForServer(child, url, {
+  exitMessage,
+  timeoutMessage,
+  attempts = 120,
+  intervalMs = 500,
+}) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (child.exitCode !== null) throw new Error(exitMessage);
+    try {
+      const response = await fetch(url);
+      if (response.ok) return;
+    } catch {
+      // The local server may still be starting; retry on the next interval.
+    }
+    await delay(intervalMs);
+  }
+  throw new Error(timeoutMessage);
+}
+
+async function runNodeBenchmark() {
+await import('fake-indexeddb/auto');
 const TOTAL = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '1000000', 10);
 const BATCH_SIZE = 1000;
 
@@ -94,3 +161,568 @@ main().catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });
+}
+
+async function runBrowserKnowledgeBenchmark() {
+const total = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '1000000', 10);
+const benchmarkBackup = process.env.DEMI_BENCHMARK_BACKUP === '1';
+const port = Number.parseInt(process.env.DEMI_BENCHMARK_PORT || '4174', 10);
+const url = `http://127.0.0.1:${port}`;
+
+if (!Number.isSafeInteger(total) || total < 1) throw new RangeError('DEMI_BENCHMARK_RECORDS must be positive.');
+
+const server = startViteServer(port);
+let browser;
+try {
+  await waitForServer(server, url, {
+    exitMessage: 'Vite benchmark server exited before becoming ready.',
+    timeoutMessage: 'Timed out waiting for Vite benchmark server.',
+  });
+
+  browser = await chromium.launch({ headless: true, args: ['--enable-precise-memory-info'] });
+  const page = await browser.newPage();
+  const pageErrors = [];
+  page.setDefaultTimeout(30 * 60 * 1000);
+  page.on('console', (message) => process.stdout.write('[browser] ' + message.text() + '\\n'));
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
+  const cdp = await page.context().newCDPSession(page);
+  let defaultQuota = null;
+  try {
+    defaultQuota = await cdp.send('Storage.getUsageAndQuota', { origin: url });
+    await cdp.send('Storage.overrideQuotaForOrigin', {
+      origin: url,
+      quotaSize: 16 * 1024 * 1024 * 1024,
+    });
+  } catch (error) {
+    process.stderr.write('Could not override Chromium origin quota: ' + error.message + '\\n');
+  }
+  const moduleResponse = await page.request.get(url + '/src/infrastructure/database/knowledgeDatabase.js');
+  if (!moduleResponse.ok()) {
+    throw new Error('Vite module response ' + moduleResponse.status() + ': ' + (await moduleResponse.text()).slice(0, 4000));
+  }
+
+  const result = await page.evaluate(async ({ total, defaultQuota, benchmarkBackup }) => {
+    const db = await import('/src/infrastructure/database/knowledgeDatabase.js');
+    await db.deleteKnowledgeDatabase();
+    const memory = () => performance.memory?.usedJSHeapSize ?? null;
+    const memoryBefore = memory();
+    const persisted = await navigator.storage?.persist?.().catch(() => false) ?? false;
+    const quotaBefore = await navigator.storage?.estimate?.();
+    const start = performance.now();
+    let written = 0;
+    let writeError = null;
+    const batchSize = 1000;
+
+    for (let offset = 0; offset < total; offset += batchSize) {
+      const size = Math.min(batchSize, total - offset);
+      const records = Array.from({ length: size }, (_, index) => {
+        const id = offset + index;
+        const topic = id % 100;
+        return {
+          id: `browser-bench-${String(id).padStart(8, '0')}`,
+          question: `Q${id}`,
+          answer: `A${id}`,
+          keywords: [],
+          categoryId: `b${topic}`,
+          status: 'approved',
+        };
+      });
+      try {
+        await db.putKnowledgeRecords(records, { source: 'learned', batchSize });
+        written += size;
+      } catch (error) {
+        writeError = { name: error?.name || 'Error', message: error?.message || String(error) };
+        break;
+      }
+      if (written % 50000 === 0 || written === total) {
+        console.log('Browser benchmark inserted ' + written + '/' + total);
+      }
+    }
+    const writeMs = performance.now() - start;
+
+    const countStart = performance.now();
+    const count = await db.countKnowledgeRecords('learned');
+    const countMs = performance.now() - countStart;
+
+    const pageStart = performance.now();
+    const firstPage = await db.getKnowledgePage({ source: 'learned', limit: 50 });
+    const pageMs = performance.now() - pageStart;
+
+    const ids = Array.from({ length: Math.min(100, count) }, (_, index) =>
+      `browser-bench-${String((index * 7919) % Math.max(1, count)).padStart(8, '0')}`
+    );
+    const readStart = performance.now();
+    const randomRead = await db.getKnowledgeRecordsByIds(ids, { source: 'learned' });
+    const randomReadMs = performance.now() - readStart;
+
+    const query = 'Q00424242';
+    const lexicalStart = performance.now();
+    const lexicalResults = count
+      ? await db.searchKnowledgeCandidates(query, { maxCandidates: 100 })
+      : [];
+    const lexicalMs = performance.now() - lexicalStart;
+    const vectorStart = performance.now();
+    const vectorResults = count
+      ? await db.searchKnowledgeVectors(query, { limit: 100 })
+      : [];
+    const vectorMs = performance.now() - vectorStart;
+    const hybridStart = performance.now();
+    const hybridResults = count
+      ? await db.searchKnowledgeHybridCandidates(query, { maxCandidates: 100 })
+      : [];
+    const hybridMs = performance.now() - hybridStart;
+
+    let backup = null;
+    if (benchmarkBackup && count === total) {
+      const backupModule = await import('/src/infrastructure/backup/knowledgeBackup.js');
+      const exportStart = performance.now();
+      const reader = backupModule.createKnowledgeBackupStream().getReader();
+      let bytes = 0;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+      }
+      const exportMs = performance.now() - exportStart;
+
+      const restoreStart = performance.now();
+      const staged = await backupModule.stageKnowledgeRestore({
+        stream: () => backupModule.createKnowledgeBackupStream(),
+      }, { batchSize: 500 });
+      await backupModule.commitStagedKnowledgeRestore(staged.restoreId);
+      const restoreMs = performance.now() - restoreStart;
+      backup = {
+        exportMs: Number(exportMs.toFixed(2)),
+        exportBytes: bytes,
+        restoreMs: Number(restoreMs.toFixed(2)),
+        restoredRecords: staged.records,
+        restoredKnowledgeCount: await db.countKnowledgeRecords('learned'),
+      };
+    }
+
+    const quotaAfter = await navigator.storage?.estimate?.();
+    let detailedMemory = null;
+    try {
+      if (typeof performance.measureUserAgentSpecificMemory === 'function') {
+        detailedMemory = await performance.measureUserAgentSpecificMemory();
+      }
+    } catch (error) {
+      detailedMemory = { unavailable: error?.message || String(error) };
+    }
+    return {
+      benchmark: 'real-browser-indexeddb',
+      syntheticDataOnly: true,
+      datasetProfile: 'compact synthetic key-value knowledge records to isolate million-record IndexedDB scale',
+      userAgent: navigator.userAgent,
+      recordsRequested: total,
+      recordsWritten: written,
+      recordsCounted: count,
+      completed: count === total,
+      writeError,
+      persistedStorageGranted: persisted,
+      firstPageRecords: firstPage.records.length,
+      randomReadRecords: randomRead.length,
+      searchCandidates: hybridResults.length,
+      timingsMs: {
+        writeBatched: Number(writeMs.toFixed(2)),
+        count: Number(countMs.toFixed(2)),
+        firstPage: Number(pageMs.toFixed(2)),
+        randomRead100: Number(randomReadMs.toFixed(2)),
+        lexicalSearch: Number(lexicalMs.toFixed(2)),
+        offlineVectorSearch: Number(vectorMs.toFixed(2)),
+        hybridSearch: Number(hybridMs.toFixed(2)),
+      },
+      retrievalResults: {
+        lexical: lexicalResults.length,
+        vector: vectorResults.length,
+        hybrid: hybridResults.length,
+      },
+      backup,
+      recordsPerSecond: Math.round(written / (writeMs / 1000)),
+      memory: {
+        beforeBytes: memoryBefore,
+        afterBytes: memory(),
+        userAgentSpecific: detailedMemory,
+        note: 'Chromium performance.memory is non-standard; measureUserAgentSpecificMemory is included when supported.',
+      },
+      storage: {
+        before: quotaBefore ?? null,
+        after: quotaAfter ?? null,
+        defaultQuotaBeforeOverride: defaultQuota,
+        quotaOverrideBytes: 16 * 1024 * 1024 * 1024,
+      },
+      completedAt: new Date().toISOString(),
+    };
+  }, { total, defaultQuota, benchmarkBackup });
+
+  if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
+
+  result.nodeProcessMemory = process.memoryUsage();
+  await writeFile('browser-knowledge-benchmark.json', JSON.stringify(result, null, 2));
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  if (result.recordsCounted !== total || result.recordsWritten !== total ||
+    result.firstPageRecords !== Math.min(50, total) ||
+    result.randomReadRecords !== Math.min(100, total) || result.searchCandidates < 1 ||
+    (benchmarkBackup && result.backup?.restoredKnowledgeCount !== total)) process.exitCode = 1;
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  await closeBrowserTest(browser, server);
+}
+}
+
+async function runPretrainedEmbeddingBrowserTest() {
+const port = Number.parseInt(process.env.DEMI_MODEL_TEST_PORT || '4175', 10);
+const url = `http://127.0.0.1:${port}`;
+
+const server = startViteServer(port);
+let browser;
+try {
+  await waitForServer(server, url, {
+    exitMessage: 'Vite server exited before model test.',
+    timeoutMessage: 'Timed out waiting for Vite model-test server.',
+  });
+
+  browser = await chromium.launch({ headless: true, args: ['--enable-precise-memory-info'] });
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.setDefaultTimeout(30 * 60 * 1000);
+  page.on('console', (message) => {
+    if (/modelProgress|semanticCheck/.test(message.text())) process.stdout.write('[browser] ' + message.text() + '\\n');
+  });
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
+
+  const online = await page.evaluate(async () => {
+    const model = await import('/src/engines/retrieval/pretrainedEmbedding.js');
+    let lastProgressBucket = -1;
+    const installed = await model.installPretrainedEmbeddingModel((event) => {
+      if (event.status === 'progress_total') {
+        const bucket = Math.floor(event.progress / 10);
+        if (bucket > lastProgressBucket) {
+          lastProgressBucket = bucket;
+          console.log(JSON.stringify({ modelProgress: event.status, progress: event.progress }));
+        }
+      }
+    });
+    const texts = [
+      'A recursive function calls itself with a smaller input until it reaches a base case.',
+      'Hàm đệ quy gọi lại chính nó với đầu vào nhỏ hơn cho đến khi gặp điều kiện dừng.',
+      'Cây xanh phát triển khỏe mạnh khi được tưới nước đều đặn.',
+    ];
+    const vectors = await model.embedTextsPretrained(texts);
+    const database = await import('/src/infrastructure/database/knowledgeDatabase.js');
+    await database.deleteKnowledgeDatabase();
+    await database.setKnowledgeMetadata('pretrained-embedding-v1', {
+      ready: true,
+      model: installed.model,
+      dtype: installed.dtype,
+      dimensions: installed.dimensions,
+    });
+    await database.putKnowledgeRecords([
+      {
+        id: 'recursion-english',
+        question: 'How does a recursive function work?',
+        answer: texts[0],
+        status: 'approved',
+      },
+      {
+        id: 'recursion-vietnamese',
+        question: 'Hàm đệ quy hoạt động như thế nào?',
+        answer: texts[1],
+        status: 'approved',
+      },
+      {
+        id: 'tree-care',
+        question: 'Cách chăm sóc cây xanh',
+        answer: texts[2],
+        status: 'approved',
+      },
+    ], { source: 'learned' });
+    const vectorResults = await database.searchPretrainedKnowledgeVectors(texts[0], {
+      source: 'learned',
+      limit: 5,
+      candidateLimit: 100,
+      minScore: -1,
+    });
+    const vectorSearchIds = vectorResults.map((item) => item.record.id);
+    const vectorSearchScores = vectorResults.map((item) => item.score);
+    const cosine = (left, right) => left.reduce((sum, value, index) => sum + value * right[index], 0);
+    const relatedCosine = cosine(vectors[0], vectors[1]);
+    const unrelatedCosine = cosine(vectors[0], vectors[2]);
+    console.log(JSON.stringify({ semanticCheck: { relatedCosine, unrelatedCosine } }));
+    return {
+      installed,
+      dimensions: vectors.map((vector) => vector.length),
+      relatedCosine,
+      unrelatedCosine,
+      vectorSearchIds,
+      vectorSearchScores,
+      storage: await navigator.storage?.estimate?.() ?? null,
+      userAgent: navigator.userAgent,
+    };
+  });
+  if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
+  assert.equal(online.installed.ready, true);
+  assert.deepEqual(online.dimensions, [384, 384, 384]);
+  assert.ok(Number.isFinite(online.relatedCosine) && Number.isFinite(online.unrelatedCosine));
+  assert.ok(online.relatedCosine > online.unrelatedCosine,
+    'Related English and Vietnamese explanations should rank above unrelated text');
+  assert.equal(online.vectorSearchIds[0], 'recursion-english',
+    'Indexed pretrained vector search should rank the matching concept first');
+
+  await context.route('**/*', async (route) => {
+    const requestUrl = route.request().url();
+    if (requestUrl.startsWith(url) || requestUrl.startsWith('data:') || requestUrl.startsWith('blob:')) {
+      await route.continue();
+    } else {
+      await route.abort('internetdisconnected');
+    }
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const offline = await page.evaluate(async () => {
+    const model = await import('/src/engines/retrieval/pretrainedEmbedding.js');
+    const vectors = await model.embedTextsPretrained([
+      'Hàm đệ quy tự gọi lại để giải quyết bài toán nhỏ hơn.',
+      'A separate cached-model verification sentence.',
+    ]);
+    const database = await import('/src/infrastructure/database/knowledgeDatabase.js');
+    const vectorResults = await database.searchPretrainedKnowledgeVectors(
+      'A recursive function calls itself with a smaller input until it reaches a base case.',
+      { source: 'learned', limit: 5, candidateLimit: 100, minScore: -1 }
+    );
+    return {
+      available: Array.isArray(vectors),
+      dimensions: vectors?.map((vector) => vector.length) ?? [],
+      vectorSearchIds: vectorResults.map((item) => item.record.id),
+      vectorSearchScores: vectorResults.map((item) => item.score),
+    };
+  });
+  if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
+  assert.equal(offline.available, true, 'Cached model must load with all external network requests blocked');
+  assert.deepEqual(offline.dimensions, [384, 384]);
+  assert.equal(offline.vectorSearchIds[0], 'recursion-english',
+    'Pretrained vector search must still work with all external requests blocked');
+
+  const report = {
+    benchmark: 'real-chromium-pretrained-embedding',
+    model: online.installed,
+    onlineValidation: {
+      dimensions: online.dimensions,
+      vectorSearchIds: online.vectorSearchIds,
+      vectorSearchScores: online.vectorSearchScores,
+      relatedCosine: online.relatedCosine,
+      unrelatedCosine: online.unrelatedCosine,
+      semanticOrderingPassed: online.relatedCosine > online.unrelatedCosine,
+    },
+    offlineValidation: {
+      externalNetworkBlocked: true,
+      cachedModelLoaded: offline.available,
+      dimensions: offline.dimensions,
+      vectorSearchIds: offline.vectorSearchIds,
+      vectorSearchScores: offline.vectorSearchScores,
+    },
+    storage: online.storage,
+    userAgent: online.userAgent,
+    completedAt: new Date().toISOString(),
+  };
+  const { writeFile } = await import('node:fs/promises');
+  await writeFile('pretrained-embedding-browser-test.json', JSON.stringify(report, null, 2));
+  process.stdout.write(JSON.stringify(report, null, 2) + '\\n');
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  await closeBrowserTest(browser, server);
+}
+}
+
+async function runBrowserIndexedDBTest() {
+const port = Number.parseInt(process.env.DEMI_INDEXEDDB_TEST_PORT || '4176', 10);
+const url = `http://127.0.0.1:${port}`;
+const server = startViteServer(port);
+let browser;
+try {
+  await waitForServer(server, url, {
+    exitMessage: 'Vite server exited before IndexedDB browser test.',
+    timeoutMessage: 'Timed out waiting for IndexedDB browser test server.',
+  });
+
+  browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
+
+  const result = await page.evaluate(async () => {
+    const databaseModule = await import('/src/infrastructure/database/knowledgeDatabase.js');
+    const backupModule = await import('/src/features/backup/backupService.js');
+    const storageModule = await import('/src/utils/chatStorage.js');
+    if (Object.prototype.toString.call(globalThis.indexedDB) !== '[object IDBFactory]') {
+      throw new Error('Test is not using the browser native IndexedDB factory.');
+    }
+
+    await databaseModule.deleteKnowledgeDatabase();
+    await new Promise((resolve, reject) => {
+      const request = globalThis.indexedDB.open(databaseModule.KNOWLEDGE_DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        const store = request.result.createObjectStore(databaseModule.KNOWLEDGE_STORE, {
+          keyPath: ['source', 'id'],
+        });
+        store.createIndex('source', 'source', { unique: false });
+        store.createIndex('normalizedQuestion', 'normalizedQuestion', { unique: false });
+        store.createIndex('normalizedAliases', 'normalizedAliases', { unique: false, multiEntry: true });
+        store.createIndex('tokens', 'tokens', { unique: false, multiEntry: true });
+        store.createIndex('categoryId', 'categoryId', { unique: false });
+        store.createIndex('packId', 'packId', { unique: false });
+        store.createIndex('status', 'status', { unique: false });
+        store.put({
+          id: 'real-browser-legacy',
+          source: 'learned',
+          question: 'Legacy knowledge in native IndexedDB?',
+          answer: 'This record must survive the real version upgrade.',
+          normalizedQuestion: 'legacy knowledge in native indexeddb',
+          normalizedAliases: [],
+          tokens: ['legacy', 'knowledge', 'native', 'indexeddb'],
+          categoryId: 'general',
+          packId: null,
+          status: 'approved',
+        });
+      };
+      request.onsuccess = () => {
+        request.result.close();
+        resolve();
+      };
+      request.onerror = () => reject(request.error);
+    });
+
+    const upgradedDatabase = await databaseModule.openKnowledgeDatabase();
+    if (upgradedDatabase.version !== 13) {
+      throw new Error(`Expected database version 13, received ${upgradedDatabase.version}.`);
+    }
+    const upgradedRecord = (await databaseModule.searchKnowledgeCandidates(
+      'Legacy knowledge in native IndexedDB?'
+    )).find((record) => record.id === 'real-browser-legacy');
+    if (!upgradedRecord) throw new Error('Legacy record was lost during the native database upgrade.');
+    const baselineVersions = await databaseModule.getKnowledgeVersions(
+      'real-browser-legacy',
+      { source: 'learned' }
+    );
+    if (baselineVersions.length !== 1) {
+      throw new Error('Native upgrade did not retain the legacy record version.');
+    }
+
+    const storage = globalThis.window.localStorage;
+    const previousLegacyValue = JSON.stringify([{
+      id: 'real-browser-current',
+      question: 'Current native data?',
+      answer: 'Preserve this on a failed commit.',
+    }]);
+    storage.setItem(storageModule.LEARNED_KEY, previousLegacyValue);
+    await databaseModule.putKnowledgeRecord({
+      id: 'real-browser-current',
+      question: 'Current native data?',
+      answer: 'Preserve this on a failed commit.',
+    }, { source: 'learned' });
+
+    const bundledKnowledge = { suggestedQuestions: [], legalSources: [], qaData: [] };
+    const replacement = {
+      id: 'real-browser-replacement',
+      question: 'Restored native data?',
+      answer: 'Committed through actual browser IndexedDB.',
+      keywords: ['restored'],
+      status: 'approved',
+    };
+    const makeBackup = () => storageModule.parseFullBackup(JSON.stringify(
+      storageModule.createFullBackup(
+        bundledKnowledge,
+        storage,
+        { [storageModule.LEARNED_KEY]: [replacement] },
+        { versions: [], reviews: [] },
+      )
+    ));
+
+    await backupModule.restoreFullBackupData(
+      makeBackup(),
+      bundledKnowledge,
+      { storage }
+    );
+    const restored = await databaseModule.searchKnowledgeCandidates('Restored native data?');
+    if (!restored.some((record) => record.id === replacement.id)) {
+      throw new Error('Full restore did not commit data to native IndexedDB.');
+    }
+
+    const rollbackRecord = {
+      id: 'real-browser-rollback-current',
+      question: 'Keep current data on abort?',
+      answer: 'Must survive an aborted native transaction.',
+    };
+    await databaseModule.putKnowledgeRecord(rollbackRecord, { source: 'learned' });
+    const beforeRollback = storage.getItem(storageModule.LEARNED_KEY);
+    const originalPut = globalThis.IDBObjectStore.prototype.put;
+    let injectedFailure = false;
+    globalThis.IDBObjectStore.prototype.put = function (...args) {
+      const request = originalPut.apply(this, args);
+      if (this.name === databaseModule.KNOWLEDGE_STORE && !injectedFailure) {
+        injectedFailure = true;
+        queueMicrotask(() => this.transaction.abort());
+      }
+      return request;
+    };
+    let restoreRejected = false;
+    try {
+      await backupModule.restoreFullBackupData(
+        makeBackup(),
+        bundledKnowledge,
+        { storage }
+      );
+    } catch {
+      restoreRejected = true;
+    } finally {
+      globalThis.IDBObjectStore.prototype.put = originalPut;
+    }
+    if (!restoreRejected || !injectedFailure) {
+      throw new Error('Native transaction abort did not reject the restore.');
+    }
+    if (storage.getItem(storageModule.LEARNED_KEY) !== beforeRollback) {
+      throw new Error('localStorage did not roll back after the native transaction abort.');
+    }
+    const retained = await databaseModule.searchKnowledgeCandidates(rollbackRecord.question);
+    if (!retained.some((record) => record.id === rollbackRecord.id)) {
+      throw new Error('Native transaction abort changed active IndexedDB data.');
+    }
+
+    await databaseModule.deleteKnowledgeDatabase();
+    return {
+      indexedDBFactory: Object.prototype.toString.call(globalThis.indexedDB),
+      upgradedVersion: upgradedDatabase.version,
+      legacyRecordPreserved: true,
+      fullRestoreCommitted: true,
+      abortedCommitRolledBack: true,
+    };
+  });
+
+  if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  await closeBrowserTest(browser, server);
+}
+}
+
+const mode = process.argv[2] || '--node';
+const runners = {
+  '--node': runNodeBenchmark,
+  '--browser': runBrowserKnowledgeBenchmark,
+  '--test-embedding': runPretrainedEmbeddingBrowserTest,
+  '--test-indexeddb': runBrowserIndexedDBTest,
+};
+const runner = runners[mode];
+if (!runner) throw new Error(`Unknown benchmark mode: ${mode}`);
+await runner();
