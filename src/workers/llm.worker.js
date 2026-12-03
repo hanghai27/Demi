@@ -353,7 +353,17 @@ async function generate(requestId, payload) {
     } catch (gpuError) {
       // Một số driver cho pipeline khởi tạo thành công nhưng lỗi ở OrtRun/Gather khi suy luận.
       // Không phát token trước khi hoàn tất để lần chạy lại không tạo câu trả lời bị nhân đôi.
-      if (activeDevice !== 'webgpu' || stopRequested) throw gpuError;
+      if (activeDevice !== 'webgpu') throw gpuError;
+      if (stopRequested) {
+        send(requestId, {
+          type: 'complete',
+          text: '',
+          stopped: true,
+          device: activeDevice,
+          dtype: activeDtype,
+        });
+        return;
+      }
 
       send(requestId, {
         type: 'progress',
@@ -365,6 +375,8 @@ async function generate(requestId, payload) {
       if (failedGenerator?.dispose) {
         await failedGenerator.dispose().catch(() => {});
       }
+      activeDevice = null;
+      activeDtype = null;
 
       const model = LLM_MODEL_CATALOG.find((item) => item.id === activeModelId);
       const fallback = await chooseWasmRuntime(model);
@@ -438,7 +450,13 @@ async function generate(requestId, payload) {
     }
 
     if (text) send(requestId, { type: 'token', token: text });
-    send(requestId, { type: 'complete', text, device: activeDevice, dtype: activeDtype });
+    send(requestId, {
+      type: 'complete',
+      text,
+      stopped: stopRequested,
+      device: activeDevice,
+      dtype: activeDtype,
+    });
   } finally {
     interruptCriteria = null;
     generating = false;
