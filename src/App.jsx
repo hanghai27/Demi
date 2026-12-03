@@ -1100,7 +1100,7 @@ export default function App() {
       ]);
 
       try {
-        await llmClientRef.current.generate({
+        const generationResult = await llmClientRef.current.generate({
           prompt: cleanText,
           history: messages.slice(-6).map((message) => ({
             role: message.sender === 'user' ? 'user' : 'assistant',
@@ -1131,7 +1131,12 @@ export default function App() {
         ));
         activeBotIdRef.current = null;
         setIsStreaming(false);
-        setLLMState((current) => ({ ...current, status: 'loaded' }));
+        setLLMState((current) => ({
+          ...current,
+          status: 'loaded',
+          device: generationResult.device ?? current.device,
+          dtype: generationResult.dtype ?? current.dtype,
+        }));
         scheduleLLMIdleUnload();
       } catch (error) {
         if (generationId !== llmGenerationRef.current) return;
