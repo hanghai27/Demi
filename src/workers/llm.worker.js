@@ -72,47 +72,100 @@ async function getAvailableDtypes(modelId, options = {}) {
     ...options,
     local_files_only: true,
   }).catch(() => []);
-  if (cached.length) return cached;
-  return ModelRegistry.get_available_dtypes(modelId, options);
+
+  // Cache chỉ phản ánh những biến thể đã tải trên máy, không phải toàn bộ
+  // dtype mà model cung cấp. Hợp nhất cache và metadata từ repository.
+  const remote = await ModelRegistry.get_available_dtypes(modelId, {
+    ...options,
+    local_files_only: false,
+  }).catch(() => []);
+
+  return [...new Set([...(cached || []), ...(remote || [])])];
 }
 
 function hasShaderF16(adapter) {
   return Boolean(adapter?.features && adapter.features.has('shader-f16'));
 }
 
-async function chooseRuntime(modelId) {
-  const dtypes = await getAvailableDtypes(modelId);
-  const adapter = typeof navigator !== 'undefined' && navigator.gpu
-    ? await navigator.gpu.requestAdapter().catch(() => null)
-    : null;
-
-  // q4f16 có thể yêu cầu shader-f16. Không chọn nó chỉ vì trình duyệt có WebGPU.
-  if (adapter && hasShaderF16(adapter) && dtypes.includes('q4f16')) {
-    return { device: 'webgpu', dtype: 'q4f16', reason: 'webgpu-shader-f16' };
-  }
-
-  // Không có shader-f16 thì tránh WebGPU: một số kernel Gather vẫn yêu cầu f16
-  // dù adapter đã hỗ trợ WebGPU. WASM là đường chạy an toàn hơn cho trường hợp này.
-  const dtype = ['q4', 'q8', 'int8'].find((item) => dtypes.includes(item));
-  if (!dtype) {
-    throw new Error('Model không có định dạng tương thích với WASM trên thiết bị này.');
-  }
+function getRuntimePreferences(model) {
+  const quantization = model.quantization || 'runtime-selected';
+  const flexible = quantization === 'auto' || quantization === 'runtime-selected';
   return {
-    device: 'wasm',
-    dtype,
-    reason: adapter ? 'webgpu-missing-shader-f16' : 'webgpu-unavailable',
+    expectedDevices: model.runtimeCompatibility?.expectedDevices || ['webgpu', 'wasm'],
+    quantization,
+    flexible,
+    preferredDtypes: flexible ? ['q4f16', 'q4', 'q8', 'int8'] : [quantization],
   };
 }
 
-async function chooseWasmRuntime(modelId) {
-  const dtypes = await getAvailableDtypes(modelId);
-  const dtype = ['q4', 'q8', 'int8'].find((item) => dtypes.includes(item));
-  if (!dtype) throw new Error('Model không có định dạng lượng tử hóa tương thích với WASM.');
+async function chooseRuntime(model) {
+  const { expectedDevices, quantization, flexible } = getRuntimePreferences(model);
+  const dtypes = await getAvailableDtypes(model.id, { revision: model.revision });
+  const canUseWebGPU = expectedDevices.includes('webgpu');
+  const adapter = canUseWebGPU && typeof navigator !== 'undefined' && navigator.gpu
+    ? await navigator.gpu.requestAdapter().catch(() => null)
+    : null;
+  const supportsF16 = hasShaderF16(adapter);
+
+  // Chỉ chọn q4f16 khi adapter công bố shader-f16.
+  if (adapter && supportsF16 && dtypes.includes('q4f16') &&
+    (flexible || quantization === 'q4f16')) {
+    return { device: 'webgpu', dtype: 'q4f16', reason: 'webgpu-shader-f16' };
+  }
+
+  // Với model yêu cầu dtype cố định, không âm thầm đổi lượng tử hóa.
+  if (!flexible && quantization !== 'q4f16') {
+    if (adapter && dtypes.includes(quantization)) {
+      return { device: 'webgpu', dtype: quantization, reason: 'webgpu-fixed-dtype' };
+    }
+    if (!dtypes.includes(quantization)) {
+      throw new Error('Model không cung cấp dtype đã cấu hình: ' + quantization);
+    }
+  }
+
+  if (!expectedDevices.includes('wasm')) {
+    throw new Error(
+      supportsF16
+        ? 'Model yêu cầu WebGPU nhưng không có dtype WebGPU tương thích.'
+        : 'Model yêu cầu WebGPU với shader-f16, nhưng GPU hiện tại không hỗ trợ tính năng này.'
+    );
+  }
+
+  const wasmPreferences = flexible
+    ? ['q4', 'q8', 'int8']
+    : [quantization];
+  const dtype = wasmPreferences.find((item) => dtypes.includes(item));
+  if (!dtype) {
+    throw new Error('Model không có định dạng lượng tử hóa tương thích với WASM.');
+  }
+
+  return {
+    device: 'wasm',
+    dtype,
+    reason: adapter ? 'webgpu-incompatible-use-wasm' : 'webgpu-unavailable',
+  };
+}
+
+async function chooseWasmRuntime(model) {
+  const { expectedDevices, quantization, flexible } = getRuntimePreferences(model);
+  if (!expectedDevices.includes('wasm')) {
+    throw new Error('Model không cho phép chuyển sang WASM khi WebGPU gặp lỗi.');
+  }
+
+  const dtypes = await getAvailableDtypes(model.id, { revision: model.revision });
+  const preferences = flexible ? ['q4', 'q8', 'int8'] : [quantization];
+  const dtype = preferences.find((item) => dtypes.includes(item));
+  if (!dtype) {
+    throw new Error('Model không có dtype WASM tương thích với cấu hình hiện tại.');
+  }
   return { device: 'wasm', dtype, reason: 'wasm-fallback' };
 }
 
-async function checkStorage(modelId, options) {
-  if (!navigator.storage?.estimate) return { supported: false, sufficient: true };
+async function checkStorage(modelId, options, cached = false) {
+  if (cached) return { supported: true, cached: true, sufficient: true };
+  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) {
+    return { supported: false, sufficient: true };
+  }
 
   const estimate = await navigator.storage.estimate();
   const quota = Number(estimate.quota);
@@ -192,8 +245,12 @@ async function load(requestId, modelId) {
   await unload();
   send(requestId, { type: 'progress', progress: { status: 'checking', progress: 0 } });
 
-  let options = await chooseRuntime(selectedId);
-  const budget = await checkStorage(selectedId, options);
+  const model = LLM_MODEL_CATALOG.find((item) => item.id === selectedId);
+  let options = await chooseRuntime(model);
+  let cached = await ModelRegistry.is_pipeline_cached(
+    'text-generation', selectedId, options
+  ).catch(() => false);
+  let budget = await checkStorage(selectedId, options, cached);
   if (!budget.sufficient) {
     throw new Error(
       'Không đủ dung lượng: cần khoảng ' +
@@ -201,10 +258,6 @@ async function load(requestId, modelId) {
       ' MiB, còn ' + Math.floor(budget.remaining / 1048576) + ' MiB.'
     );
   }
-
-  let cached = await ModelRegistry.is_pipeline_cached(
-    'text-generation', selectedId, options
-  ).catch(() => false);
 
   send(requestId, {
     type: 'progress',
@@ -221,10 +274,18 @@ async function load(requestId, modelId) {
       type: 'progress',
       progress: { status: 'gpu-fallback', progress: null },
     });
-    options = await chooseWasmRuntime(selectedId);
+    options = await chooseWasmRuntime(model);
     cached = await ModelRegistry.is_pipeline_cached(
       'text-generation', selectedId, options
     ).catch(() => false);
+    budget = await checkStorage(selectedId, options, cached);
+    if (!budget.sufficient) {
+      throw new Error(
+        'Không đủ dung lượng cho WASM fallback: cần khoảng ' +
+        Math.ceil(budget.required / 1048576) +
+        ' MiB, còn ' + Math.floor(budget.remaining / 1048576) + ' MiB.'
+      );
+    }
     send(requestId, {
       type: 'progress',
       progress: { status: cached ? 'loading-cache' : 'downloading', progress: 0 },
@@ -305,12 +366,67 @@ async function generate(requestId, payload) {
         await failedGenerator.dispose().catch(() => {});
       }
 
-      const fallback = await chooseWasmRuntime(activeModelId);
-      generator = await createPipeline(activeModelId, fallback, requestId);
+      const model = LLM_MODEL_CATALOG.find((item) => item.id === activeModelId);
+      const fallback = await chooseWasmRuntime(model);
+      const fallbackCached = await ModelRegistry.is_pipeline_cached(
+        'text-generation', activeModelId, fallback
+      ).catch(() => false);
+      const fallbackBudget = await checkStorage(activeModelId, fallback, fallbackCached);
+      if (!fallbackBudget.sufficient) {
+        throw new Error(
+          'GPU inference thất bại và không đủ dung lượng để chuyển sang WASM: cần khoảng ' +
+          Math.ceil(fallbackBudget.required / 1048576) +
+          ' MiB, còn ' + Math.floor(fallbackBudget.remaining / 1048576) + ' MiB.'
+        );
+      }
+
+      // Người dùng có thể bấm dừng trong lúc kiểm tra dtype/dung lượng.
+      if (stopRequested) {
+        activeModelId = null;
+        activeDevice = null;
+        activeDtype = null;
+        send(requestId, {
+          type: 'complete',
+          text: '',
+          stopped: true,
+          device: null,
+          dtype: null,
+        });
+        return;
+      }
+
+      try {
+        generator = await createPipeline(activeModelId, fallback, requestId);
+      } catch (fallbackError) {
+        generator = null;
+        activeModelId = null;
+        activeDevice = null;
+        activeDtype = null;
+        throw new Error(
+          'WebGPU inference thất bại; WASM fallback cũng không tải được: ' +
+          (fallbackError instanceof Error ? fallbackError.message : String(fallbackError))
+        );
+      }
+
+      // Không chạy lại nếu stop được gửi trong lúc pipeline WASM đang tải.
+      if (stopRequested) {
+        if (generator?.dispose) await generator.dispose().catch(() => {});
+        generator = null;
+        activeModelId = null;
+        activeDevice = null;
+        activeDtype = null;
+        send(requestId, {
+          type: 'complete',
+          text: '',
+          stopped: true,
+          device: null,
+          dtype: null,
+        });
+        return;
+      }
+
       activeDevice = fallback.device;
       activeDtype = fallback.dtype;
-
-      // Dùng criteria mới vì lượt chạy GPU trước có thể đã làm thay đổi trạng thái dừng.
       interruptCriteria = new InterruptableStoppingCriteria();
       text = await run();
       send(requestId, {
