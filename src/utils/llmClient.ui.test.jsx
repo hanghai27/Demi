@@ -94,6 +94,48 @@ describe('LLM client worker bridge', () => {
     client.dispose();
   });
 
+  it('forwards runtime fallback events without settling generation early', async () => {
+    const onRuntimeChanged = vi.fn();
+    const client = createLLMClient();
+    const generation = client.generate(
+      { prompt: 'test' },
+      { onRuntimeChanged }
+    );
+    const worker = MockWorker.instances[0];
+    const requestId = worker.messages[0].requestId;
+
+    worker.emit('message', {
+      requestId,
+      type: 'runtime-changed',
+      device: 'wasm',
+      dtype: 'q4',
+      reason: 'webgpu-inference-failed',
+    });
+
+    expect(onRuntimeChanged).toHaveBeenCalledWith({
+      requestId,
+      type: 'runtime-changed',
+      device: 'wasm',
+      dtype: 'q4',
+      reason: 'webgpu-inference-failed',
+    });
+
+    worker.emit('message', {
+      requestId,
+      type: 'complete',
+      text: 'done',
+      device: 'wasm',
+      dtype: 'q4',
+    });
+
+    await expect(generation).resolves.toMatchObject({
+      type: 'complete',
+      device: 'wasm',
+      dtype: 'q4',
+    });
+    client.dispose();
+  });
+
   it('terminates the worker after unloading the in-memory model', async () => {
     const client = createLLMClient();
     const promise = client.unload();
