@@ -151,8 +151,17 @@ export function openKnowledgeDatabase() {
   ensureIndexedDb();
   if (databasePromise) return databasePromise;
 
-  databasePromise = new Promise((resolve, reject) => {
+  let pendingPromise;
+  pendingPromise = new Promise((resolve, reject) => {
     const request = indexedDB.open(KNOWLEDGE_DB_NAME, KNOWLEDGE_DB_VERSION);
+    let settled = false;
+
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      if (databasePromise === pendingPromise) databasePromise = undefined;
+      reject(error);
+    };
 
     request.onupgradeneeded = ({ oldVersion }) => {
       upgradeKnowledgeDatabase({
@@ -173,25 +182,32 @@ export function openKnowledgeDatabase() {
 
     request.onsuccess = () => {
       const database = request.result;
+      // A blocked request may still succeed later after another tab closes.
+      // If its promise was already rejected, close this late connection.
+      if (settled) {
+        database.close();
+        return;
+      }
+
+      settled = true;
       database.onversionchange = () => {
         database.close();
-        databasePromise = undefined;
+        if (databasePromise === pendingPromise) databasePromise = undefined;
       };
       resolve(database);
     };
 
     request.onerror = () => {
-      databasePromise = undefined;
-      reject(request.error || new Error('Không thể mở kho kiến thức IndexedDB.'));
+      fail(request.error || new Error('Không thể mở kho kiến thức IndexedDB.'));
     };
 
     request.onblocked = () => {
-      databasePromise = undefined;
-      reject(new Error('Không thể nâng cấp kho kiến thức vì một tab khác đang sử dụng phiên bản cũ.'));
+      fail(new Error('Không thể nâng cấp kho kiến thức vì một tab khác đang sử dụng phiên bản cũ.'));
     };
   });
 
-  return databasePromise;
+  databasePromise = pendingPromise;
+  return pendingPromise;
 }
 
 function uniqueStrings(values, maxItems = 100) {
