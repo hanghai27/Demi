@@ -321,6 +321,68 @@ function generationRequestResult(request) {
   });
 }
 
+async function generationSha256(value) {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Web Crypto API is required to verify a generation checksum.');
+  }
+  const digest = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(value),
+  );
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function calculateGenerationSnapshotChecksum(database, generationId, batchSize) {
+  const stores = [
+    GENERATION_STORE_NAMES.records,
+    GENERATION_STORE_NAMES.tokens,
+    GENERATION_STORE_NAMES.aliases,
+    GENERATION_STORE_NAMES.vectors,
+    GENERATION_STORE_NAMES.pretrainedVectors,
+    GENERATION_STORE_NAMES.versions,
+    GENERATION_STORE_NAMES.reviews,
+  ];
+  let chain = '0'.repeat(64);
+
+  for (const storeName of stores) {
+    let afterKey = null;
+    let pageIndex = 0;
+    const upperKey = storeName === GENERATION_STORE_NAMES.records
+      ? [generationId, '\\uffff', '\\uffff']
+      : (storeName === GENERATION_STORE_NAMES.reviews
+        ? [generationId, '\\uffff']
+        : [generationId, '\\uffff', '\\uffff', '\\uffff']);
+
+    while (true) {
+      const transaction = database.transaction(storeName, 'readonly');
+      const completed = generationTransactionResult(transaction);
+      const store = transaction.objectStore(storeName);
+      const range = afterKey === null
+        ? generationStoreRange(storeName, generationId)
+        : IDBKeyRange.bound(afterKey, upperKey, true, false);
+      const [rows, keys] = await Promise.all([
+        generationRequestResult(store.getAll(range, batchSize)),
+        generationRequestResult(store.getAllKeys(range, batchSize)),
+      ]);
+      await completed;
+      if (!rows.length) break;
+
+      const payload = JSON.stringify(rows.map(canonicalizeGenerationValue));
+      chain = await generationSha256(
+        `${chain}:${storeName}:${pageIndex}:${rows.length}:${payload}`
+      );
+      afterKey = keys.at(-1);
+      pageIndex += 1;
+      if (rows.length < batchSize) break;
+    }
+  }
+
+  return chain;
+}
+
+
 /**
  * A generation becomes an immutable snapshot once its checksum and counts are
  * marked ready. The manifest read participates in the same read-write
@@ -528,6 +590,25 @@ export class GenerationLifecycleManager {
    * @param {string} generationId
    * @param {{ expectedRecordCount: number, expectedVersionCount: number, expectedReviewCount: number, sourceCounts?: Record<string, number>, checksum: string, validatedAt?: string }} validation
    */
+  async calculateGenerationChecksum(generationId, { batchSize = this.batchSize } = {}) {
+    requireNonEmptyString(generationId, 'generationId');
+    if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
+      throw new RangeError('batchSize must be between 1 and 1000.');
+    }
+    const manifest = await this.getManifest(generationId);
+    if (!manifest) throw new Error('Cannot checksum a generation without a manifest.');
+    return calculateGenerationSnapshotChecksum(this.database, generationId, batchSize);
+  }
+
+  /**
+   * Freeze a building generation, hash its canonical records and all derived
+   * postings/history in bounded pages, then mark the exact frozen snapshot ready.
+   * A crash leaves state=validating, which is immutable and can be revalidated
+   * by calling this method again.
+   *
+   * @param {string} generationId
+   * @param {{ expectedRecordCount: number, expectedVersionCount: number, expectedReviewCount: number, sourceCounts?: Record<string, number>, checksum?: string, validatedAt?: string }} validation
+   */
   async markGenerationReady(generationId, {
     expectedRecordCount,
     expectedVersionCount,
@@ -540,12 +621,47 @@ export class GenerationLifecycleManager {
     for (const [name, value] of Object.entries({
       expectedRecordCount, expectedVersionCount, expectedReviewCount,
     })) {
-      if (!Number.isInteger(value) || value < 0) throw new RangeError(name + ' must be a non-negative integer.');
+      if (!Number.isInteger(value) || value < 0) {
+        throw new RangeError(name + ' must be a non-negative integer.');
+      }
     }
-    if (typeof checksum !== 'string' || !/^[a-f0-9]{64}$/i.test(checksum)) {
-      throw new TypeError('checksum must be a SHA-256 hex digest.');
+    if (checksum !== undefined && (typeof checksum !== 'string' || !/^[a-f0-9]{64}$/i.test(checksum))) {
+      throw new TypeError('checksum must be a SHA-256 hex digest when provided.');
     }
-    if (!Number.isFinite(Date.parse(validatedAt))) throw new TypeError('validatedAt must be a valid date string.');
+    if (!Number.isFinite(Date.parse(validatedAt))) {
+      throw new TypeError('validatedAt must be a valid date string.');
+    }
+
+    // Persist the validation fence before reading the snapshot. All managed
+    // repository mutations abort unless the manifest remains in "building".
+    const freeze = this.database.transaction(GENERATION_STORE_NAMES.manifests, 'readwrite');
+    const freezeDone = generationTransactionResult(freeze);
+    const freezeStore = freeze.objectStore(GENERATION_STORE_NAMES.manifests);
+    let frozen = false;
+    const freezeRequest = freezeStore.get(generationId);
+    freezeRequest.onerror = () => freeze.abort();
+    freezeRequest.onsuccess = () => {
+      const manifest = freezeRequest.result;
+      if (!manifest || !['building', 'validating'].includes(manifest.state)) {
+        freeze.abort();
+        return;
+      }
+      if (manifest.state === 'building') {
+        freezeStore.put({ ...manifest, state: 'validating', updatedAt: validatedAt });
+      }
+      frozen = true;
+    };
+    await freezeDone;
+    if (!frozen) throw new Error('Generation cannot enter validation from its current state.');
+
+    const actualChecksum = await calculateGenerationSnapshotChecksum(
+      this.database,
+      generationId,
+      this.batchSize,
+    );
+    if (checksum !== undefined && checksum.toLowerCase() !== actualChecksum) {
+      throw new Error('Generation checksum mismatch; the frozen snapshot was not marked ready.');
+    }
 
     const storeNames = [
       GENERATION_STORE_NAMES.manifests,
@@ -559,9 +675,10 @@ export class GenerationLifecycleManager {
     const manifestRequest = manifestStore.get(generationId);
     let readyManifest;
 
+    manifestRequest.onerror = () => transaction.abort();
     manifestRequest.onsuccess = () => {
       const manifest = manifestRequest.result;
-      if (!manifest || manifest.state !== 'building') {
+      if (!manifest || manifest.state !== 'validating') {
         transaction.abort();
         return;
       }
@@ -577,11 +694,14 @@ export class GenerationLifecycleManager {
           versionsStore.index('generationSource').count([generationId, source])
         )),
         generationRequestResult(reviewsStore.index('generationStatus').count(
-          IDBKeyRange.bound([generationId, ''], [generationId, '\uffff'])
+          IDBKeyRange.bound([generationId, ''], [generationId, '\\uffff'])
         )),
       ]).then((counts) => {
-        const actualSourceCounts = Object.fromEntries(sources.map((source, index) => [source, counts[index]]));
-        const actualRecordCount = Object.values(actualSourceCounts).reduce((sum, value) => sum + value, 0);
+        const actualSourceCounts = Object.fromEntries(
+          sources.map((source, index) => [source, counts[index]])
+        );
+        const actualRecordCount = Object.values(actualSourceCounts)
+          .reduce((sum, value) => sum + value, 0);
         const actualVersionCount = counts.slice(sources.length, sources.length * 2)
           .reduce((sum, value) => sum + value, 0);
         const actualReviewCount = counts.at(-1);
@@ -602,7 +722,7 @@ export class GenerationLifecycleManager {
           versionCount: actualVersionCount,
           reviewCount: actualReviewCount,
           sourceCounts: actualSourceCounts,
-          checksum: checksum.toLowerCase(),
+          checksum: actualChecksum,
           validatedAt,
           updatedAt: validatedAt,
         };
@@ -611,7 +731,9 @@ export class GenerationLifecycleManager {
     };
 
     await completed;
-    if (!readyManifest) throw new Error('Generation validation failed; counts or source totals did not match.');
+    if (!readyManifest) {
+      throw new Error('Generation validation failed; counts or source totals did not match.');
+    }
     return readyManifest;
   }
 
