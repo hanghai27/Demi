@@ -53,6 +53,8 @@ const TABS = [
   { id: 'history', label: 'Lịch sử', Icon: Clock3 },
 ];
 
+const EMPTY_PAGE_RECORDS = [];
+
 const EXPORT_STAT_LABELS = [
   ['Gốc', 'original'],
   ['Đã học', 'learned'],
@@ -136,10 +138,13 @@ export default function LearningManager({
     error: '',
   });
   const pageRequestRef = useRef(0);
+  const [versionRecords, setVersionRecords] = useState({});
+  const [versionLoading, setVersionLoading] = useState({});
+  const [versionErrors, setVersionErrors] = useState({});
   const PAGE_SIZE = 50;
 
   const pageStateMatchesQuery = pageState.query === query;
-  const pageRecords = pageStateMatchesQuery ? pageState.records : [];
+  const pageRecords = pageStateMatchesQuery ? pageState.records : EMPTY_PAGE_RECORDS;
   const pageCursor = pageStateMatchesQuery ? pageState.nextCursor : null;
   const pageHasMore = pageStateMatchesQuery && pageState.hasMore;
   const pageLoading = Boolean(onLoadPage) &&
