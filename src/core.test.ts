@@ -3484,13 +3484,13 @@ test('generation repository pins counts and paginated reads to one generation sn
     const first = new GenerationKnowledgeRepository(database, 'page-g1');
     const second = new GenerationKnowledgeRepository(database, 'page-g2');
     await first.putRecords([
-      { id: 'a', source: 'learned', answer: 'A', status: 'approved' },
-      { id: 'b', source: 'learned', answer: 'B', status: 'pending_review' },
-      { id: 'c', source: 'learned', answer: 'C', status: 'approved' },
-      { id: 'd', source: 'custom', answer: 'D', status: 'approved' },
+      { id: 'a', source: 'learned', question: 'Question A', answer: 'A', status: 'approved' },
+      { id: 'b', source: 'learned', question: 'Question B', answer: 'B', status: 'pending_review' },
+      { id: 'c', source: 'learned', question: 'Question C', answer: 'C', status: 'approved' },
+      { id: 'd', source: 'custom', question: 'Question D', answer: 'D', status: 'approved' },
     ]);
     await second.putRecords([
-      { id: 'a', source: 'learned', answer: 'other generation', status: 'approved' },
+      { id: 'a', source: 'learned', question: 'Other generation', answer: 'other generation', status: 'approved' },
     ]);
 
     assert.equal(await first.countRecords(), 4);
