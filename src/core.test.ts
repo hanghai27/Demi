@@ -3196,6 +3196,21 @@ test('ready generations reject repository mutations until activation', async () 
         answer: 'late write',
       }, { source: 'learned' }),
     );
+    await assert.rejects(
+      repository.putRecords([{
+        id: 'late-batch',
+        source: 'learned',
+        question: 'batch must not mutate ready snapshot',
+        answer: 'late batch write',
+      }]),
+    );
+    await assert.rejects(
+      repository.replaceSource('learned', [{
+        id: 'replacement',
+        question: 'source replacement must not mutate ready snapshot',
+        answer: 'late source replacement',
+      }]),
+    );
     await assert.rejects(repository.deleteRecord('learned', 'snapshot-record'));
     assert.equal(await repository.countRecords('learned'), 1);
     assert.equal(await repository.getRecord('learned', 'late-write'), null);
