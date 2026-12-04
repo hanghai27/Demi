@@ -15,7 +15,7 @@ import {
 
 const KNOWLEDGE_BACKUP_FORMAT = 'demi-knowledge-stream';
 const KNOWLEDGE_BACKUP_VERSION = 2;
-const KNOWLEDGE_BACKUP_CHUNK_SIZE = 250;
+const KNOWLEDGE_BACKUP_CHUNK_SIZE = 1000;
 const SOURCES = ['bundled', 'custom', 'learned', 'pack'];
 const VERSION_STATUSES = ['active', 'superseded'];
 const REVIEW_STATUSES = ['pending_review', 'accepted', 'rejected', 'stale'];
@@ -68,7 +68,7 @@ async function* backupLines({ chunkSize = KNOWLEDGE_BACKUP_CHUNK_SIZE } = {}) {
   for (const source of SOURCES) {
     let afterId = null;
     while (true) {
-      const page = await getKnowledgePage({ source, afterId, limit: 200 });
+      const page = await getKnowledgePage({ source, afterId, limit: 1000 });
       for (const record of page.records) {
         batch.push(record);
         if (batch.length >= chunkSize) {
@@ -82,7 +82,7 @@ async function* backupLines({ chunkSize = KNOWLEDGE_BACKUP_CHUNK_SIZE } = {}) {
   }
   let afterKey = null;
   while (true) {
-    const page = await getKnowledgeVersionPage({ afterKey, limit: 200 });
+    const page = await getKnowledgeVersionPage({ afterKey, limit: 1000 });
     for (const version of page.records) {
       batch.push({
         backupType: 'knowledge-version',
@@ -100,7 +100,7 @@ async function* backupLines({ chunkSize = KNOWLEDGE_BACKUP_CHUNK_SIZE } = {}) {
   }
   let afterId = null;
   while (true) {
-    const page = await getKnowledgeReviewPage({ afterId, limit: 200 });
+    const page = await getKnowledgeReviewPage({ afterId, limit: 1000 });
     for (const proposal of page.records) {
       batch.push({
         backupType: 'knowledge-review',
