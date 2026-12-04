@@ -299,7 +299,7 @@ try {
       const verifyStart = performance.now();
       const restoredKnowledgeCount = await db.countKnowledgeRecords('learned');
       const sampleIds = Array.from({ length: Math.min(100, total) }, (_, index) => {
-        const id = (index * 7919) % total;
+        const id = index;
         return { id, key: `browser-bench-${String(id).padStart(8, '0')}` };
       });
       const restoredSamples = await db.getKnowledgeRecordsByIds(
