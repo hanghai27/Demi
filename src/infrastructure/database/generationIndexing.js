@@ -4,6 +4,11 @@ import {
   embedTextOffline,
   getOfflineVectorKeys,
 } from '../../engines/retrieval/offlineEmbedding.js';
+import {
+  PRETRAINED_EMBEDDING_DIMENSIONS,
+  cosineQuantizedEmbedding,
+  pretrainedEmbeddingKeys,
+} from '../../engines/retrieval/pretrainedEmbedding.js';
 
 /**
  * Pure helpers for the proposed generation-scoped IndexedDB inverted stores.
@@ -963,6 +968,79 @@ export class GenerationKnowledgeRepository {
 
     await completed;
     return records;
+  }
+
+  /**
+   * @param {Float32Array} queryVector
+   * @param {{ source?: string | null, limit?: number, candidateLimit?: number, minScore?: number }} [options]
+   * @returns {Promise<Array<{ record: Record<string, any>, score: number }>>}
+   */
+  async searchPretrainedVectors(queryVector, {
+    source = null,
+    limit = 20,
+    candidateLimit = 500,
+    minScore = 0.05,
+  } = {}) {
+    if (!(queryVector instanceof Float32Array) ||
+      queryVector.length !== PRETRAINED_EMBEDDING_DIMENSIONS) {
+      throw new TypeError('Invalid pretrained query vector.');
+    }
+    if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+      throw new Error(`Invalid knowledge source: ${source}.`);
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
+      !Number.isInteger(candidateLimit) || candidateLimit < 1 || candidateLimit > 5000 ||
+      typeof minScore !== 'number' || minScore < -1 || minScore > 1) {
+      throw new RangeError('Invalid generation pretrained vector search parameters.');
+    }
+
+    const vectorKeys = pretrainedEmbeddingKeys(queryVector);
+    if (!vectorKeys.length) return [];
+    const transaction = this.database.transaction(
+      GENERATION_STORE_NAMES.pretrainedVectors,
+      'readonly',
+    );
+    const completed = generationTransactionResult(transaction);
+    const index = transaction.objectStore(GENERATION_STORE_NAMES.pretrainedVectors)
+      .index(source === null ? 'generationValue' : 'generationValueSource');
+    const counts = await Promise.all(vectorKeys.map(async (key) => ({
+      key,
+      count: await generationRequestResult(index.count(
+        source === null
+          ? [this.generationId, key]
+          : [this.generationId, key, source]
+      )),
+    })));
+    await completed;
+
+    const rarestKeys = counts
+      .filter((item) => item.count > 0)
+      .sort((left, right) => left.count - right.count || left.key.localeCompare(right.key))
+      .slice(0, 6);
+    if (!rarestKeys.length) return [];
+    const groups = await Promise.all(rarestKeys.map(({ key }) =>
+      this.searchByPretrainedVectorKey(key, {
+        source: source || undefined,
+        limit: candidateLimit,
+      })
+    ));
+    const unique = new Map();
+    for (const record of groups.flat()) {
+      if (!record || record.status !== 'approved' ||
+        !(record.pretrainedEmbedding instanceof Int8Array) ||
+        (source && record.source !== source)) continue;
+      unique.set(JSON.stringify([record.source, record.id]), record);
+    }
+    return [...unique.values()]
+      .map((record) => ({
+        record,
+        score: cosineQuantizedEmbedding(record.pretrainedEmbedding, queryVector),
+      }))
+      .filter((item) => item.score >= minScore)
+      .sort((left, right) => right.score - left.score ||
+        left.record.source.localeCompare(right.record.source) ||
+        left.record.id.localeCompare(right.record.id))
+      .slice(0, limit);
   }
 
   /**
