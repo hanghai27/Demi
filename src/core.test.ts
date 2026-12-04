@@ -1,5 +1,5 @@
 import test, { afterEach, beforeEach, describe } from 'node:test';
-import { buildGenerationIndexRows, getGenerationRecordIndexKey, GENERATION_INDEX_STORES, GENERATION_STORE_NAMES, createGenerationStores } from './infrastructure/database/generationIndexing.js';
+import { buildGenerationIndexRows, getGenerationRecordIndexKey, GENERATION_INDEX_STORES, GENERATION_STORE_NAMES, createGenerationStores, GenerationKnowledgeRepository } from './infrastructure/database/generationIndexing.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { buildKnowledgePack, validatePackRecords } from '../scripts/build-knowledge-pack.mjs';
@@ -3051,6 +3051,102 @@ test('rejects an incompatible pre-existing generation store instead of silently 
     deletion.onerror = () => reject(deletion.error);
     deletion.onblocked = () => reject(new Error('Invalid schema test database deletion was blocked.'));
   });
+});
+
+
+test('generation repository atomically replaces and deletes generation-scoped postings', async () => {
+  const databaseName = `demi-generation-repository-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => {
+    createGenerationStores({
+      database: request.result,
+      transaction: request.transaction,
+    });
+  };
+  const database = await requestResult(request);
+
+  try {
+    const first = new GenerationKnowledgeRepository(database, 'generation-1');
+    const second = new GenerationKnowledgeRepository(database, 'generation-2');
+    await first.putRecords([{
+      id: 'same-id',
+      source: 'learned',
+      question: 'hello',
+      answer: 'first version',
+      tokens: ['hello', 'stale-token'],
+      normalizedAliases: ['greeting'],
+      vectorKeys: ['vector-old'],
+      pretrainedVectorKeys: ['pretrained-old'],
+      status: 'approved',
+    }]);
+
+    await first.putRecords([{
+      id: 'same-id',
+      source: 'learned',
+      question: 'hello again',
+      answer: 'updated version',
+      tokens: ['hello', 'fresh-token'],
+      normalizedAliases: ['salutation'],
+      vectorKeys: ['vector-new'],
+      pretrainedVectorKeys: ['pretrained-new'],
+      status: 'approved',
+    }]);
+    await second.putRecords([{
+      id: 'same-id',
+      source: 'learned',
+      question: 'other generation',
+      answer: 'isolated',
+      tokens: ['hello', 'other-token'],
+      status: 'approved',
+    }]);
+
+    assert.equal((await first.getRecord('learned', 'same-id')).answer, 'updated version');
+    assert.equal((await first.searchByToken('stale-token')).length, 0);
+    assert.equal((await first.searchByToken('fresh-token')).length, 1);
+    assert.equal((await second.searchByToken('other-token')).length, 1);
+    assert.equal((await second.searchByToken('fresh-token')).length, 0);
+
+    await first.deleteRecord('learned', 'same-id');
+    assert.equal(await first.getRecord('learned', 'same-id'), null);
+    assert.equal((await first.searchByToken('hello')).length, 0);
+    assert.equal((await second.searchByToken('hello')).length, 1);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation repository test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation repository rejects duplicate identities within one write batch', async () => {
+  const databaseName = `demi-generation-duplicates-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => {
+    createGenerationStores({
+      database: request.result,
+      transaction: request.transaction,
+    });
+  };
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'generation-1');
+    await assert.rejects(repository.putRecords([
+      { id: 'duplicate', source: 'learned', tokens: ['one'] },
+      { id: 'duplicate', source: 'learned', tokens: ['two'] },
+    ]), /Duplicate record identity/);
+    assert.equal(await repository.getRecord('learned', 'duplicate'), null);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation duplicate test database deletion was blocked.'));
+    });
+  }
 });
 
 

@@ -124,7 +124,10 @@ const GENERATION_STORE_DEFINITIONS = Object.freeze([
   ].map(([name, valueField]) => ({
     name,
     keyPath: ['generationId', 'value', 'source', 'recordId'],
-    indexes: [['record', 'recordKey']],
+    indexes: [
+      ['generationValue', ['generationId', 'value']],
+      ['record', 'recordKey'],
+    ],
     valueField,
   })),
   {
@@ -176,4 +179,204 @@ export function createGenerationStores({ database, transaction } = {}) {
   }
 
   return Object.values(GENERATION_STORE_NAMES);
+}
+
+
+function generationTransactionResult(transaction) {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(
+      transaction.error || new Error('Generation IndexedDB transaction aborted.')
+    );
+    transaction.onerror = () => reject(
+      transaction.error || new Error('Generation IndexedDB transaction failed.')
+    );
+  });
+}
+
+function generationRequestResult(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(
+      request.error || new Error('Generation IndexedDB request failed.')
+    );
+  });
+}
+
+const GENERATION_POSTING_STORES = Object.freeze(
+  Object.values(GENERATION_INDEX_STORES)
+);
+
+/**
+ * Explicit-snapshot repository for the additive generation stores.
+ *
+ * This adapter is deliberately not wired into knowledgeDatabase.js yet. It
+ * provides atomic canonical-record + inverted-index writes for parity tests
+ * while the v13 production repository remains authoritative.
+ */
+export class GenerationKnowledgeRepository {
+  constructor(database, generationId) {
+    if (!database || typeof database.transaction !== 'function') {
+      throw new TypeError('database must be an open IndexedDB database.');
+    }
+    this.database = database;
+    this.generationId = requireNonEmptyString(generationId, 'generationId');
+  }
+
+  async putRecords(records) {
+    if (!Array.isArray(records)) {
+      throw new TypeError('records must be an array.');
+    }
+    const seen = new Set();
+    const prepared = records.map((record) => {
+      if (!record || typeof record !== 'object' || Array.isArray(record)) {
+        throw new TypeError('Every generation record must be an object.');
+      }
+      const source = requireNonEmptyString(record.source, 'record.source');
+      const recordId = requireNonEmptyString(record.id, 'record.id');
+      const identity = JSON.stringify([source, recordId]);
+      if (seen.has(identity)) {
+        throw new Error(`Duplicate record identity in generation batch: ${source}/${recordId}.`);
+      }
+      seen.add(identity);
+      const canonical = { ...record, generationId: this.generationId };
+      return {
+        canonical,
+        recordKey: getGenerationRecordIndexKey({
+          generationId: this.generationId,
+          source,
+          recordId,
+        }),
+        postings: buildGenerationIndexRows(canonical, {
+          generationId: this.generationId,
+        }),
+      };
+    });
+
+    if (prepared.length === 0) return { written: 0 };
+    const storeNames = [
+      GENERATION_STORE_NAMES.records,
+      ...GENERATION_POSTING_STORES,
+    ];
+    const transaction = this.database.transaction(storeNames, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+
+    for (const item of prepared) {
+      recordsStore.put(item.canonical);
+      for (const storeName of GENERATION_POSTING_STORES) {
+        const postingStore = transaction.objectStore(storeName);
+        const oldRows = postingStore.index('record').getAll(
+          IDBKeyRange.only(item.recordKey)
+        );
+        oldRows.onsuccess = () => {
+          for (const oldRow of oldRows.result) postingStore.delete(oldRow.key);
+          for (const row of item.postings[storeName]) postingStore.put(row);
+        };
+      }
+    }
+
+    await completed;
+    return { written: prepared.length };
+  }
+
+  async getRecordsByIds(ids, { source } = {}) {
+    if (!Array.isArray(ids)) throw new TypeError('ids must be an array.');
+    if (source !== undefined) requireNonEmptyString(source, 'source');
+    const uniqueIds = [...new Set(ids.map((id) => requireNonEmptyString(id, 'recordId')))];
+    if (!uniqueIds.length) return [];
+
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const store = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const requests = uniqueIds.map((id) => generationRequestResult(
+      store.get([this.generationId, source ?? '', id])
+    ));
+    const records = await Promise.all(requests);
+    await completed;
+    return records.filter(Boolean);
+  }
+
+  async getRecord(source, recordId) {
+    requireNonEmptyString(source, 'source');
+    requireNonEmptyString(recordId, 'recordId');
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const request = transaction.objectStore(GENERATION_STORE_NAMES.records)
+      .get([this.generationId, source, recordId]);
+    const record = await generationRequestResult(request);
+    await completed;
+    return record ?? null;
+  }
+
+  async deleteRecord(source, recordId) {
+    requireNonEmptyString(source, 'source');
+    requireNonEmptyString(recordId, 'recordId');
+    const recordKey = getGenerationRecordIndexKey({
+      generationId: this.generationId,
+      source,
+      recordId,
+    });
+    const storeNames = [
+      GENERATION_STORE_NAMES.records,
+      ...GENERATION_POSTING_STORES,
+    ];
+    const transaction = this.database.transaction(storeNames, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    transaction.objectStore(GENERATION_STORE_NAMES.records)
+      .delete([this.generationId, source, recordId]);
+
+    for (const storeName of GENERATION_POSTING_STORES) {
+      const postingStore = transaction.objectStore(storeName);
+      const oldRows = postingStore.index('record').getAll(IDBKeyRange.only(recordKey));
+      oldRows.onsuccess = () => {
+        for (const row of oldRows.result) postingStore.delete(row.key);
+      };
+    }
+
+    await completed;
+    return true;
+  }
+
+  async searchByToken(token, { source, approvedOnly = false, limit = 200 } = {}) {
+    requireNonEmptyString(token, 'token');
+    if (source !== undefined) requireNonEmptyString(source, 'source');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 5000) {
+      throw new RangeError('limit must be between 1 and 5000.');
+    }
+
+    const transaction = this.database.transaction([
+      GENERATION_STORE_NAMES.records,
+      GENERATION_STORE_NAMES.tokens,
+    ], 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const postingIndex = transaction.objectStore(GENERATION_STORE_NAMES.tokens)
+      .index('generationValue');
+    const postingsRequest = postingIndex.getAll(
+      IDBKeyRange.only([this.generationId, token]),
+      limit
+    );
+
+    const records = await new Promise((resolve, reject) => {
+      postingsRequest.onerror = () => reject(
+        postingsRequest.error || new Error('Unable to read generation token postings.')
+      );
+      postingsRequest.onsuccess = () => {
+        const postings = postingsRequest.result;
+        const requests = postings
+          .filter((posting) => source === undefined || posting.source === source)
+          .map((posting) => generationRequestResult(recordsStore.get([
+            this.generationId,
+            posting.source,
+            posting.recordId,
+          ])));
+        Promise.all(requests).then(resolve, reject);
+      };
+    });
+
+    await completed;
+    return records.filter((record) => record &&
+      (!approvedOnly || record.status === 'approved'));
+  }
 }
