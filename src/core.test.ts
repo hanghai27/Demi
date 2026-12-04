@@ -35,6 +35,30 @@ test('stops bootstrap immediately when its AbortSignal is already cancelled', as
   );
 });
 
+test('stops the active bootstrap step when its AbortSignal fires during progress', async () => {
+  const controller = new AbortController();
+  const progress = [];
+
+  await assert.rejects(
+    initializeDemi({
+      knowledgeData: { qaData: [] },
+      baseDataSignature: 'test-signature',
+      searchClient: { searchDetailed: async () => ({ result: null }) },
+      signal: controller.signal,
+      onProgress: (step) => {
+        progress.push(step);
+        if (step.name === 'environment' && step.status === 'running') {
+          controller.abort();
+        }
+      },
+    }),
+    (error: Error) => error.name === 'AbortError',
+  );
+
+  assert.equal(progress.some((step) => step.status === 'complete'), false);
+  assert.equal(progress.at(-1)?.status, 'cancelled');
+});
+
 describe("build-knowledge-pack.test.mjs", () => {
 const validRecord = {
   id: 'conversation-greeting-001',
