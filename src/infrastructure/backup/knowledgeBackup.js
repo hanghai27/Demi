@@ -497,7 +497,7 @@ async function deleteStagedRestoreRows(database, restoreId, batchSize = 1000) {
     const store = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
     const range = afterKey
       ? IDBKeyRange.lowerBound(afterKey, true)
-      : IDBKeyRange.bound([restoreId, '', ''], [restoreId, '\\uffff', '\\uffff']);
+      : IDBKeyRange.bound([restoreId, '', ''], [restoreId, '\uffff', '\uffff']);
     const request = store.getAllKeys(range, batchSize);
     let keys = [];
     request.onsuccess = () => {
