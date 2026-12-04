@@ -73,10 +73,10 @@ async function runBrowserBenchmark(index, label, {
           throw new Error(`Benchmark ${label} did not complete the requested ${recordCount} records.`);
         }
         if (backupRestore &&
-            (report.backup?.restoredKnowledgeCount !== records ||
-             report.backup?.restoredRecords !== records ||
+            (report.backup?.restoredKnowledgeCount !== recordCount ||
+             report.backup?.restoredRecords !== recordCount ||
              report.backup?.restoredSampleIntegrity !== true ||
-             report.backup?.restoredSampleRecords !== Math.min(100, records) ||
+             report.backup?.restoredSampleRecords !== Math.min(100, recordCount) ||
              !/^[a-f0-9]{64}$/.test(report.backup?.rootChecksum || '') ||
              !Number.isFinite(report.backup?.exportBytes) || report.backup.exportBytes <= 0 ||
              !Number.isFinite(report.backup?.restoreVerificationMs))) {
