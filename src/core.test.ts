@@ -3428,11 +3428,9 @@ test('generation single-record writes atomically maintain version history and al
     const first = await repository.putRecord({
       id: 'single-entry',
       source: 'learned',
-      question: 'First question',
+      question: 'First token question',
       answer: 'First answer',
-      tokens: ['first-token'],
-      normalizedAliases: ['first-alias'],
-      vectorKeys: ['first-vector'],
+      aliases: ['first alias'],
       pretrainedVectorKeys: ['first-pretrained'],
       status: 'approved',
     });
@@ -3442,20 +3440,20 @@ test('generation single-record writes atomically maintain version history and al
 
     await repository.putRecord({
       ...first,
-      question: 'Second question',
+      question: 'Second token question',
       answer: 'Second answer',
-      tokens: ['second-token'],
-      normalizedAliases: ['second-alias'],
-      vectorKeys: ['second-vector'],
+      aliases: ['second alias'],
       pretrainedVectorKeys: ['second-pretrained'],
       updatedAt: '2026-01-02T00:00:00.000Z',
     });
-    assert.equal((await repository.searchByToken('first-token')).length, 0);
-    assert.equal((await repository.searchByToken('second-token')).length, 1);
-    assert.equal((await repository.searchByAlias('first-alias')).length, 0);
-    assert.equal((await repository.searchByAlias('second-alias')).length, 1);
-    assert.equal((await repository.searchByVectorKey('first-vector')).length, 0);
-    assert.equal((await repository.searchByVectorKey('second-vector')).length, 1);
+    assert.equal((await repository.searchByToken('first')).length, 0);
+    assert.equal((await repository.searchByToken('second')).length, 1);
+    assert.equal((await repository.searchByAlias('first alias')).length, 0);
+    assert.equal((await repository.searchByAlias('second alias')).length, 1);
+    const firstVectorKey = getOfflineVectorKeys('First token question First answer first alias')[0];
+    const secondVectorKey = getOfflineVectorKeys('Second token question Second answer second alias')[0];
+    assert.equal((await repository.searchByVectorKey(firstVectorKey)).length, 0);
+    assert.equal((await repository.searchByVectorKey(secondVectorKey)).length, 1);
     assert.equal((await repository.searchByPretrainedVectorKey('first-pretrained')).length, 0);
     assert.equal((await repository.searchByPretrainedVectorKey('second-pretrained')).length, 1);
     const versionsAfterUpdate = await repository.getVersions('learned', 'single-entry');
@@ -3778,6 +3776,8 @@ test('generation repository creates review proposals against the current record 
     assert.equal(proposal.originalRecord.answer, current.answer);
     assert.equal(proposal.proposedRecord.id, current.id);
     assert.equal(proposal.proposedRecord.source, 'learned');
+    assert.equal(proposal.proposedRecord.normalizedQuestion, 'suggested question');
+    assert.equal(proposal.proposedRecord.tokens.includes('suggested'), true);
     assert.equal(proposal.similarity, null);
     assert.equal(proposal.status, 'pending_review');
     assert.ok(proposal.basedOnVersionId);
