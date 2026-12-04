@@ -58,6 +58,8 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Kiểm thử giao diện điện thoại, máy tính bảng và PC
         run: npm run test:ui:browser
+      - name: Kiểm thử IndexedDB thật, khôi phục và rollback
+        run: npm run test:indexeddb:browser
 
   build:
     if: github.event_name != 'pull_request'
