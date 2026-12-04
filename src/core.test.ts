@@ -3091,6 +3091,19 @@ test('generation lifecycle activates, rolls back, and deletes only inactive gene
   try {
     await lifecycle.createGeneration({ generationId: 'g1' });
     const first = new GenerationKnowledgeRepository(database, 'g1');
+    await first.setKnowledgeMetadata('generation-test-metadata', { ready: true, count: 1 });
+    assert.deepEqual(
+      await first.getKnowledgeMetadata('generation-test-metadata'),
+      { ready: true, count: 1 },
+    );
+    assert.equal(
+      first.normalizeKnowledgeRecord({
+        id: 'normalized',
+        question: 'Metadata parity',
+        answer: 'Adapter normalization alias',
+      }, 'learned').source,
+      'learned',
+    );
     await first.putRecords([{
       id: 'one',
       source: 'learned',
