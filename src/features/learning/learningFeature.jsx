@@ -1244,7 +1244,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
       <div className="mt-3 space-y-3">
         {review.conflicts.map((conflict, index) => (
           <div
-            key={`${conflict.entry?.id || 'conflict'}-${index}`}
+            key={conflict.entry?.id || `${conflict.entry?.question || 'conflict'}-${conflict.reason || 'unknown'}`}
             className="rounded-xl border bg-white p-3"
           >
             <p className="text-xs font-semibold text-slate-500">
