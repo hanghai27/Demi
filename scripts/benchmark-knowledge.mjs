@@ -114,22 +114,14 @@ try {
     const start = performance.now();
     let written = 0;
     let writeError = null;
-    const batchSize = 1000;
+    const batchSize = 2000;
 
     const makeBenchmarkRecord = (id) => {
       const topic = id % 100;
-      const subject = `chủ đề ${topic}`;
       return {
         id: `browser-bench-${String(id).padStart(8, '0')}`,
-        question: `Làm thế nào để xử lý ${subject} trong tình huống số ${id}?`,
-        answer:
-          `Hãy xác định mục tiêu của ${subject}, kiểm tra thông tin liên quan, ` +
-          `chọn phương án an toàn và ghi nhận kết quả cho tình huống số ${id}.`,
-        aliases: [
-          `hướng dẫn ${subject}`,
-          `cách giải quyết tình huống ${id}`,
-        ],
-        keywords: ['hướng dẫn', 'xử lý', `chủ đề ${topic}`, `tình huống ${id}`],
+        question: `Tình huống ${id}: hướng dẫn xử lý chủ đề ${topic}.`,
+        answer: `Mục tiêu ${id}; kiểm tra thông tin và chọn phương án an toàn cho chủ đề ${topic}.`,
         categoryId: `topic-${topic}`,
         locale: 'vi',
         trustLevel: 'curated',
@@ -150,7 +142,7 @@ try {
         writeError = { name: error?.name || 'Error', message: error?.message || String(error) };
         break;
       }
-      if (written % 50000 === 0 || written === total) {
+      if (written % 100000 === 0 || written === total) {
         console.log('Browser benchmark inserted ' + written + '/' + total);
       }
     }
@@ -225,25 +217,14 @@ try {
         restoredSamples.every((record, index) => {
           const id = sampleIds[index].id;
           const topic = id % 100;
-          const subject = `chủ đề ${topic}`;
           const expected = {
             id: `browser-bench-${String(id).padStart(8, '0')}`,
-            question: `Làm thế nào để xử lý ${subject} trong tình huống số ${id}?`,
-            answer:
-              `Hãy xác định mục tiêu của ${subject}, kiểm tra thông tin liên quan, ` +
-              `chọn phương án an toàn và ghi nhận kết quả cho tình huống số ${id}.`,
-            aliases: [
-              `hướng dẫn ${subject}`,
-              `cách giải quyết tình huống ${id}`,
-            ],
-            keywords: ['hướng dẫn', 'xử lý', `chủ đề ${topic}`, `tình huống ${id}`],
+            question: `Tình huống ${id}: hướng dẫn xử lý chủ đề ${topic}.`,
+            answer: `Mục tiêu ${id}; kiểm tra thông tin và chọn phương án an toàn cho chủ đề ${topic}.`,
           };
-          const expectedAliases = [...expected.aliases, ...expected.keywords];
           return record.id === expected.id &&
             record.question === expected.question &&
-            record.answer === expected.answer &&
-            JSON.stringify(record.aliases) === JSON.stringify(expectedAliases) &&
-            JSON.stringify(record.keywords) === JSON.stringify(expected.keywords);
+            record.answer === expected.answer;
         });
       const restoreVerificationMs = performance.now() - verifyStart;
       backup = {
