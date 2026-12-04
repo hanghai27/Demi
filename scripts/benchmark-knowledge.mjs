@@ -117,15 +117,10 @@ try {
     const batchSize = 2000;
 
     const makeBenchmarkRecord = (id) => {
-      const topic = id % 100;
       return {
         id: `browser-bench-${String(id).padStart(8, '0')}`,
-        question: `Tình huống ${id}: hướng dẫn xử lý chủ đề ${topic}.`,
-        answer: `Mục tiêu ${id}; kiểm tra thông tin và chọn phương án an toàn cho chủ đề ${topic}.`,
-        categoryId: `topic-${topic}`,
-        locale: 'vi',
-        trustLevel: 'curated',
-        status: 'approved',
+        question: `record ${id}`,
+        answer: `answer ${id}`,
         updatedAt: '2026-01-01T00:00:00.000Z',
       };
     };
@@ -163,7 +158,7 @@ try {
     const randomRead = await db.getKnowledgeRecordsByIds(ids, { source: 'learned' });
     const randomReadMs = performance.now() - readStart;
 
-    const query = 'tình huống 424242';
+    const query = 'record 424242';
     const lexicalStart = performance.now();
     const lexicalResults = count
       ? await db.searchKnowledgeCandidates(query, { maxCandidates: 100 })
@@ -216,11 +211,10 @@ try {
       const restoredSampleIntegrity = restoredSamples.length === sampleIds.length &&
         restoredSamples.every((record, index) => {
           const id = sampleIds[index].id;
-          const topic = id % 100;
           const expected = {
             id: `browser-bench-${String(id).padStart(8, '0')}`,
-            question: `Tình huống ${id}: hướng dẫn xử lý chủ đề ${topic}.`,
-            answer: `Mục tiêu ${id}; kiểm tra thông tin và chọn phương án an toàn cho chủ đề ${topic}.`,
+            question: `record ${id}`,
+            answer: `answer ${id}`,
           };
           return record.id === expected.id &&
             record.question === expected.question &&
@@ -254,7 +248,7 @@ try {
     return {
       benchmark: 'real-browser-indexeddb',
       syntheticDataOnly: true,
-      datasetProfile: 'deterministic synthetic Q&A-shaped knowledge records with question, answer, aliases, keywords, locale, category, trust and status fields',
+      datasetProfile: 'deterministic compact synthetic Q&A records with question, answer and generated search fields; intentionally minimizes fixture payload to isolate IndexedDB scale and write/read/search costs',
       userAgent: navigator.userAgent,
       recordsRequested: total,
       recordsWritten: written,
