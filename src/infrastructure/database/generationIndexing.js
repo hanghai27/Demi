@@ -330,9 +330,10 @@ function guardGenerationWritable(transaction, generationId) {
   const request = transaction.objectStore(GENERATION_STORE_NAMES.manifests).get(generationId);
   request.onerror = () => transaction.abort();
   request.onsuccess = () => {
-    // Only a staging generation may be mutated. Ready, active and retained
-    // manifests are verified snapshots and must remain immutable.
-    if (request.result?.state !== 'building') transaction.abort();
+    // Only a managed generation with a manifest can be activated. Keep
+    // low-level repository use on isolated stores backward-compatible, but
+    // freeze every managed snapshot after its building phase.
+    if (request.result && request.result.state !== 'building') transaction.abort();
   };
 }
 
