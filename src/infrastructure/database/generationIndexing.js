@@ -573,7 +573,8 @@ export class GenerationKnowledgeRepository {
     };
   }
 
-  async getRecordsByIds(ids, { source } = {}) {
+  /** @param {string[]} ids @param {{ source?: string }} [options] */
+  async getRecordsByIds(ids, { source = 'learned' } = {}) {
     if (!Array.isArray(ids)) throw new TypeError('ids must be an array.');
     requireNonEmptyString(source, 'source');
     const uniqueIds = [...new Set(ids.map((id) => requireNonEmptyString(id, 'recordId')))];
@@ -592,6 +593,9 @@ export class GenerationKnowledgeRepository {
 
   async getRecord(source, recordId) {
     requireNonEmptyString(source, 'source');
+    if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+      throw new Error(`Invalid knowledge source: ${source}.`);
+    }
     requireNonEmptyString(recordId, 'recordId');
     const transaction = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
     const completed = generationTransactionResult(transaction);
@@ -720,6 +724,9 @@ export class GenerationKnowledgeRepository {
 
   async deleteRecord(source, recordId) {
     requireNonEmptyString(source, 'source');
+    if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+      throw new Error(`Invalid knowledge source: ${source}.`);
+    }
     requireNonEmptyString(recordId, 'recordId');
     const recordKey = getGenerationRecordIndexKey({
       generationId: this.generationId,
