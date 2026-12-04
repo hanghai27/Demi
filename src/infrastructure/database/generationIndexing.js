@@ -321,6 +321,19 @@ function generationRequestResult(request) {
   });
 }
 
+/**
+ * A generation becomes an immutable snapshot once its checksum and counts are
+ * marked ready. The manifest read participates in the same read-write
+ * transaction as the mutation, so activation cannot race a late write.
+ */
+function guardGenerationWritable(transaction, generationId) {
+  const request = transaction.objectStore(GENERATION_STORE_NAMES.manifests).get(generationId);
+  request.onerror = () => transaction.abort();
+  request.onsuccess = () => {
+    if (request.result?.state === 'ready') transaction.abort();
+  };
+}
+
 
 const GENERATION_DERIVED_FIELDS = new Set([
   'generationId',
@@ -793,9 +806,11 @@ export class GenerationKnowledgeRepository {
     const storeNames = [
       GENERATION_STORE_NAMES.records,
       ...GENERATION_POSTING_STORES,
+      GENERATION_STORE_NAMES.manifests,
     ];
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
+    guardGenerationWritable(transaction, this.generationId);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
 
     for (const item of prepared) {
@@ -840,9 +855,11 @@ export class GenerationKnowledgeRepository {
       GENERATION_STORE_NAMES.records,
       ...GENERATION_POSTING_STORES,
       GENERATION_STORE_NAMES.versions,
+      GENERATION_STORE_NAMES.manifests,
     ];
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
+    guardGenerationWritable(transaction, this.generationId);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
     const currentRequest = recordsStore.get([this.generationId, source, recordId]);
@@ -1150,9 +1167,11 @@ export class GenerationKnowledgeRepository {
       GENERATION_STORE_NAMES.records,
       ...GENERATION_POSTING_STORES,
       GENERATION_STORE_NAMES.versions,
+      GENERATION_STORE_NAMES.manifests,
     ];
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
+    guardGenerationWritable(transaction, this.generationId);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const currentRequest = recordsStore.index(indexName).getAll(IDBKeyRange.only(indexKey));
     currentRequest.onerror = () => transaction.abort();
@@ -1240,9 +1259,11 @@ export class GenerationKnowledgeRepository {
       GENERATION_STORE_NAMES.records,
       ...GENERATION_POSTING_STORES,
       GENERATION_STORE_NAMES.versions,
+      GENERATION_STORE_NAMES.manifests,
     ];
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
+    guardGenerationWritable(transaction, this.generationId);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const recordsRequest = recordsStore.index('generationPackSource')
       .getAll([this.generationId, packId, 'pack']);
@@ -1298,6 +1319,7 @@ export class GenerationKnowledgeRepository {
     ];
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
+    guardGenerationWritable(transaction, this.generationId);
     transaction.objectStore(GENERATION_STORE_NAMES.records)
       .delete([this.generationId, source, recordId]);
 
@@ -1739,8 +1761,9 @@ export class GenerationKnowledgeRepository {
       seen.add(key);
     }
     if (!prepared.length) return { written: 0 };
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.versions, 'readwrite');
+    const transaction = this.database.transaction([GENERATION_STORE_NAMES.versions, GENERATION_STORE_NAMES.manifests], 'readwrite');
     const completed = generationTransactionResult(transaction);
+    guardGenerationWritable(transaction, this.generationId);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.versions);
     for (const version of prepared) {
       const key = [this.generationId, version.source, version.recordId, version.versionId];
@@ -1912,8 +1935,10 @@ export class GenerationKnowledgeRepository {
     const transaction = this.database.transaction([
       GENERATION_STORE_NAMES.versions,
       GENERATION_STORE_NAMES.reviews,
+      GENERATION_STORE_NAMES.manifests,
     ], 'readwrite');
     const completed = generationTransactionResult(transaction);
+    guardGenerationWritable(transaction, this.generationId);
     const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
     const reviewsStore = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
 
@@ -1957,8 +1982,9 @@ export class GenerationKnowledgeRepository {
       seen.add(proposal.proposalId);
     }
     if (!prepared.length) return { written: 0 };
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.reviews, 'readwrite');
+    const transaction = this.database.transaction([GENERATION_STORE_NAMES.reviews, GENERATION_STORE_NAMES.manifests], 'readwrite');
     const completed = generationTransactionResult(transaction);
+    guardGenerationWritable(transaction, this.generationId);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
     for (const proposal of prepared) {
       const key = [this.generationId, proposal.proposalId];
@@ -2024,9 +2050,11 @@ export class GenerationKnowledgeRepository {
       GENERATION_STORE_NAMES.records,
       GENERATION_STORE_NAMES.versions,
       GENERATION_STORE_NAMES.reviews,
+      GENERATION_STORE_NAMES.manifests,
     ];
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
+    guardGenerationWritable(transaction, this.generationId);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
     const reviewsStore = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
@@ -2107,9 +2135,11 @@ export class GenerationKnowledgeRepository {
       ...GENERATION_POSTING_STORES,
       GENERATION_STORE_NAMES.versions,
       GENERATION_STORE_NAMES.reviews,
+      GENERATION_STORE_NAMES.manifests,
     ];
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
+    guardGenerationWritable(transaction, this.generationId);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
     const reviewsStore = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
@@ -2430,8 +2460,9 @@ export class GenerationKnowledgeRepository {
     if (!Number.isFinite(Date.parse(reviewedAt))) {
       throw new TypeError('reviewedAt must be a valid date string.');
     }
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.reviews, 'readwrite');
+    const transaction = this.database.transaction([GENERATION_STORE_NAMES.reviews, GENERATION_STORE_NAMES.manifests], 'readwrite');
     const completed = generationTransactionResult(transaction);
+    guardGenerationWritable(transaction, this.generationId);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
     const request = store.get([this.generationId, proposalId]);
     let updated;
