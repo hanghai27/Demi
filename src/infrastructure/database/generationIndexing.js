@@ -220,8 +220,6 @@ const GENERATION_DERIVED_FIELDS = new Set([
   'vectorKeys',
   'pretrainedVector',
   'pretrainedEmbedding',
-  'pretrainedEmbeddingVersion',
-  'pretrainedVectorKeys',
   'updatedAt',
 ]);
 
