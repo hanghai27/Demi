@@ -614,7 +614,6 @@ try {
       generationOpen.onsuccess = () => resolve(generationOpen.result);
       generationOpen.onerror = () => reject(generationOpen.error);
     });
-    let generationAdapterVerified = false;
     try {
       const generationOne = new generationModule.GenerationKnowledgeRepository(
         generationDatabase,
@@ -669,7 +668,6 @@ try {
         (await generationTwo.searchByToken('native')).length !== 1) {
         throw new Error('Native generation deletion or cross-generation isolation failed.');
       }
-      generationAdapterVerified = true;
     } finally {
       generationDatabase.close();
       await new Promise((resolve, reject) => {
@@ -813,7 +811,7 @@ try {
     await databaseModule.deleteKnowledgeDatabase();
     return {
       indexedDBFactory: Object.prototype.toString.call(globalThis.indexedDB),
-      generationAdapterVerified,
+      generationAdapterVerified: true,
       upgradedVersion: upgradedDatabase.version,
       legacyRecordPreserved: true,
       fullRestoreCommitted: true,
