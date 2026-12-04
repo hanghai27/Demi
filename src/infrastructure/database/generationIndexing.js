@@ -599,7 +599,25 @@ export class GenerationLifecycleManager {
    * bounded batches. A durable IndexedDB write barrier fences every legacy
    * mutation transaction across tabs for the complete snapshot and validation.
    *
-   * @param {{ generationId: string, activate?: boolean, onProgress?: (progress: object) => void }} options
+   * @param {{
+   *   generationId: string,
+   *   activate?: boolean,
+   *   onProgress?: (progress: {
+   *     generationId: string,
+   *     phase: 'records' | 'versions' | 'reviews',
+   *     copied: number,
+   *     phaseIndex: number,
+   *   }) => void | Promise<void>,
+   * }} options
+   * @returns {Promise<{
+   *   generationId: string,
+   *   state: string,
+   *   recordCount: number,
+   *   versionCount: number,
+   *   reviewCount: number,
+   *   checksum?: string,
+   *   resumed: boolean,
+   * }>} 
    */
   async migrateLegacyKnowledgeSnapshot({
     generationId,
@@ -661,7 +679,15 @@ export class GenerationLifecycleManager {
           cleanup.objectStore(this.metadataStore).delete(checkpointKey);
           await cleanupDone;
         }
-        return { generationId, state: completedState, resumed: Boolean(checkpointRecord) };
+        return {
+          generationId,
+          state: completedState,
+          recordCount: manifest.recordCount,
+          versionCount: manifest.versionCount,
+          reviewCount: manifest.reviewCount,
+          checksum: manifest.checksum,
+          resumed: Boolean(checkpointRecord),
+        };
       }
       if (!manifest) {
         await lifecycle.createGeneration({
