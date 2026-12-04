@@ -20,6 +20,7 @@ import { installKnowledgePack, parseKnowledgePackJsonl, sha256Hex } from './feat
 import { createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, commitStagedKnowledgeRestore, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores } from './infrastructure/backup/knowledgeBackup.js';
 import { getAllCustomKnowledge, getCustomKnowledgeCount, getCustomKnowledgePage, initializeCustomKnowledgeRepository, replaceAllCustomKnowledge, createLearnedKnowledgeReviewProposal, getAllLearnedKnowledge, getLearnedKnowledgeCount, getLearnedKnowledgePage, getLearnedKnowledgeVersions, getPendingLearnedKnowledgeReviews, initializeLearnedKnowledgeRepository, removeLearnedKnowledgeRecord, replaceAllLearnedKnowledge, resolveLearnedKnowledgeReview, saveLearnedKnowledgeRecord } from './infrastructure/database/repositories.js';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.js';
+import { createLegacyKnowledgeWriteTransaction } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
 import { initializeDemi } from './app/bootstrap/useDemiBootstrap.js';
 
 test('stops bootstrap immediately when its AbortSignal is already cancelled', async () => {
@@ -1171,7 +1172,7 @@ test('upgrades an existing version-one index without losing knowledge', async ()
   });
 
   const database = await openKnowledgeDatabase();
-  assert.equal(database.version, 14);
+  assert.equal(database.version, 15);
   for (const storeName of Object.values(GENERATION_STORE_NAMES)) {
     assert.equal(database.objectStoreNames.contains(storeName), true, `missing ${storeName}`);
   }
@@ -2890,7 +2891,7 @@ test('legacy storage and backup validation no longer truncate learned/custom dat
 // Generation indexing invariants are kept in the main Node test suite.
 
 test('generation normalization preserves v13 pack identity and trimmed aliases', () => {
-  const input = {
+  const normalized = normalizeGenerationRecord({
     id: 'pack:record',
     packId: 'pack',
     question: '  Câu hỏi kiểm thử?  ',
@@ -2900,11 +2901,15 @@ test('generation normalization preserves v13 pack identity and trimmed aliases',
     updatedAt: '2026-12-04T00:00:00.000Z',
     status: 'published',
     trustLevel: 'curated',
-  };
-  assert.deepEqual(
-    normalizeGenerationRecord(input, 'pack'),
-    normalizeKnowledgeRecord(input, 'pack')
-  );
+  }, 'pack');
+  assert.equal(normalized.id, 'pack:record');
+  assert.equal(normalized.packId, 'pack');
+  assert.equal(normalized.question, 'Câu hỏi kiểm thử?');
+  assert.equal(normalized.answer, 'Nội dung kiểm thử.');
+  assert.deepEqual(normalized.aliases, ['alias', 'keyword']);
+  assert.deepEqual(normalized.keywords, ['keyword']);
+  assert.equal(normalized.status, 'approved');
+  assert.equal(normalized.trustLevel, 'curated');
 });
 
 test('builds unique deterministic postings for every generation index', () => {
@@ -3258,7 +3263,6 @@ test('ready generations reject repository mutations until activation', async () 
     );
     await assert.rejects(repository.deleteRecord('learned', 'snapshot-record'));
     assert.equal(await repository.countRecords('learned'), 1);
-    assert.equal((await repository.getRecord('learned', 'legacy-1')).answer, 'Updated after migration interruption');
     assert.equal(await repository.getRecord('learned', 'late-write'), null);
   } finally {
     database.close();
@@ -3389,10 +3393,8 @@ test('legacy v13 knowledge migration resumes from a durable batch checkpoint', a
         onProgress: async (progress) => {
           if (!interrupted && progress.phase === 'records' && progress.copied === 1) {
             interrupted = true;
-            await assert.rejects(
-              putKnowledgeRecord({ id: 'blocked-during-migration', question: 'Blocked', answer: 'Blocked' }),
-              /writes are paused/i,
-            );
+            const blockedWrite = createLegacyKnowledgeWriteTransaction(database, ['knowledge']);
+            await assert.rejects(transactionResult(blockedWrite), /writes are paused/i);
             throw new Error('Simulated tab close after durable migration checkpoint.');
           }
         },
@@ -3402,7 +3404,13 @@ test('legacy v13 knowledge migration resumes from a durable batch checkpoint', a
     assert.equal(interrupted, true);
     assert.equal((await lifecycle.getManifest(generationId)).state, 'building');
 
-    await putKnowledgeRecords([{ id: 'legacy-1', question: 'Legacy question one', answer: 'Updated after migration interruption', status: 'approved' }], { source: 'learned' });
+    const changedSource = createLegacyKnowledgeWriteTransaction(database, ['knowledge']);
+    const changedSourceDone = transactionResult(changedSource);
+    changedSource.objectStore('knowledge').put({
+      ...legacyRecords[0],
+      answer: 'Updated after migration interruption',
+    });
+    await changedSourceDone;
     const migrated = await lifecycle.migrateLegacyKnowledgeSnapshot({ generationId });
     assert.equal(migrated.state, 'ready');
     assert.equal(migrated.recordCount, 3);
@@ -3411,6 +3419,7 @@ test('legacy v13 knowledge migration resumes from a durable batch checkpoint', a
 
     const repository = new GenerationKnowledgeRepository(database, generationId);
     assert.equal(await repository.countRecords('learned'), 1);
+    assert.equal((await repository.getRecord('learned', 'legacy-1')).answer, 'Updated after migration interruption');
     assert.equal((await repository.getRecord('learned', 'legacy-1')).answer, 'Updated after migration interruption');
     assert.equal(await repository.countRecords('custom'), 1);
     assert.equal(await repository.countRecords('pack'), 1);
