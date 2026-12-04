@@ -66,6 +66,25 @@ describe('chat learning interactions', () => {
 });
 
 
+describe('mobile navigation accessibility', () => {
+  it('opens the topic drawer and closes it with Escape', () => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+      configurable: true,
+      value: vi.fn(),
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Mở danh sách chủ đề gợi ý' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Menu gợi ý câu hỏi' });
+    expect(dialog).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Đóng thanh bên' })).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Menu gợi ý câu hỏi' })).toBeNull();
+  });
+});
+
 describe('application appearance', () => {
   it('starts in dark mode and persists the selected light mode', () => {
     window.localStorage.removeItem('demi_theme');
