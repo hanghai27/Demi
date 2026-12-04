@@ -1,5 +1,5 @@
 import test, { afterEach, beforeEach, describe } from 'node:test';
-import { buildGenerationIndexRows, getGenerationRecordIndexKey, GENERATION_INDEX_STORES, GENERATION_STORE_NAMES, createGenerationStores, GenerationKnowledgeRepository } from './infrastructure/database/generationIndexing.js';
+import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GENERATION_INDEX_STORES, GENERATION_STORE_NAMES, createGenerationStores, GenerationKnowledgeRepository } from './infrastructure/database/generationIndexing.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { buildKnowledgePack, validatePackRecords } from '../scripts/build-knowledge-pack.mjs';
@@ -2885,6 +2885,24 @@ test('legacy storage and backup validation no longer truncate learned/custom dat
 
 
 // Generation indexing invariants are kept in the main Node test suite.
+
+test('generation normalization preserves v13 pack identity and trimmed aliases', () => {
+  const input = {
+    id: 'pack:record',
+    packId: 'pack',
+    question: '  Câu hỏi kiểm thử?  ',
+    answer: '  Nội dung kiểm thử.  ',
+    aliases: [' alias ', 'alias', ''],
+    keywords: [' keyword ', 'keyword'],
+    updatedAt: '2026-12-04T00:00:00.000Z',
+    status: 'published',
+    trustLevel: 'curated',
+  };
+  assert.deepEqual(
+    normalizeGenerationRecord(input, 'pack'),
+    normalizeKnowledgeRecord(input, 'pack')
+  );
+});
 
 test('builds unique deterministic postings for every generation index', () => {
   const rows = buildGenerationIndexRows({

@@ -24,7 +24,7 @@ const INDEX_FIELDS = Object.freeze({
   pretrainedVectorKeys: 'knowledgePretrainedVectorLookup',
 });
 
-function normalizeGenerationRecord(record, source, fallbackId) {
+export function normalizeGenerationRecord(record, source, fallbackId) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
     throw new TypeError('Knowledge record must be an object.');
   }
@@ -35,15 +35,16 @@ function normalizeGenerationRecord(record, source, fallbackId) {
   const rawId = typeof (record.id ?? fallbackId) === 'string'
     ? (record.id ?? fallbackId).trim()
     : '';
-  if (!rawId || rawId.length > 160) {
+  if (!rawId) {
     throw new Error('Knowledge record ID must contain 1–160 characters.');
   }
   const packId = source === 'pack' && typeof record.packId === 'string'
     ? record.packId
     : null;
-  const id = source === 'pack' && packId && !rawId.startsWith(`${packId}:`)
-    ? `${packId}:${rawId}`
-    : rawId;
+  const id = source === 'pack' && packId ? `${packId}:${rawId}` : rawId;
+  if (!id || id.length > 160) {
+    throw new Error('Knowledge record ID must contain 1–160 characters.');
+  }
   const question = typeof record.question === 'string' && record.question.trim()
     ? record.question.trim()
     : (typeof record.title === 'string' && record.title.trim()
@@ -129,9 +130,10 @@ function requireNonEmptyString(value, field) {
 
 function uniqueStrings(values, maxItems = Infinity) {
   if (!Array.isArray(values)) return [];
-  return [...new Set(values.filter((value) =>
-    typeof value === 'string' && value.length > 0
-  ))].slice(0, maxItems);
+  return [...new Set(values
+    .filter((value) => typeof value === 'string')
+    .map((value) => value.trim())
+    .filter(Boolean))].slice(0, maxItems);
 }
 
 /**
@@ -1829,6 +1831,83 @@ export class GenerationKnowledgeRepository {
 
     await completed;
     return resolution;
+  }
+
+  async rebuildPretrainedEmbeddingIndex({ batchSize = 32, onProgress } = {}) {
+    if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 128) {
+      throw new RangeError('batchSize must be between 1 and 128.');
+    }
+    const embedding = await import('../../engines/retrieval/pretrainedEmbedding.js');
+    const total = await this.countRecords();
+    let processed = 0;
+
+    for (const source of ['bundled', 'custom', 'learned', 'pack']) {
+      let afterId = null;
+      while (true) {
+        const page = await this.getPage({
+          source,
+          afterId,
+          limit: Math.min(batchSize, 200),
+          approvedOnly: false,
+        });
+        if (!page.records.length) break;
+        const vectors = await embedding.embedTextsPretrained(page.records.map((record) => [
+          record.question,
+          record.answer,
+          ...(record.aliases || []),
+          ...(record.keywords || []),
+        ].join(' ')));
+        if (!vectors) {
+          throw new Error('Pretrained embedding model is not available in the browser cache.');
+        }
+        const updated = page.records.map((record, index) => ({
+          ...record,
+          pretrainedEmbedding: embedding.quantizePretrainedEmbedding(vectors[index]),
+          pretrainedVectorKeys: embedding.pretrainedEmbeddingKeys(vectors[index]),
+          pretrainedEmbeddingVersion: embedding.PRETRAINED_EMBEDDING_VERSION,
+        }));
+        await this.putRecords(updated);
+        processed += updated.length;
+        afterId = page.nextCursor;
+        if (typeof onProgress === 'function') onProgress({ processed, total });
+        if (!page.hasMore || !afterId) break;
+      }
+    }
+    return { processed, total };
+  }
+
+  async clearPretrainedEmbeddingIndex({ batchSize = 250, onProgress } = {}) {
+    if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
+      throw new RangeError('batchSize must be between 1 and 1000.');
+    }
+    const total = await this.countRecords();
+    let processed = 0;
+
+    for (const source of ['bundled', 'custom', 'learned', 'pack']) {
+      let afterId = null;
+      while (true) {
+        const page = await this.getPage({
+          source,
+          afterId,
+          limit: Math.min(batchSize, 200),
+          approvedOnly: false,
+        });
+        if (!page.records.length) break;
+        const updated = page.records.map((record) => {
+          const next = { ...record };
+          delete next.pretrainedEmbedding;
+          delete next.pretrainedVectorKeys;
+          delete next.pretrainedEmbeddingVersion;
+          return next;
+        });
+        await this.putRecords(updated);
+        processed += updated.length;
+        afterId = page.nextCursor;
+        if (typeof onProgress === 'function') onProgress({ processed, total });
+        if (!page.hasMore || !afterId) break;
+      }
+    }
+    return { processed, total };
   }
 
   async updateReviewStatus(proposalId, status, { reviewedAt = new Date().toISOString() } = {}) {
