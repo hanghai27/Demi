@@ -3159,6 +3159,93 @@ test('generation repository atomically replaces and deletes generation-scoped po
   }
 });
 
+test('generation lexical candidate search preserves exact, alias, token, source, and approval ranking', async () => {
+  const databaseName = `demi-generation-search-candidates-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'candidate-search-g1');
+    await repository.putRecords([
+      {
+        id: 'same-id',
+        source: 'custom',
+        normalizedQuestion: 'hello world',
+        normalizedAliases: ['custom greeting'],
+        tokens: ['hello', 'world'],
+        status: 'approved',
+      },
+      {
+        id: 'same-id',
+        source: 'learned',
+        normalizedQuestion: 'hello world',
+        normalizedAliases: ['learned greeting'],
+        tokens: ['hello', 'world'],
+        status: 'approved',
+      },
+      {
+        id: 'alias-match',
+        source: 'learned',
+        normalizedQuestion: 'greeting topic',
+        normalizedAliases: ['hello world'],
+        tokens: ['hello'],
+        status: 'approved',
+      },
+      {
+        id: 'token-match',
+        source: 'learned',
+        normalizedQuestion: 'unrelated topic',
+        normalizedAliases: [],
+        tokens: ['hello', 'world'],
+        status: 'approved',
+      },
+      {
+        id: 'pending-exact',
+        source: 'learned',
+        normalizedQuestion: 'hello world',
+        normalizedAliases: [],
+        tokens: ['hello', 'world'],
+        status: 'pending_review',
+      },
+    ]);
+
+    const candidates = await repository.searchCandidates('HELLO WORLD');
+    assert.deepEqual(candidates.map((record: { id: string; source: string }) =>
+      `${record.source}:${record.id}`
+    ), [
+      'learned:same-id',
+      'learned:alias-match',
+      'learned:token-match',
+    ]);
+    assert.deepEqual(
+      (await repository.searchCandidates('hello world', { source: 'custom' }))
+        .map((record: { source: string; id: string }) => `${record.source}:${record.id}`),
+      ['custom:same-id'],
+    );
+    assert.deepEqual(
+      (await repository.searchCandidates('hello world', { maxCandidates: 1 }))
+        .map((record: { id: string }) => record.id),
+      ['same-id'],
+    );
+    assert.deepEqual(await repository.searchCandidates('   '), []);
+    await assert.rejects(
+      repository.searchCandidates('hello', { maxIndexedTerms: 13 }),
+      /limits/i,
+    );
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation candidate search test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation single-record writes atomically maintain version history and all postings', async () => {
   const databaseName = `demi-generation-single-write-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
