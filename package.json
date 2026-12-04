@@ -18,7 +18,8 @@
     "test:embedding:browser": "node scripts/benchmark-knowledge.mjs --test-embedding",
     "test:indexeddb:browser": "node scripts/benchmark-knowledge.mjs --test-indexeddb",
     "test:ui:browser": "node scripts/test-responsive-ui.mjs",
-    "check:release": "npm run check && npm run test:ui:browser && npm run test:indexeddb:browser && npm run test:embedding:browser"
+    "check:release": "npm run check && npm run test:ui:browser && npm run test:indexeddb:browser && npm run test:embedding:browser",
+    "test:llm:browser": "node scripts/test-llm-inference-browser.mjs"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
