@@ -380,6 +380,7 @@ export class GenerationKnowledgeRepository {
     return { written: prepared.length };
   }
 
+  /** @param {{ source?: string, afterId?: string | null, limit?: number, approvedOnly?: boolean }} [options] */
   async getPage({
     source = 'learned',
     afterId = null,
@@ -448,6 +449,7 @@ export class GenerationKnowledgeRepository {
     };
   }
 
+  /** @param {string | null} [source=null] */
   async countRecords(source = null) {
     if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
       throw new Error(`Invalid knowledge source: ${source}.`);
@@ -465,6 +467,7 @@ export class GenerationKnowledgeRepository {
     return count;
   }
 
+  /** @param {{ source?: string, offset?: number, limit?: number, approvedOnly?: boolean }} [options] */
   async listRecords({
     source = 'learned',
     offset = 0,
@@ -833,6 +836,7 @@ export class GenerationKnowledgeRepository {
     );
   }
 
+  /** @param {{ afterKey?: string[] | null, limit?: number }} [options] */
   async getVersionPage({ afterKey = null, limit = 200 } = {}) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
       (afterKey !== null && (!Array.isArray(afterKey) || afterKey.length !== 3 ||
@@ -890,6 +894,7 @@ export class GenerationKnowledgeRepository {
     };
   }
 
+  /** @param {{ afterId?: string | null, limit?: number }} [options] */
   async getReviewPage({ afterId = null, limit = 200 } = {}) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
       (afterId !== null && (typeof afterId !== 'string' || !afterId))) {
@@ -946,6 +951,7 @@ export class GenerationKnowledgeRepository {
     };
   }
 
+  /** @param {{ versions?: Array<Record<string, any>>, reviews?: Array<Record<string, any>> }} [history] */
   async mergeHistory({ versions = [], reviews = [] } = {}) {
     const validVersions = Array.isArray(versions) && versions.every((version) =>
       version && typeof version.source === 'string' &&
@@ -1048,6 +1054,10 @@ export class GenerationKnowledgeRepository {
   }
 
 
+  /**
+   * @param {{ recordId: string, source?: string, proposedRecord: Record<string, any>, similarity?: number }} options
+   * @returns {Promise<Record<string, any>>}
+   */
   async createReviewProposal({
     recordId,
     source = 'learned',
