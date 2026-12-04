@@ -587,8 +587,11 @@ export class GenerationLifecycleManager {
   }
 
   /**
+   * Calculate a stable SHA-256 checksum over a generation's canonical records,
+   * inverted indexes, versions, and review proposals using bounded IndexedDB pages.
+   *
    * @param {string} generationId
-   * @param {{ expectedRecordCount: number, expectedVersionCount: number, expectedReviewCount: number, sourceCounts?: Record<string, number>, checksum: string, validatedAt?: string }} validation
+   * @param {{ batchSize?: number }} [options]
    */
   async calculateGenerationChecksum(generationId, { batchSize = this.batchSize } = {}) {
     requireNonEmptyString(generationId, 'generationId');
