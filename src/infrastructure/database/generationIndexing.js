@@ -380,7 +380,6 @@ export class GenerationKnowledgeRepository {
     return { written: prepared.length };
   }
 
-  /** @param {{ source?: string, afterId?: string | null, limit?: number, approvedOnly?: boolean }} [options] */
   /**
    * @param {Record<string, any>} record
    * @param {{ source?: string }} [options]
@@ -446,6 +445,7 @@ export class GenerationKnowledgeRepository {
     return canonical;
   }
 
+  /** @param {{ source?: string, afterId?: string | null, limit?: number, approvedOnly?: boolean }} [options] */
   async getPage({
     source = 'learned',
     afterId = null,
