@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 
 const records = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '1000000', 10);
 const repetitions = Number.parseInt(process.env.DEMI_BENCHMARK_REPETITIONS || '3', 10);
@@ -13,7 +13,12 @@ if (!Number.isSafeInteger(repetitions) || repetitions < 3 || repetitions > 10) {
   throw new RangeError('DEMI_BENCHMARK_REPETITIONS must be between 3 and 10.');
 }
 
-function runBrowserBenchmark(index, label) {
+async function runBrowserBenchmark(index, label) {
+  // Never allow a previous run's report to satisfy this run's validation.
+  await unlink('browser-knowledge-benchmark.json').catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
@@ -45,8 +50,13 @@ function runBrowserBenchmark(index, label) {
           throw new Error(`Benchmark ${label} did not complete the requested ${records} records.`);
         }
         if (includeBackupRestore &&
-            report.backup?.restoredKnowledgeCount !== records) {
-          throw new Error(`Benchmark ${label} did not verify all restored records.`);
+            (report.backup?.restoredKnowledgeCount !== records ||
+             report.backup?.restoredRecords !== records ||
+             !Number.isFinite(report.backup?.exportBytes) || report.backup.exportBytes <= 0)) {
+          throw new Error(`Benchmark ${label} did not verify the restored record count and non-empty backup stream.`);
+        }
+        if (typeof report.userAgent !== 'string' || report.userAgent.length === 0) {
+          throw new Error(`Benchmark ${label} is missing the Chromium user agent.`);
         }
         const requiredTimings = [
           'writeBatched', 'count', 'firstPage', 'randomRead100',
@@ -111,6 +121,11 @@ for (let index = 1; index <= repetitions; index += 1) {
   process.stdout.write(`Completed measured run ${index}/${repetitions}.\n`);
 }
 
+const userAgents = new Set(samples.map(({ report }) => report.userAgent));
+if (userAgents.size !== 1) {
+  throw new Error('Measured runs used different browser user agents; refusing to aggregate incomparable results.');
+}
+
 const metric = (selector) => summarize(samples, selector);
 const summary = {
   benchmark: 'chromium-indexeddb-repeat-series',
@@ -119,7 +134,7 @@ const summary = {
   backupRestoreIncluded: includeBackupRestore,
   warmupRuns: warmups,
   measuredRuns: repetitions,
-  aggregation: 'median and nearest-rank p95 across measured runs; warm-up excluded',
+  aggregation: 'median and nearest-rank p95 across measured runs; warm-up excluded. With three measured samples, p95 equals the maximum sample and is descriptive, not a stable tail-latency estimate.',
   environment: {
     node: process.version,
     userAgent: samples[0]?.report.userAgent ?? null,
