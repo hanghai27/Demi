@@ -3257,7 +3257,8 @@ test('ready generations reject repository mutations until activation', async () 
       }]),
     );
     await assert.rejects(repository.deleteRecord('learned', 'snapshot-record'));
-    assert.equal(await repository.countRecords('learned'), 1);
+    assert.equal(await repository.countRecords('learned'), 2);
+    assert.equal((await repository.getRecord('learned', 'legacy-late-write')).answer, 'Must be copied on resume');
     assert.equal(await repository.getRecord('learned', 'late-write'), null);
   } finally {
     database.close();
@@ -3381,19 +3382,17 @@ test('legacy v13 knowledge migration resumes from a durable batch checkpoint', a
     for (const review of legacyReviews) seed.objectStore('knowledgeReviews').put(review);
     await seedDone;
 
-    await assert.rejects(
-      lifecycle.migrateLegacyKnowledgeSnapshot({ generationId }),
-      /writers must be quiesced/i,
-    );
-
     let interrupted = false;
     await assert.rejects(
       lifecycle.migrateLegacyKnowledgeSnapshot({
         generationId,
-        sourceQuiesced: true,
-        onProgress: (progress) => {
+        onProgress: async (progress) => {
           if (!interrupted && progress.phase === 'records' && progress.copied === 1) {
             interrupted = true;
+            await assert.rejects(
+              putKnowledgeRecord({ id: 'blocked-during-migration', question: 'Blocked', answer: 'Blocked' }),
+              /writes are paused/i,
+            );
             throw new Error('Simulated tab close after durable migration checkpoint.');
           }
         },
@@ -3403,13 +3402,11 @@ test('legacy v13 knowledge migration resumes from a durable batch checkpoint', a
     assert.equal(interrupted, true);
     assert.equal((await lifecycle.getManifest(generationId)).state, 'building');
 
-    const migrated = await lifecycle.migrateLegacyKnowledgeSnapshot({
-      generationId,
-      sourceQuiesced: true,
-    });
+    await putKnowledgeRecord({ id: 'legacy-late-write', question: 'Acknowledged after migration interruption', answer: 'Must be copied on resume' });
+    const migrated = await lifecycle.migrateLegacyKnowledgeSnapshot({ generationId });
     assert.equal(migrated.state, 'ready');
-    assert.equal(migrated.recordCount, 3);
-    assert.equal(migrated.versionCount, 2);
+    assert.equal(migrated.recordCount, 4);
+    assert.equal(migrated.versionCount, 3);
     assert.equal(migrated.reviewCount, 1);
 
     const repository = new GenerationKnowledgeRepository(database, generationId);
