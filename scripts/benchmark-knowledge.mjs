@@ -593,6 +593,93 @@ try {
       throw new Error('Test is not using the browser native IndexedDB factory.');
     }
 
+    // Exercise the generation adapter against Chromium's native IndexedDB,
+    // independently from the production v13 database used by the restore test.
+    const generationModule = await import('/src/infrastructure/database/generationIndexing.js');
+    const generationDatabaseName = 'demi-generation-native-browser-test';
+    await new Promise((resolve, reject) => {
+      const deletion = globalThis.indexedDB.deleteDatabase(generationDatabaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Stale generation browser test database is blocked.'));
+    });
+    const generationOpen = globalThis.indexedDB.open(generationDatabaseName, 1);
+    generationOpen.onupgradeneeded = () => {
+      generationModule.createGenerationStores({
+        database: generationOpen.result,
+        transaction: generationOpen.transaction,
+      });
+    };
+    const generationDatabase = await new Promise((resolve, reject) => {
+      generationOpen.onsuccess = () => resolve(generationOpen.result);
+      generationOpen.onerror = () => reject(generationOpen.error);
+    });
+    let generationAdapterVerified = false;
+    try {
+      const generationOne = new generationModule.GenerationKnowledgeRepository(
+        generationDatabase,
+        'native-generation-1'
+      );
+      const generationTwo = new generationModule.GenerationKnowledgeRepository(
+        generationDatabase,
+        'native-generation-2'
+      );
+      await generationOne.putRecords([{
+        id: 'native-record',
+        source: 'learned',
+        question: 'Generation native update?',
+        answer: 'Initial generation record.',
+        tokens: ['native', 'obsolete'],
+        normalizedAliases: ['initial-alias'],
+        vectorKeys: ['initial-vector'],
+        pretrainedVectorKeys: ['initial-pretrained'],
+        status: 'approved',
+      }]);
+      await generationOne.putRecords([{
+        id: 'native-record',
+        source: 'learned',
+        question: 'Generation native update?',
+        answer: 'Updated generation record.',
+        tokens: ['native', 'current'],
+        normalizedAliases: ['updated-alias'],
+        vectorKeys: ['updated-vector'],
+        pretrainedVectorKeys: ['updated-pretrained'],
+        status: 'approved',
+      }]);
+      await generationTwo.putRecords([{
+        id: 'native-record',
+        source: 'learned',
+        question: 'Isolated generation?',
+        answer: 'Other generation record.',
+        tokens: ['native', 'isolated'],
+        status: 'approved',
+      }]);
+
+      if ((await generationOne.searchByToken('obsolete')).length !== 0 ||
+        (await generationOne.searchByToken('current')).length !== 1 ||
+        (await generationOne.searchByToken('native', { source: 'learned' })).length !== 1 ||
+        (await generationTwo.searchByToken('isolated')).length !== 1 ||
+        (await generationTwo.searchByToken('current')).length !== 0) {
+        throw new Error('Native generation update or isolation invariant failed.');
+      }
+
+      await generationOne.deleteRecord('learned', 'native-record');
+      if (await generationOne.getRecord('learned', 'native-record') !== null ||
+        (await generationOne.searchByToken('native')).length !== 0 ||
+        (await generationTwo.searchByToken('native')).length !== 1) {
+        throw new Error('Native generation deletion or cross-generation isolation failed.');
+      }
+      generationAdapterVerified = true;
+    } finally {
+      generationDatabase.close();
+      await new Promise((resolve, reject) => {
+        const deletion = globalThis.indexedDB.deleteDatabase(generationDatabaseName);
+        deletion.onsuccess = resolve;
+        deletion.onerror = () => reject(deletion.error);
+        deletion.onblocked = () => reject(new Error('Generation browser test database deletion is blocked.'));
+      });
+    }
+
     await databaseModule.deleteKnowledgeDatabase();
     await new Promise((resolve, reject) => {
       const request = globalThis.indexedDB.open(databaseModule.KNOWLEDGE_DB_NAME, 1);
@@ -726,6 +813,7 @@ try {
     await databaseModule.deleteKnowledgeDatabase();
     return {
       indexedDBFactory: Object.prototype.toString.call(globalThis.indexedDB),
+      generationAdapterVerified,
       upgradedVersion: upgradedDatabase.version,
       legacyRecordPreserved: true,
       fullRestoreCommitted: true,
