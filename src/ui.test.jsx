@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { ChatInput, MessageBubble } from './features/chat/ChatComponents.jsx';
 import LearningManager from './features/learning/learningFeature.jsx';
 import App from './app/App.jsx';
