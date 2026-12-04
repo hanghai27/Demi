@@ -136,11 +136,14 @@ restore-only optimization:
 
 ### Implementation gate
 
-No generation store, active pointer, or changed restore behavior is implemented
-by this inventory commit. The next implementation unit should first introduce
-a generation-aware database access layer with parity tests for the APIs above,
-while leaving v13 reads and the existing atomic restore path intact. Only after
-that parity layer passes should restore staging target an inactive generation.
+Additive generation store definitions and a separate `GenerationKnowledgeRepository`
+now exist in `generationIndexing.js`, and the native Chromium smoke harness exercises
+part of that adapter. The adapter is still not wired into `knowledgeDatabase.js`:
+production remains on schema v13, there is no production active-generation pointer,
+no v13-to-v14 data migration, and the existing atomic restore path is unchanged.
+The next implementation unit is a table-driven parity suite for every API group
+below, while keeping v13 authoritative. Only after that parity suite passes should
+a migration coordinator copy data into an inactive generation.
 
 ### Generation parity matrix (source audit)
 
@@ -232,12 +235,14 @@ throughput, and search p95 so the index design is evaluated end-to-end.
 
 
 
-### Proposed schema-v14 physical layout (design only; not implemented)
+### Additive schema-v14 physical layout (adapter definitions; not in production)
 
-This section makes the next adapter/migration work concrete without changing the
-v13 production database. The exact index set remains subject to the Chromium
-baseline and query audit. Do not interpret this proposal as approval to bump the
-database version or switch callers.
+`generationIndexing.js` now declares these store definitions and can create them
+inside a caller-supplied versionchange transaction. The Chromium smoke test creates
+them in an isolated test database only. The production database remains at v13;
+these stores have not been added to it. The exact index set remains subject to the
+Chromium baseline and query audit. Do not bump the production database version or
+switch callers based only on the isolated adapter test.
 
 #### Generation-owned stores
 
@@ -260,11 +265,13 @@ record-to-postings cleanup. Without it, deleting an old record's postings would
 require scanning all terms in the generation and defeat the purpose of the
 inverted stores.
 
-The pure helper `src/infrastructure/database/generationIndexing.js` now defines
-the deterministic posting-row shape and record cleanup key. It is deliberately
-not connected to the v13 runtime. Its tests cover duplicate suppression,
-Unicode/delimiter-safe compound keys, generation isolation, invalid identities,
-and cleanup-index keys.
+`src/infrastructure/database/generationIndexing.js` defines the physical stores,
+deterministic posting-row shape, record cleanup key, and the separate
+`GenerationKnowledgeRepository` adapter. It is deliberately not connected to the
+v13 runtime. The native Chromium smoke test currently covers posting replacement,
+generation isolation, selected history/review operations, source/pack replacement,
+pack removal, and page continuation. This is smoke coverage, not complete v13 API
+parity or a production migration.
 
 The active pointer is one metadata row (for example, key
 `knowledge:active-generation`) containing only the active `generationId` and
@@ -339,17 +346,17 @@ dual-write protocol with a replayable high-water mark. A vague promise to
 acknowledged mutation is represented exactly once in the candidate generation
 before marking its manifest `ready`.
 
-#### Required adapter contract before schema bump
+#### Required adapter contract before production schema bump
 
-Implement the generation repository as a separate adapter first, with v13 still
-authoritative. Its contract should accept an explicit generation snapshot for
-multi-transaction operations and return that snapshot with paged results. The
-adapter parity suite must compare normalized records, ordering, counts, search
-candidate identities, version timelines, review states, and source/pack mutation
-results against v13 fixtures.
+The separate `GenerationKnowledgeRepository` adapter is implemented, but parity is
+not complete. Its constructor pins an explicit generation ID and paged results
+return that ID; the full adapter parity suite must still compare normalized records,
+ordering, counts, search candidate identities, version timelines, review states,
+embedding maintenance, and source/pack mutations against v13 fixtures.
 
-Do not add the stores listed above until the baseline report is attached to the
-PR and the exact query-to-index mapping is reviewed. The first schema migration
-must be additive and restartable; it must leave v13 stores untouched until
-candidate verification succeeds. A failed migration may delete only its own
-incomplete candidate generation, never the v13 source or active pointer.
+Do not register these stores in the production database until the one-million-record
+Chromium baseline is attached to the PR and the exact query-to-index mapping is
+reviewed. The first production schema migration must be additive and restartable;
+it must leave v13 stores untouched until candidate verification succeeds. A failed
+migration may delete only its own incomplete candidate generation, never the v13
+source or active pointer.
