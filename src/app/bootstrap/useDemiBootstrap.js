@@ -33,6 +33,13 @@ function throwIfAborted(signal) {
  */
 async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
   throwIfAborted(signal);
+  const reportProgress = (progress) => {
+    try {
+      onProgress(progress);
+    } catch (error) {
+      console.warn('Demi: không thể cập nhật tiến độ bootstrap.', error);
+    }
+  };
 
   const stepController = new AbortController();
   const { signal: stepSignal } = stepController;
@@ -47,7 +54,7 @@ async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
   };
 
   signal?.addEventListener('abort', abortFromParent, { once: true });
-  onProgress({ name, label, status: 'running' });
+  reportProgress({ name, label, status: 'running' });
 
   const operationPromise = Promise.resolve().then(() => {
     throwIfAborted(stepSignal);
@@ -72,7 +79,7 @@ async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
     ]);
 
     throwIfAborted(stepSignal);
-    onProgress({ name, label, status: 'complete' });
+    reportProgress({ name, label, status: 'complete' });
     return result;
   } catch (error) {
     const interrupted = signal?.aborted ||
@@ -84,7 +91,7 @@ async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
       // before allowing a retry to start, preventing overlapping bootstrap writes.
       await operationPromise.catch(() => undefined);
     }
-    onProgress({
+    reportProgress({
       name,
       label,
       status: error?.name === 'AbortError' ? 'cancelled' : 'error',
