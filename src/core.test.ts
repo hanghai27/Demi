@@ -845,7 +845,36 @@ test('restores more than one IndexedDB page atomically with bounded staging read
 
   const staged = await stageKnowledgeRestore(new Blob([backup]), { batchSize: 1000 });
   assert.equal(staged.records, 2500);
+
+  // A concurrent staged restore must remain isolated from this commit and cleanup.
+  const database = await openKnowledgeDatabase();
+  const otherRestore = database.transaction(['metadata', 'restoreStaging'], 'readwrite');
+  otherRestore.objectStore('metadata').put({
+    key: 'restore:restore-other-session',
+    value: { restoreId: 'restore-other-session', state: 'staged', records: 1 },
+    updatedAt: new Date().toISOString(),
+  });
+  otherRestore.objectStore('restoreStaging').put({
+    restoreId: 'restore-other-session',
+    source: 'learned',
+    id: 'other-session-record',
+    index: 0,
+    record: {
+      id: 'other-session-record',
+      source: 'learned',
+      question: 'Phiên khôi phục khác?',
+      answer: 'Không được xử lý nhầm.',
+    },
+  });
+  await transactionResult(otherRestore);
+
   await commitStagedKnowledgeRestore(staged.restoreId);
+
+  const verifyOther = database.transaction('restoreStaging', 'readonly');
+  const otherRow = await requestResult(verifyOther.objectStore('restoreStaging')
+    .get(['restore-other-session', 'learned', 'other-session-record']));
+  await transactionResult(verifyOther);
+  assert.ok(otherRow, 'A separate restore session must remain staged');
 
   assert.equal(await countKnowledgeRecords('learned'), 2500);
   assert.equal((await searchKnowledgeCandidates('Câu hỏi phân trang khôi phục 2499')).some((item) =>
