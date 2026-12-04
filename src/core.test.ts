@@ -3159,6 +3159,79 @@ test('generation repository atomically replaces and deletes generation-scoped po
   }
 });
 
+test('generation repository replaces sources and packs with atomic postings and version transitions', async () => {
+  const databaseName = `demi-generation-replacement-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'replacement-g1');
+    await repository.putRecords([
+      { id: 'source-a', source: 'learned', answer: 'old A', tokens: ['source-old-a'], status: 'approved' },
+      { id: 'source-b', source: 'learned', answer: 'old B', tokens: ['source-old-b'], status: 'approved' },
+      { id: 'pack-a', source: 'pack', packId: 'starter-pack', answer: 'old pack A', tokens: ['pack-old-a'], status: 'approved' },
+      { id: 'pack-b', source: 'pack', packId: 'starter-pack', answer: 'old pack B', tokens: ['pack-old-b'], status: 'approved' },
+      { id: 'pack-other', source: 'pack', packId: 'other-pack', answer: 'other pack', tokens: ['pack-other'], status: 'approved' },
+    ]);
+    await repository.putVersions([
+      ...['source-a', 'source-b', 'pack-a', 'pack-b'].map((recordId) => ({
+        source: recordId.startsWith('pack-') ? 'pack' : 'learned',
+        recordId,
+        versionId: `active-${recordId}`,
+        content: { id: recordId, answer: 'old' },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        recordedAt: '2026-01-01T00:00:00.000Z',
+        status: 'active',
+      })),
+    ]);
+
+    const sourceResult = await repository.replaceSource('learned', [
+      { id: 'source-a', answer: 'new A', tokens: ['source-new-a'], status: 'approved' },
+      { id: 'source-c', answer: 'new C', tokens: ['source-new-c'], status: 'approved' },
+    ]);
+    assert.deepEqual(sourceResult, { written: 2 });
+    assert.equal(await repository.getRecord('learned', 'source-b'), null);
+    assert.equal((await repository.getRecord('learned', 'source-a')).answer, 'new A');
+    assert.equal((await repository.searchByToken('source-old-a')).length, 0);
+    assert.equal((await repository.searchByToken('source-new-a')).length, 1);
+    assert.equal((await repository.getVersions('learned', 'source-a'))
+      .filter((version: { status?: string }) => version.status === 'active').length, 1);
+    assert.equal((await repository.getVersions('learned', 'source-b'))
+      .find((version: { versionId?: string }) => version.versionId === 'active-source-b')?.status, 'superseded');
+
+    const packResult = await repository.replacePack('starter-pack', [
+      { id: 'pack-a', answer: 'new pack A', tokens: ['pack-new-a'], status: 'approved' },
+      { id: 'pack-c', answer: 'new pack C', tokens: ['pack-new-c'], status: 'approved' },
+    ]);
+    assert.deepEqual(packResult, { packId: 'starter-pack', written: 2 });
+    assert.equal(await repository.getRecord('pack', 'pack-b'), null);
+    assert.equal((await repository.searchByToken('pack-old-a')).length, 0);
+    assert.equal((await repository.searchByToken('pack-new-a')).length, 1);
+    assert.equal((await repository.searchByToken('pack-other')).length, 1);
+    assert.equal((await repository.getVersions('pack', 'pack-b'))
+      .find((version: { versionId?: string }) => version.versionId === 'active-pack-b')?.status, 'superseded');
+
+    assert.equal(await repository.removePack('starter-pack'), true);
+    assert.equal(await repository.getRecord('pack', 'pack-a'), null);
+    assert.equal(await repository.getRecord('pack', 'pack-c'), null);
+    assert.equal((await repository.searchByToken('pack-new-a')).length, 0);
+    assert.equal((await repository.getVersions('pack', 'pack-a'))
+      .filter((version: { status?: string }) => version.status === 'active').length, 0);
+    assert.equal((await repository.searchByToken('pack-other')).length, 1);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation replacement test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation repository isolates version history and review proposals by generation', async () => {
   const databaseName = `demi-generation-history-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
