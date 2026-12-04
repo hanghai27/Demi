@@ -109,7 +109,7 @@ const summary = {
     userAgent: samples[0]?.report.userAgent ?? null,
   },
   metricsMs: {
-    batchedWrite: metric((item) => item.report.timingsMs?.writeBatched),
+    writeBatched: metric((item) => item.report.timingsMs?.writeBatched),
     count: metric((item) => item.report.timingsMs?.count),
     firstPage: metric((item) => item.report.timingsMs?.firstPage),
     randomRead100: metric((item) => item.report.timingsMs?.randomRead100),
