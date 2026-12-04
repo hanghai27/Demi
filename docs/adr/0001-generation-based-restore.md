@@ -252,6 +252,20 @@ database version or switch callers.
 | `knowledgeVersionsByGeneration` | `[generationId, source, recordId, versionId]` | `[generationId, source, recordId]`; preserves the current per-record version timeline within a generation. |
 | `knowledgeReviewsByGeneration` | `[generationId, proposalId]` | `[generationId, status]`; `[generationId, source, recordId]`; proposal decisions belong to the snapshot they were made against. |
 
+Each inverted store also requires a non-unique secondary index named
+`record` with key path `recordKey`. Every posting row stores
+`recordKey: [generationId, source, recordId]`. The primary key is ordered for
+term-to-record lookup, while this secondary index is ordered for efficient
+record-to-postings cleanup. Without it, deleting an old record's postings would
+require scanning all terms in the generation and defeat the purpose of the
+inverted stores.
+
+The pure helper `src/infrastructure/database/generationIndexing.js` now defines
+the deterministic posting-row shape and record cleanup key. It is deliberately
+not connected to the v13 runtime. Its tests cover duplicate suppression,
+Unicode/delimiter-safe compound keys, generation isolation, invalid identities,
+and cleanup-index keys.
+
 The active pointer is one metadata row (for example, key
 `knowledge:active-generation`) containing only the active `generationId` and
 pointer revision. The generation manifest is not itself the authority for reads:
