@@ -237,6 +237,7 @@ const GENERATION_STORE_DEFINITIONS = Object.freeze([
     indexes: [
       ['generationValue', ['generationId', 'value']],
       ['generationValueSource', ['generationId', 'value', 'source']],
+      ['generationValueSourceRecord', ['generationId', 'value', 'source', 'recordId']],
       ['record', 'recordKey'],
     ],
     valueField,
@@ -935,7 +936,7 @@ export class GenerationKnowledgeRepository {
         const completed = generationTransactionResult(transaction);
         const postings = await generationRequestResult(
           transaction.objectStore(GENERATION_STORE_NAMES.tokens)
-            .index('generationValueSource').getAll(range, candidateBatchSize)
+            .index('generationValueSourceRecord').getAll(range, candidateBatchSize)
         );
         const recordStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
         const candidates = await Promise.all(postings.map((posting) =>
