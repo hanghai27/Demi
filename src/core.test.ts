@@ -831,6 +831,31 @@ test('restores an empty snapshot without leaving old records', async () => {
   assert.equal(await countKnowledgeRecords(), 0);
 });
 
+test('restores more than one IndexedDB page atomically with bounded staging reads', async () => {
+  const records = Array.from({ length: 2500 }, (_, index) => ({
+    id: `restore-page-${index}`,
+    question: `Câu hỏi phân trang khôi phục ${index}?`,
+    answer: `Nội dung khôi phục theo lô ${index}.`,
+  }));
+  await putKnowledgeRecords(records, { source: 'learned' });
+  const backup = await backupText();
+  await putKnowledgeRecords([
+    { id: 'after-snapshot', question: 'Dữ liệu phát sinh sau snapshot?', answer: 'Phải bị thay thế.' },
+  ], { source: 'learned' });
+
+  const staged = await stageKnowledgeRestore(new Blob([backup]), { batchSize: 1000 });
+  assert.equal(staged.records, 2500);
+  await commitStagedKnowledgeRestore(staged.restoreId);
+
+  assert.equal(await countKnowledgeRecords('learned'), 2500);
+  assert.equal((await searchKnowledgeCandidates('Câu hỏi phân trang khôi phục 2499')).some((item) =>
+    item.id === 'restore-page-2499'
+  ), true);
+  assert.equal((await searchKnowledgeCandidates('Dữ liệu phát sinh sau snapshot')).some((item) =>
+    item.id === 'after-snapshot'
+  ), false);
+});
+
 test('streams and restores version history and review proposals without dropping local history', async () => {
   await putKnowledgeRecords([
     { id: 'versioned', question: 'Câu hỏi phiên bản?', answer: 'Câu trả lời gốc.' },
