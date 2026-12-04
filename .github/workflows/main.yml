@@ -42,7 +42,7 @@ jobs:
         run: npm run build
 
   validate-release-branch:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/heads/release/')
     runs-on: ubuntu-latest
     steps:
       - name: Lấy mã nguồn
@@ -58,7 +58,7 @@ jobs:
         run: npm run check
 
   browser-responsive-smoke:
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))
+    if: github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
