@@ -40,6 +40,25 @@ jobs:
       - name: Build site
         run: npm run build
 
+  browser-responsive-smoke:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v5
+      - name: Thiết lập Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: Cài đặt phụ thuộc
+        run: npm ci --no-audit --no-fund --legacy-peer-deps
+      - name: Cài Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Kiểm thử giao diện điện thoại, máy tính bảng và PC
+        run: npm run test:ui:browser
+
   build:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
