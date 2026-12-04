@@ -4100,6 +4100,7 @@ for (const path of modules) {
 test('uses the pinned Qwen2.5 Instruct model and clears the retired Qwen3 cache', async () => {
   const catalog = await readFile(new URL('./engines/llm/modelCatalog.js', import.meta.url), 'utf8');
   const worker = await readFile(new URL('./infrastructure/workers/llm.worker.js', import.meta.url), 'utf8');
+  const learningFeature = await readFile(new URL('./features/learning/learningFeature.jsx', import.meta.url), 'utf8');
 
   assert.match(catalog, /onnx-community\/Qwen2\.5-0\.5B-Instruct/);
   assert.doesNotMatch(catalog, /DEFAULT_MODEL_ID = ['"]onnx-community\/Qwen3-0\.6B-ONNX/);
@@ -4107,4 +4108,6 @@ test('uses the pinned Qwen2.5 Instruct model and clears the retired Qwen3 cache'
   assert.match(catalog, /onnx-community\/Qwen3-0\.6B-ONNX/);
   assert.match(worker, /\.\.\.LEGACY_LLM_MODELS/);
   assert.match(worker, /clear_pipeline_cache/);
+  assert.match(learningFeature, /Gỡ cache Qwen3-0\\.6B cũ cùng mô hình hội thoại hiện tại/);
+  assert.match(learningFeature, /Gỡ model \+ cache Qwen3 cũ/);
 });

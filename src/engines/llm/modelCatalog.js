@@ -1,5 +1,5 @@
 const DEFAULT_MODEL_ID = 'onnx-community/Qwen2.5-0.5B-Instruct';
-const DEFAULT_MODEL_REVISION = '22942cb';
+const DEFAULT_MODEL_REVISION = '22942cb7d7ba4cc81bb4673549ca4d4614469b5e';
 
 // Cache cleanup only: this model is no longer offered or loadable by Demi.
 export const LEGACY_LLM_MODELS = Object.freeze([
@@ -31,7 +31,7 @@ const defaultModel = Object.freeze({
   provenance: Object.freeze({
     artifactRepository: DEFAULT_MODEL_ID,
     sourceModel: 'Qwen/Qwen2.5-0.5B-Instruct',
-    sourceRevisionObserved: '22942cb',
+    sourceRevisionObserved: '22942cb7d7ba4cc81bb4673549ca4d4614469b5e',
     conversion:
       'ONNX artifacts from onnx-community; compatible with Transformers.js text-generation pipelines.',
   }),
