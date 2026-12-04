@@ -35,13 +35,13 @@ export default defineConfig({
         if (iconHref.startsWith('data:image/svg+xml,')) {
           const encodedSvg = iconHref.slice('data:image/svg+xml,'.length);
           const svg = decodeURIComponent(encodedSvg);
-          assert.match(svg, /^<svg\\b/i, 'Inline favicon must contain an SVG document.');
-          assert.match(svg, /<\\/svg>\\s*$/i, 'Inline favicon SVG must be complete.');
+          assert.match(svg, /^<svg\b/i, 'Inline favicon must contain an SVG document.');
+          assert.match(svg, /<\/svg>\s*$/i, 'Inline favicon SVG must be complete.');
         } else {
           const iconUrl = new URL(iconHref, 'https://demi.invalid');
           assert.ok(
             iconUrl.pathname.endsWith('/favicon.svg'),
-            `Favicon must resolve to favicon.svg or a valid inline SVG, received: ${iconUrl.pathname}`
+            \`Favicon must resolve to favicon.svg or a valid inline SVG, received: \${iconUrl.pathname}\`
           );
           assert.match(
             iconUrl.search,
