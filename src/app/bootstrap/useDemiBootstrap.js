@@ -293,8 +293,18 @@ export function useDemiBootstrap({
       .catch((error) => {
         if (cancelled || signal.aborted) return;
 
+        indexReadyRef.current = false;
+        if (searchClientRef.current === searchClient) {
+          searchClientRef.current = null;
+        }
+        try {
+          searchClient.dispose?.();
+        } catch (disposeError) {
+          console.warn('Demi: không thể giải phóng search worker sau lỗi khởi tạo.', disposeError);
+        }
+
         console.warn('Demi: IndexedDB chưa sẵn sàng. Chỉ sử dụng dữ liệu gốc đã đóng gói; không nạp kho cá nhân vào RAM.', error);
-        
+
         onFailureRef.current(error);
         
         // Cải thiện thông báo lỗi
