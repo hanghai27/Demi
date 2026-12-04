@@ -37,6 +37,8 @@ export default function App() {
   const [showLearningManager, setShowLearningManager] = useState(false);
   const [exportReview, setExportReview] = useState(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const handleCloseMobileSidebar = useCallback(() => setMobileSidebarOpen(false), []);
+  const handleOpenMobileSidebar = useCallback(() => setMobileSidebarOpen(true), []);
 
   const knowledgeImportInputRef = useRef(null);
   const backupImportInputRef = useRef(null);
@@ -357,7 +359,7 @@ export default function App() {
         suggestedQuestions={knowledgeData.suggestedQuestions}
         disabled={isTyping || isStreaming || isDataLoading}
         mobileOpen={mobileSidebarOpen}
-        onCloseMobile={() => setMobileSidebarOpen(false)}
+        onCloseMobile={handleCloseMobileSidebar}
       />
 
       <ChatWindow
@@ -372,7 +374,7 @@ export default function App() {
         onInputDraftChange={setInputDraft}
         onStopGenerating={stopStreamingCleanly}
         onClearHistory={handleClearHistory}
-        onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+        onOpenMobileSidebar={handleOpenMobileSidebar}
         onImportKnowledge={handleImportButtonClick}
         onImportKnowledgePack={handleKnowledgePackImportButtonClick}
         onExportKnowledge={handleExportButtonClick}
