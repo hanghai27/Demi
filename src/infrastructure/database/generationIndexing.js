@@ -100,7 +100,9 @@ function normalizeGenerationRecord(record, source, fallbackId) {
       answer,
       ...aliases,
     ].join(' ')),
-    pretrainedVectorKeys: uniqueStrings(record.pretrainedVectorKeys),
+    ...(Array.isArray(record.pretrainedVectorKeys)
+      ? { pretrainedVectorKeys: uniqueStrings(record.pretrainedVectorKeys) }
+      : {}),
     ...(record.pretrainedEmbedding ? { pretrainedEmbedding: record.pretrainedEmbedding } : {}),
     locale: typeof record.locale === 'string' ? record.locale : 'vi',
     categoryId: typeof record.categoryId === 'string'
