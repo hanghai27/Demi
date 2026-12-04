@@ -367,27 +367,40 @@ export class GenerationKnowledgeRepository {
     const postingKey = source === undefined
       ? [this.generationId, token]
       : [this.generationId, token, source];
-    const postingsRequest = postingIndex.getAll(IDBKeyRange.only(postingKey), limit);
-
     const records = await new Promise((resolve, reject) => {
-      postingsRequest.onerror = () => reject(
-        postingsRequest.error || new Error('Unable to read generation token postings.')
+      const cursorRequest = postingIndex.openCursor(IDBKeyRange.only(postingKey));
+      const matches = [];
+      cursorRequest.onerror = () => reject(
+        cursorRequest.error || new Error('Unable to read generation token postings.')
       );
-      postingsRequest.onsuccess = () => {
-        const postings = postingsRequest.result;
-        const requests = postings
-          .filter((posting) => source === undefined || posting.source === source)
-          .map((posting) => generationRequestResult(recordsStore.get([
-            this.generationId,
-            posting.source,
-            posting.recordId,
-          ])));
-        Promise.all(requests).then(resolve, reject);
+      cursorRequest.onsuccess = () => {
+        const cursor = cursorRequest.result;
+        if (!cursor || matches.length >= limit) {
+          resolve(matches);
+          return;
+        }
+
+        const posting = cursor.value;
+        const recordRequest = recordsStore.get([
+          this.generationId,
+          posting.source,
+          posting.recordId,
+        ]);
+        recordRequest.onerror = () => reject(
+          recordRequest.error || new Error('Unable to read a generation token candidate.')
+        );
+        recordRequest.onsuccess = () => {
+          const record = recordRequest.result;
+          if (record && (!approvedOnly || record.status === 'approved')) {
+            matches.push(record);
+          }
+          if (matches.length >= limit) resolve(matches);
+          else cursor.continue();
+        };
       };
     });
 
     await completed;
-    return records.filter((record) => record &&
-      (!approvedOnly || record.status === 'approved'));
+    return records;
   }
 }
