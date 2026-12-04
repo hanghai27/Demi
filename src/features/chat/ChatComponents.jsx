@@ -74,7 +74,7 @@ export function ChatInput({
             type="button"
             onClick={onStopGenerating}
             aria-label="Dừng phản hồi"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--surface-raised)] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:px-5"
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--danger-soft)] px-4 text-sm font-semibold text-[var(--danger)] transition-colors duration-150 hover:bg-[var(--danger-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)] sm:px-5"
           >
             <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
             <span className="hidden sm:inline">Dừng</span>
