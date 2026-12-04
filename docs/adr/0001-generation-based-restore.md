@@ -272,6 +272,32 @@ pointer revision. The generation manifest is not itself the authority for reads:
 the pointer row is. Pointer activation and the corresponding manifest state
 transition must happen in one read-write transaction.
 
+#### Existing API-to-index mapping
+
+The adapter must preserve these current v13 behaviors; this table is the
+minimum query audit for the generation implementation.
+
+| Current API / operation | Current v13 access pattern | Generation adapter access |
+| --- | --- | --- |
+| `getKnowledgeRecordsByIds`, `putKnowledgeRecord`, `deleteKnowledgeRecord` | Canonical primary key `[source, id]` | Canonical primary key `[generationId, source, id]` |
+| Exact question search | `normalizedQuestionSource` | Canonical index `[generationId, normalizedQuestion, source]` |
+| Alias candidate search | `normalizedAliases` multiEntry | Alias posting store, keyed by generation + alias |
+| Token candidate search | `tokens` / `sourceTokenIds` multiEntry | Token posting store, keyed by generation + token; apply source filter within the key range |
+| `getKnowledgePage` query mode | Count and page through rarest `sourceTokenIds` prefix, then verify full normalized text | Token posting lookup for the selected rarest token, then fetch canonical records by compound primary key and preserve the existing full-text verification and cursor semantics |
+| `listKnowledgeRecords` query mode | Repeatedly pages through `getKnowledgePage` candidates | Same candidate stream and offset/limit behavior; do not replace it with a full canonical-store scan |
+| Source listing/replacement/count | `source` index | Canonical `[generationId, source]` index |
+| Pack replace/remove | `packId` index plus source/record history lookup | Canonical `[generationId, packId, source]` index plus generation-scoped version lookup |
+| Offline vector candidate search | Count and fetch by `vectorKeys` | Vector posting store; fetch canonical records by compound primary key |
+| Pretrained vector candidate search | Count and fetch by `pretrainedVectorKeys` | Pretrained-vector posting store; fetch canonical records by compound primary key |
+| Embedding rebuild/clear | Ordered canonical-store batches by `[source, id]` | Generation-pinned ordered batches by `[generationId, source, id]`; write derived rows with the record in the same transaction |
+| Version history | `sourceRecord` index; global primary-key cursor for history page | `[generationId, source, recordId]` lookup; generation-pinned cursor for history page |
+| Review queue | `status`, `sourceRecord`, and proposal-ID cursor | `[generationId, status]`, `[generationId, source, recordId]`, and generation-pinned proposal-ID cursor |
+| Metadata | Global `metadata` key/value store | Keep operational metadata global; generation identity and integrity belong in the generation manifest and active pointer |
+
+The search adapter must preserve candidate identity de-duplication, approved-status
+filtering, source filtering, tie-breaking, candidate limits, and final ranking.
+A new index is not parity merely because it returns some matching records.
+
 #### Index row invariants
 
 - Every canonical record mutation and its derived lookup-row mutations commit in
