@@ -962,9 +962,25 @@ test('cleans abandoned receiving sessions but preserves validated staged restore
     index: 0,
     record: { id: 'orphan' },
   });
+  transaction.objectStore('metadata').put({
+    key: 'restore:cleanup:restore-committed',
+    value: {
+      restoreId: 'restore-committed',
+      state: 'cleanup',
+      completedAt: new Date().toISOString(),
+    },
+    updatedAt: new Date().toISOString(),
+  });
+  transaction.objectStore('restoreStaging').put({
+    restoreId: 'restore-committed',
+    source: 'learned',
+    id: 'committed-orphan',
+    index: 0,
+    record: { id: 'committed-orphan' },
+  });
   await transactionResult(transaction);
 
-  assert.equal(await cleanupIncompleteKnowledgeRestores(), 1);
+  assert.equal(await cleanupIncompleteKnowledgeRestores(), 2);
   const check = database.transaction(['metadata', 'restoreStaging'], 'readonly');
   const metadataRequest = requestResult(
     check.objectStore('metadata').get('restore:restore-abandoned')
@@ -972,9 +988,19 @@ test('cleans abandoned receiving sessions but preserves validated staged restore
   const stagedRequest = requestResult(
     check.objectStore('restoreStaging').get(['restore-abandoned', 'learned', 'orphan'])
   );
-  const [metadata, staged] = await Promise.all([metadataRequest, stagedRequest]);
+  const cleanupMetadataRequest = requestResult(
+    check.objectStore('metadata').get('restore:cleanup:restore-committed')
+  );
+  const committedStagingRequest = requestResult(
+    check.objectStore('restoreStaging').get(['restore-committed', 'learned', 'committed-orphan'])
+  );
+  const [metadata, staged, cleanupMetadata, committedStaging] = await Promise.all([
+    metadataRequest, stagedRequest, cleanupMetadataRequest, committedStagingRequest,
+  ]);
   assert.equal(metadata, undefined);
   assert.equal(staged, undefined);
+  assert.equal(cleanupMetadata, undefined);
+  assert.equal(committedStaging, undefined);
 });
 
 
