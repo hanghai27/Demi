@@ -75,6 +75,15 @@ async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
     onProgress({ name, label, status: 'complete' });
     return result;
   } catch (error) {
+    const interrupted = signal?.aborted ||
+      error?.name === 'AbortError' ||
+      error?.name === 'TimeoutError';
+    if (interrupted) {
+      stepController.abort();
+      // IndexedDB requests cannot always be cancelled. Drain the active operation
+      // before allowing a retry to start, preventing overlapping bootstrap writes.
+      await operationPromise.catch(() => undefined);
+    }
     onProgress({
       name,
       label,
