@@ -77,6 +77,8 @@ jobs:
         run: npm run test:ui:browser
       - name: Kiểm thử IndexedDB thật, khôi phục và rollback
         run: npm run test:indexeddb:browser
+      - name: Kiểm thử IndexedDB thật, khôi phục và rollback
+        run: npm run test:indexeddb:browser
 
   build:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
