@@ -587,52 +587,81 @@ export async function commitStagedKnowledgeRestore(restoreId, {
         return;
       }
       const restoreStagedRecords = () => {
-        const cursorRequest = staging.index('restoreId')
-          .openCursor(IDBKeyRange.only(restoreId));
-        cursorRequest.onsuccess = () => {
-          const cursor = cursorRequest.result;
-          if (!cursor) {
-            const completedAt = new Date().toISOString();
-            metadata.put({
-              key: 'restore:last-success',
-              value: { restoreId, records: journal.records, completedAt },
-              updatedAt: completedAt,
-            });
-            // Persist cleanup intent so a crash after activation cannot orphan staging rows.
-            metadata.put({
-              key: 'restore:cleanup:' + restoreId,
-              value: { restoreId, state: 'cleanup', completedAt },
-              updatedAt: completedAt,
-            });
-            metadata.delete('restore:' + restoreId);
-            return;
-          }
-          const stagedRecord = cursor.value.record;
-          if (stagedRecord.backupType === 'knowledge-version') {
-            const version = stagedRecord.version;
-            const key = [version.source, version.recordId, version.versionId];
-            const request = versions.get(key);
-            request.onsuccess = () => {
-              if (!request.result) versions.add(version);
-              cursor.continue();
-            };
-          } else if (stagedRecord.backupType === 'knowledge-review') {
-            const proposal = stagedRecord.proposal;
-            const request = reviews.get(proposal.proposalId);
-            request.onsuccess = () => {
-              if (!request.result) reviews.add(proposal);
-              cursor.continue();
-            };
-          } else {
-            if (!replaceSources.includes(stagedRecord.source)) {
-              abortTransaction();
+        // Read staging rows in bounded pages instead of dispatching one cursor event
+        // per record. The clear+insert still runs inside this single atomic transaction.
+        const firstRange = IDBKeyRange.bound(
+          [restoreId, '', ''],
+          [restoreId, '\\uffff', '\\uffff']
+        );
+        const readNextBatch = (range) => {
+          const batchRequest = staging.getAll(range, 1000);
+          batchRequest.onerror = abortTransaction;
+          batchRequest.onsuccess = () => {
+            const rows = batchRequest.result;
+            if (!rows.length) {
+              const completedAt = new Date().toISOString();
+              metadata.put({
+                key: 'restore:last-success',
+                value: { restoreId, records: journal.records, completedAt },
+                updatedAt: completedAt,
+              });
+              // Persist cleanup intent so a crash after activation cannot orphan staging rows.
+              metadata.put({
+                key: 'restore:cleanup:' + restoreId,
+                value: { restoreId, state: 'cleanup', completedAt },
+                updatedAt: completedAt,
+              });
+              metadata.delete('restore:' + restoreId);
               return;
             }
-            knowledge.put(stagedRecord);
-            cursor.continue();
-          }
+
+            let pendingLookups = 0;
+            let batchProcessed = false;
+            const continueWhenReady = () => {
+              if (batchProcessed && pendingLookups === 0) {
+                const last = rows[rows.length - 1];
+                readNextBatch(IDBKeyRange.lowerBound(
+                  [restoreId, last.source, last.id],
+                  true
+                ));
+              }
+            };
+
+            for (const stagedRow of rows) {
+              const stagedRecord = stagedRow.record;
+              if (stagedRecord.backupType === 'knowledge-version') {
+                pendingLookups += 1;
+                const version = stagedRecord.version;
+                const request = versions.get([version.source, version.recordId, version.versionId]);
+                request.onsuccess = () => {
+                  if (!request.result) versions.add(version);
+                  pendingLookups -= 1;
+                  continueWhenReady();
+                };
+                request.onerror = abortTransaction;
+              } else if (stagedRecord.backupType === 'knowledge-review') {
+                pendingLookups += 1;
+                const proposal = stagedRecord.proposal;
+                const request = reviews.get(proposal.proposalId);
+                request.onsuccess = () => {
+                  if (!request.result) reviews.add(proposal);
+                  pendingLookups -= 1;
+                  continueWhenReady();
+                };
+                request.onerror = abortTransaction;
+              } else {
+                if (!replaceSources.includes(stagedRecord.source)) {
+                  abortTransaction();
+                  return;
+                }
+                knowledge.put(stagedRecord);
+              }
+            }
+            batchProcessed = true;
+            continueWhenReady();
+          };
         };
-        cursorRequest.onerror = abortTransaction;
+        readNextBatch(firstRange);
       };
       const replacesEverySource = SOURCES.every((source) => replaceSources.includes(source));
       if (replacesEverySource) {
