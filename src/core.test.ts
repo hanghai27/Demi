@@ -522,7 +522,7 @@ test('keeps active data and legacy storage when staging hits an IndexedDB quota 
   const prototype = IDBObjectStore.prototype;
   const originalPut = prototype.put;
   const originalAdd = prototype.add;
-  const failStagingWrite = function () {
+  const failStagingWrite = function (this: IDBObjectStore) {
     if (this.name === 'restoreStaging') {
       throw new DOMException('Simulated quota exceeded', 'QuotaExceededError');
     }
@@ -885,7 +885,7 @@ test('restores more than one IndexedDB page atomically with bounded staging read
   await transactionResult(verifyOther);
   assert.ok(otherRow, 'A separate restore session must remain staged');
 
-  assert.equal(await countKnowledgeRecords('learned'), 2500);
+  assert.equal(await countKnowledgeRecords(), 2500);
   assert.equal((await searchKnowledgeCandidates('Câu hỏi phân trang khôi phục 2499')).some((item) =>
     item.id === 'restore-page-2499'
   ), true);
@@ -1075,7 +1075,7 @@ test('keeps the active database unchanged when staging hits a quota error', asyn
   const prototype = IDBObjectStore.prototype;
   const originalPut = prototype.put;
   const originalAdd = prototype.add;
-  const failStagingWrite = function () {
+  const failStagingWrite = function (this: IDBObjectStore) {
     if (this.name === 'restoreStaging') {
       throw new DOMException('Simulated storage quota exceeded', 'QuotaExceededError');
     }
