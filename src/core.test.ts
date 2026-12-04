@@ -28,7 +28,14 @@ test('stops bootstrap immediately when its AbortSignal is already cancelled', as
     initializeDemi({
       knowledgeData: { qaData: [] },
       baseDataSignature: 'test-signature',
-      searchClient: { searchDetailed: async () => ({ result: null }) },
+      searchClient: {
+        search: async () => ({ result: null }),
+        searchDetailed: async () => ({ result: null }),
+        installEmbeddingModel: async () => undefined,
+        removeEmbeddingModel: async () => undefined,
+        installPack: async () => undefined,
+        dispose: () => {},
+      },
       signal: controller.signal,
     }),
     (error: Error) => error.name === 'AbortError',
@@ -43,7 +50,14 @@ test('stops the active bootstrap step when its AbortSignal fires during progress
     initializeDemi({
       knowledgeData: { qaData: [] },
       baseDataSignature: 'test-signature',
-      searchClient: { searchDetailed: async () => ({ result: null }) },
+      searchClient: {
+        search: async () => ({ result: null }),
+        searchDetailed: async () => ({ result: null }),
+        installEmbeddingModel: async () => undefined,
+        removeEmbeddingModel: async () => undefined,
+        installPack: async () => undefined,
+        dispose: () => {},
+      },
       signal: controller.signal,
       onProgress: (step) => {
         progress.push(step);
