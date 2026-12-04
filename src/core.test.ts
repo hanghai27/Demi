@@ -3121,7 +3121,7 @@ test('generation lifecycle activates, rolls back, and deletes only inactive gene
       expectedVersionCount: 0,
       expectedReviewCount: 0,
       sourceCounts: { learned: 1 },
-      checksum: 'a'.repeat(64),
+      checksum: await lifecycle.calculateGenerationChecksum('g1'),
     });
     await lifecycle.activateGeneration('g1');
     assert.equal(await lifecycle.getActiveGenerationId(), 'g1');
@@ -3148,7 +3148,7 @@ test('generation lifecycle activates, rolls back, and deletes only inactive gene
       expectedVersionCount: 0,
       expectedReviewCount: 0,
       sourceCounts: { learned: 1 },
-      checksum: 'b'.repeat(64),
+      checksum: await lifecycle.calculateGenerationChecksum('g2'),
     });
     await lifecycle.activateGeneration('g2');
     assert.equal(await lifecycle.getActiveGenerationId(), 'g2');
@@ -3231,7 +3231,7 @@ test('ready generations reject repository mutations until activation', async () 
       expectedVersionCount: 0,
       expectedReviewCount: 0,
       sourceCounts: { learned: 1 },
-      checksum: 'c'.repeat(64),
+      checksum: await lifecycle.calculateGenerationChecksum('frozen-generation'),
     });
 
     await assert.rejects(
