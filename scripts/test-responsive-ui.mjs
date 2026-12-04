@@ -77,9 +77,10 @@ try {
 
       const focusTrapResult = await page.evaluate(() => {
         const dialog = document.querySelector('[role="dialog"][aria-label="Menu gợi ý câu hỏi"]');
-        const focusable = [...dialog.querySelectorAll(
+        const panel = dialog?.querySelector('div.relative');
+        const focusable = [...(panel?.querySelectorAll(
           'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        )];
+        ) || [])];
         if (focusable.length < 2) return false;
         focusable.at(-1).focus();
         return document.activeElement === focusable.at(-1);
@@ -88,7 +89,7 @@ try {
       await page.keyboard.press('Tab');
       const focusWrapped = await page.evaluate(() => {
         const dialog = document.querySelector('[role="dialog"][aria-label="Menu gợi ý câu hỏi"]');
-        return document.activeElement === dialog.querySelector('button');
+        return document.activeElement === dialog?.querySelector('div.relative button');
       });
       assert.equal(focusWrapped, true, 'Focus phải quay về đầu menu khi Tab tại phần tử cuối.');
 
