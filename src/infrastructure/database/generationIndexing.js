@@ -591,6 +591,9 @@ export class GenerationKnowledgeRepository {
   } = {}) {
     requireNonEmptyString(proposalId, 'proposalId');
     requireNonEmptyString(reviewedAt, 'reviewedAt');
+    if (!Number.isFinite(Date.parse(reviewedAt))) {
+      throw new TypeError('reviewedAt must be a valid date string.');
+    }
 
     const storeNames = [
       GENERATION_STORE_NAMES.records,
@@ -614,8 +617,13 @@ export class GenerationKnowledgeRepository {
         return;
       }
 
-      const source = requireNonEmptyString(proposal.source, 'proposal.source');
-      const recordId = requireNonEmptyString(proposal.recordId, 'proposal.recordId');
+      if (typeof proposal.source !== 'string' || !proposal.source ||
+        typeof proposal.recordId !== 'string' || !proposal.recordId) {
+        transaction.abort();
+        return;
+      }
+      const source = proposal.source;
+      const recordId = proposal.recordId;
       const currentRequest = recordsStore.get([this.generationId, source, recordId]);
       currentRequest.onerror = () => transaction.abort();
       currentRequest.onsuccess = () => {
