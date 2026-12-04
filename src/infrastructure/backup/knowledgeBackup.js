@@ -490,27 +490,24 @@ export async function stageKnowledgeRecordsRestore({
 
 async function deleteStagedRestoreRows(database, restoreId, batchSize = 1000) {
   let deleted = 0;
+  let afterKey = null;
   while (true) {
     const transaction = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readwrite');
     const done = transactionResult(transaction);
-    const request = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE)
-      .index('restoreId').openCursor(IDBKeyRange.only(restoreId));
-    let deletedInTransaction = 0;
-    let hasMore = false;
+    const store = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
+    const range = afterKey
+      ? IDBKeyRange.lowerBound(afterKey, true)
+      : IDBKeyRange.bound([restoreId, '', ''], [restoreId, '\\uffff', '\\uffff']);
+    const request = store.getAllKeys(range, batchSize);
+    let keys = [];
     request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      if (deletedInTransaction >= batchSize) {
-        hasMore = true;
-        return;
-      }
-      cursor.delete();
-      deletedInTransaction += 1;
-      cursor.continue();
+      keys = request.result;
+      for (const key of keys) store.delete(key);
     };
     await done;
-    deleted += deletedInTransaction;
-    if (!hasMore) break;
+    deleted += keys.length;
+    if (keys.length < batchSize) break;
+    afterKey = keys[keys.length - 1];
   }
   return deleted;
 }
