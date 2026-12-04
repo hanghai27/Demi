@@ -71,9 +71,12 @@ async function runBrowserBenchmark(index, label, { backupRestore = includeBackup
         if (includeBackupRestore &&
             (report.backup?.restoredKnowledgeCount !== records ||
              report.backup?.restoredRecords !== records ||
+             report.backup?.restoredSampleIntegrity !== true ||
+             report.backup?.restoredSampleRecords !== Math.min(100, records) ||
              !/^[a-f0-9]{64}$/.test(report.backup?.rootChecksum || '') ||
-             !Number.isFinite(report.backup?.exportBytes) || report.backup.exportBytes <= 0)) {
-          throw new Error(`Benchmark ${label} did not verify the restored record count and non-empty backup stream.`);
+             !Number.isFinite(report.backup?.exportBytes) || report.backup.exportBytes <= 0 ||
+             !Number.isFinite(report.backup?.restoreVerificationMs))) {
+          throw new Error(`Benchmark ${label} did not verify restored record counts, sample contents, and the backup checksum.`);
         }
         if (typeof report.userAgent !== 'string' || report.userAgent.length === 0) {
           throw new Error(`Benchmark ${label} is missing the Chromium user agent.`);
