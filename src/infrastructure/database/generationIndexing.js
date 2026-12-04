@@ -763,12 +763,41 @@ export class GenerationLifecycleManager {
  * while the v13 production repository remains authoritative.
  */
 export class GenerationKnowledgeRepository {
-  constructor(database, generationId) {
+  constructor(database, generationId, { metadataStore = 'metadata' } = {}) {
     if (!database || typeof database.transaction !== 'function') {
       throw new TypeError('database must be an open IndexedDB database.');
     }
     this.database = database;
     this.generationId = requireNonEmptyString(generationId, 'generationId');
+    this.metadataStore = requireNonEmptyString(metadataStore, 'metadataStore');
+  }
+
+  normalizeKnowledgeRecord(record, source = 'pack') {
+    return normalizeGenerationRecord(record, source);
+  }
+
+  async getKnowledgeMetadata(key) {
+    requireNonEmptyString(key, 'metadata key');
+    const transaction = this.database.transaction(this.metadataStore, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const value = await generationRequestResult(
+      transaction.objectStore(this.metadataStore).get(key)
+    );
+    await completed;
+    return value?.value;
+  }
+
+  async setKnowledgeMetadata(key, value) {
+    requireNonEmptyString(key, 'metadata key');
+    const transaction = this.database.transaction(this.metadataStore, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    transaction.objectStore(this.metadataStore).put({
+      key,
+      value,
+      updatedAt: new Date().toISOString(),
+    });
+    await completed;
+    return true;
   }
 
   async putRecords(records) {
