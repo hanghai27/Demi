@@ -3176,11 +3176,10 @@ test('generation repository isolates version history and review proposals by gen
     assert.equal((await second.getVersions('learned', 'entry-1')).length, 0);
     assert.equal((await second.getReviewProposals()).length, 0);
 
-    const updated = await first.updateReviewStatus('review-1', 'rejected', {
+    await first.updateReviewStatus('review-1', 'rejected', {
       reviewedAt: '2026-01-03T00:00:00.000Z',
     });
-    assert.ok(updated);
-    assert.equal(updated.status, 'rejected');
+    assert.equal((await first.getReviewProposals({ status: 'rejected' }))[0].status, 'rejected');
     assert.equal((await first.getReviewProposals({ status: 'pending_review' })).length, 0);
     assert.equal((await first.getReviewProposals({ status: 'rejected' })).length, 1);
     await assert.rejects(first.updateReviewStatus('review-1', 'accepted'), /aborted|abort/i);
