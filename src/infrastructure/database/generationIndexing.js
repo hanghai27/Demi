@@ -426,4 +426,141 @@ export class GenerationKnowledgeRepository {
   async searchByPretrainedVectorKey(vectorKey, options = {}) {
     return this._searchByPosting(GENERATION_STORE_NAMES.pretrainedVectors, vectorKey, options);
   }
+
+  async putVersions(versions) {
+    if (!Array.isArray(versions)) throw new TypeError('versions must be an array.');
+    const prepared = versions.map((version) => {
+      if (!version || typeof version !== 'object' || Array.isArray(version)) {
+        throw new TypeError('Every generation version must be an object.');
+      }
+      const source = requireNonEmptyString(version.source, 'version.source');
+      const recordId = requireNonEmptyString(version.recordId, 'version.recordId');
+      const versionId = requireNonEmptyString(version.versionId, 'version.versionId');
+      return {
+        ...version,
+        generationId: this.generationId,
+        source,
+        recordId,
+        versionId,
+      };
+    });
+    const seen = new Set();
+    for (const version of prepared) {
+      const key = JSON.stringify([version.source, version.recordId, version.versionId]);
+      if (seen.has(key)) throw new Error('Duplicate version identity in generation batch.');
+      seen.add(key);
+    }
+    if (!prepared.length) return { written: 0 };
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.versions, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const store = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+    for (const version of prepared) {
+      const key = [this.generationId, version.source, version.recordId, version.versionId];
+      const request = store.get(key);
+      request.onsuccess = () => {
+        if (request.result && JSON.stringify(request.result) !== JSON.stringify(version)) {
+          transaction.abort();
+          return;
+        }
+        if (!request.result) store.add(version);
+      };
+    }
+    await completed;
+    return { written: prepared.length };
+  }
+
+  async getVersions(source, recordId) {
+    requireNonEmptyString(source, 'source');
+    requireNonEmptyString(recordId, 'recordId');
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.versions, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const request = transaction.objectStore(GENERATION_STORE_NAMES.versions)
+      .index('generationRecord')
+      .getAll([this.generationId, source, recordId]);
+    const versions = await generationRequestResult(request);
+    await completed;
+    return versions.sort((left, right) =>
+      String(left.recordedAt || left.createdAt || '').localeCompare(
+        String(right.recordedAt || right.createdAt || '')
+      )
+    );
+  }
+
+  async putReviewProposals(proposals) {
+    if (!Array.isArray(proposals)) throw new TypeError('proposals must be an array.');
+    const prepared = proposals.map((proposal) => {
+      if (!proposal || typeof proposal !== 'object' || Array.isArray(proposal)) {
+        throw new TypeError('Every generation review proposal must be an object.');
+      }
+      return {
+        ...proposal,
+        generationId: this.generationId,
+        proposalId: requireNonEmptyString(proposal.proposalId, 'proposal.proposalId'),
+        status: requireNonEmptyString(proposal.status, 'proposal.status'),
+      };
+    });
+    const seen = new Set();
+    for (const proposal of prepared) {
+      if (seen.has(proposal.proposalId)) throw new Error('Duplicate proposal identity in generation batch.');
+      seen.add(proposal.proposalId);
+    }
+    if (!prepared.length) return { written: 0 };
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.reviews, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const store = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
+    for (const proposal of prepared) {
+      const key = [this.generationId, proposal.proposalId];
+      const request = store.get(key);
+      request.onsuccess = () => {
+        if (request.result && JSON.stringify(request.result) !== JSON.stringify(proposal)) {
+          transaction.abort();
+          return;
+        }
+        if (!request.result) store.add(proposal);
+      };
+    }
+    await completed;
+    return { written: prepared.length };
+  }
+
+  async getReviewProposals({ status } = {}) {
+    if (status !== undefined) requireNonEmptyString(status, 'status');
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.reviews, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const index = transaction.objectStore(GENERATION_STORE_NAMES.reviews)
+      .index(status === undefined ? 'generationStatus' : 'generationStatus');
+    const key = status === undefined
+      ? IDBKeyRange.bound([this.generationId, ''], [this.generationId, '\\uffff'])
+      : IDBKeyRange.only([this.generationId, status]);
+    const proposals = await generationRequestResult(index.getAll(key));
+    await completed;
+    return proposals.sort((left, right) =>
+      String(left.createdAt || '').localeCompare(String(right.createdAt || ''))
+    );
+  }
+
+  async updateReviewStatus(proposalId, status, { reviewedAt = new Date().toISOString() } = {}) {
+    requireNonEmptyString(proposalId, 'proposalId');
+    if (!['accepted', 'rejected', 'stale'].includes(status)) {
+      throw new TypeError('Review status must be accepted, rejected, or stale.');
+    }
+    requireNonEmptyString(reviewedAt, 'reviewedAt');
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.reviews, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const store = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
+    const request = store.get([this.generationId, proposalId]);
+    let updated;
+    request.onsuccess = () => {
+      const proposal = request.result;
+      if (!proposal || proposal.status !== 'pending_review') {
+        transaction.abort();
+        return;
+      }
+      updated = { ...proposal, status, reviewedAt };
+      store.put(updated);
+    };
+    await completed;
+    return updated;
+  }
+
 }
