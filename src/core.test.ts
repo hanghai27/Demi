@@ -3179,6 +3179,7 @@ test('generation repository isolates version history and review proposals by gen
     const updated = await first.updateReviewStatus('review-1', 'rejected', {
       reviewedAt: '2026-01-03T00:00:00.000Z',
     });
+    assert.ok(updated);
     assert.equal(updated.status, 'rejected');
     assert.equal((await first.getReviewProposals({ status: 'pending_review' })).length, 0);
     assert.equal((await first.getReviewProposals({ status: 'rejected' })).length, 1);
