@@ -3173,6 +3173,7 @@ test('generation repository isolates version history and review proposals by gen
       { ...version, generationId: 'history-g1' },
     ]);
     assert.equal((await first.getReviewProposals({ status: 'pending_review' })).length, 1);
+    assert.equal((await first.getReviewProposals()).length, 1);
     assert.equal((await second.getVersions('learned', 'entry-1')).length, 0);
     assert.equal((await second.getReviewProposals()).length, 0);
 
@@ -3182,6 +3183,7 @@ test('generation repository isolates version history and review proposals by gen
     assert.equal((await first.getReviewProposals({ status: 'rejected' }))[0].status, 'rejected');
     assert.equal((await first.getReviewProposals({ status: 'pending_review' })).length, 0);
     assert.equal((await first.getReviewProposals({ status: 'rejected' })).length, 1);
+    assert.equal((await first.getReviewProposals()).length, 1);
     await assert.rejects(first.updateReviewStatus('review-1', 'accepted'), /aborted|abort/i);
     await assert.rejects(first.putVersions([{ ...version, content: { answer: 'conflict' } }]));
   } finally {
