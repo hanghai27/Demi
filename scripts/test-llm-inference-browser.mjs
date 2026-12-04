@@ -56,35 +56,55 @@ try {
   const report = await page.evaluate(async ({ timeoutMs }) => {
     const modelModule = await import('/src/engines/llm/modelCatalog.js');
     const model = modelModule.DEFAULT_LLM_MODEL;
-    const worker = new Worker('/src/infrastructure/workers/llm.worker.js', { type: 'module' });
+    const worker = new globalThis.Worker('/src/infrastructure/workers/llm.worker.js', { type: 'module' });
     const events = [];
+    let progressEvents = 0;
     const request = (requestId, type, payload, terminalTypes) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const cleanup = () => {
+        clearTimeout(timer);
         worker.removeEventListener('message', onMessage);
+        worker.removeEventListener('error', onWorkerError);
+        worker.removeEventListener('messageerror', onWorkerMessageError);
+      };
+      const timer = setTimeout(() => {
+        cleanup();
         reject(new Error(`LLM worker request ${type} timed out after ${timeoutMs}ms.`));
       }, timeoutMs);
       const onMessage = (event) => {
         if (event.data?.requestId !== requestId) return;
         const data = event.data;
-        events.push({ requestId, ...data, timestamp: new Date().toISOString() });
+        if (data.type === 'progress') {
+          progressEvents += 1;
+        } else {
+          events.push({ requestId, ...data, timestamp: new Date().toISOString() });
+        }
         if (data.type === 'error') {
-          clearTimeout(timer);
-          worker.removeEventListener('message', onMessage);
+          cleanup();
           reject(new Error(data.error || 'LLM worker returned an error.'));
           return;
         }
         if (terminalTypes.includes(data.type)) {
-          clearTimeout(timer);
-          worker.removeEventListener('message', onMessage);
+          cleanup();
           resolve(data);
         }
       };
+      const onWorkerError = (event) => {
+        cleanup();
+        reject(new Error(event.message || `LLM worker crashed during ${type}.`));
+      };
+      const onWorkerMessageError = () => {
+        cleanup();
+        reject(new Error(`LLM worker returned an unreadable message during ${type}.`));
+      };
       worker.addEventListener('message', onMessage);
+      worker.addEventListener('error', onWorkerError, { once: true });
+      worker.addEventListener('messageerror', onWorkerMessageError, { once: true });
       worker.postMessage({ requestId, type, ...payload });
     });
 
     try {
       const loaded = await request('model-load-smoke', 'load', { model }, ['loaded']);
+      const generationStartedAt = performance.now();
       const generated = await request('model-generate-smoke', 'generate', {
         prompt: 'Trả lời bằng tiếng Việt trong một câu: IndexedDB dùng để làm gì?',
         history: [],
@@ -92,6 +112,7 @@ try {
         maxNewTokens: 32,
         temperature: 0.1,
       }, ['complete', 'cancelled']);
+      const generationMs = Number((performance.now() - generationStartedAt).toFixed(2));
       if (generated.type !== 'complete' || typeof generated.text !== 'string' || !generated.text.trim()) {
         throw new Error('Qwen2.5 inference completed without non-empty generated text.');
       }
@@ -103,7 +124,8 @@ try {
         cached: loaded.cached,
         generatedText: generated.text,
         generatedCharacters: generated.text.length,
-        progressEvents: events.filter((item) => item.type === 'progress').length,
+        generationMs,
+        progressEvents,
         workerEvents: events.map(({ type, progress, device, dtype }) => ({ type, progress, device, dtype })),
         userAgent: navigator.userAgent,
         storage: await navigator.storage?.estimate?.() ?? null,
