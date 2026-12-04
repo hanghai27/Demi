@@ -1,5 +1,5 @@
 import { normalizeSearchText, normalizeText } from '../../utils/textNormalization.js';
-import { acquireLegacyKnowledgeWriteBarrier, renewLegacyKnowledgeWriteBarrier, releaseLegacyKnowledgeWriteBarrier } from './legacyKnowledgeWriteBarrier.js';
+import { acquireLegacyKnowledgeWriteBarrier, getLegacyKnowledgeWriteRevision, renewLegacyKnowledgeWriteBarrier, releaseLegacyKnowledgeWriteBarrier } from './legacyKnowledgeWriteBarrier.js';
 import {
   cosineSimilarity,
   embedTextOffline,
@@ -625,6 +625,7 @@ export class GenerationLifecycleManager {
       }
     }
 
+    const sourceRevision = await getLegacyKnowledgeWriteRevision(this.database);
     const checkpointKey = 'knowledge:generation-migration:' + generationId;
     const metadataTransaction = this.database.transaction(this.metadataStore, 'readonly');
     const metadataDone = generationTransactionResult(metadataTransaction);
@@ -635,6 +636,18 @@ export class GenerationLifecycleManager {
 
     const lifecycle = this;
     let manifest = await lifecycle.getManifest(generationId);
+    if (manifest && ['building', 'validating'].includes(manifest.state) &&
+      checkpointRecord && checkpointRecord.value?.sourceRevision !== sourceRevision) {
+      // Writes may resume after a crashed tab's lease expires. A changed source
+      // revision invalidates the partial snapshot, so discard it and recopy.
+      await lifecycle.deleteGeneration(generationId);
+      const reset = this.database.transaction(this.metadataStore, 'readwrite');
+      const resetDone = generationTransactionResult(reset);
+      reset.objectStore(this.metadataStore).delete(checkpointKey);
+      await resetDone;
+      checkpointRecord = null;
+      manifest = null;
+    }
     if (manifest && ['ready', 'active', 'retained'].includes(manifest.state)) {
       let completedState = manifest.state;
       if (activate && completedState === 'ready') {
@@ -670,7 +683,7 @@ export class GenerationLifecycleManager {
     ];
     let checkpoint = checkpointRecord?.value;
     if (!checkpoint || checkpoint.generationId !== generationId) {
-      checkpoint = { generationId, phase: 0, afterKey: null, copied: { records: 0, versions: 0, reviews: 0 } };
+      checkpoint = { generationId, sourceRevision, phase: 0, afterKey: null, copied: { records: 0, versions: 0, reviews: 0 } };
     }
 
     const persistCheckpoint = async () => {
