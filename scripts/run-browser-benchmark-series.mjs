@@ -182,6 +182,7 @@ const summary = {
     restoreStaging: metric((item) => item.report.backup?.stageMs),
     restoreCommit: metric((item) => item.report.backup?.commitMs),
     restore: metric((item) => item.report.backup?.restoreMs),
+    restoreVerification: metric((item) => item.report.backup?.restoreVerificationMs),
   },
   recordsPerSecond: metric((item) => item.report.recordsPerSecond),
   memoryBytes: {
@@ -192,6 +193,10 @@ const summary = {
     rootChecksums: samples.map(({ report }) => report.backup?.rootChecksum ?? null),
     allChecksumsValid: samples.every(({ report }) =>
       /^[a-f0-9]{64}$/.test(report.backup?.rootChecksum || '')
+    ),
+    allRestoredSamplesValid: samples.every(({ report }) =>
+      report.backup?.restoredSampleIntegrity === true &&
+      report.backup?.restoredSampleRecords === Math.min(100, records)
     ),
   } : null,
   runs: [
