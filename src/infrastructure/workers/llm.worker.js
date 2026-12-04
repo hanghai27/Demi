@@ -1,3 +1,10 @@
+import {
+  DEFAULT_LLM_MODEL,
+  LLM_MODEL_CATALOG,
+  LLM_CONTEXT_MESSAGE_LIMIT,
+  LLM_SYSTEM_PROMPT,
+} from '../../engines/llm/modelCatalog.js';
+
 let transformersPromise = null;
 
 async function getTransformers() {
@@ -12,13 +19,6 @@ async function getTransformers() {
   });
   return transformersPromise;
 }
-import {
-  DEFAULT_LLM_MODEL,
-  LLM_MODEL_CATALOG,
-  LLM_CONTEXT_MESSAGE_LIMIT,
-  LLM_SYSTEM_PROMPT,
-} from '../../engines/llm/modelCatalog.js';
-
 let generator = null;
 let activeModelId = null;
 let activeModelRevision = null;
@@ -277,7 +277,7 @@ async function load(requestId, candidate) {
     return;
   }
 
-  await getTransformers();
+  const { ModelRegistry } = await getTransformers();
   await unload();
   send(requestId, { type: 'progress', progress: { status: 'checking', progress: 0 } });
 
@@ -382,7 +382,12 @@ async function generate(requestId, payload) {
     throw error;
   }
 
-  const { InterruptableStoppingCriteria, StoppingCriteriaList, TextStreamer } = await getTransformers();
+  const {
+    InterruptableStoppingCriteria,
+    ModelRegistry,
+    StoppingCriteriaList,
+    TextStreamer,
+  } = await getTransformers();
   generating = true;
   activeGenerationId = requestId;
   stopRequested = false;
