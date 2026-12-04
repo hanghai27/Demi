@@ -69,10 +69,10 @@ test('ignores malformed optional index arrays but rejects invalid identity', () 
   }), /generationId/);
 });
 
-test('returns the compound-key prefix for record-scoped cleanup', () => {
+test('returns the exact compound key for record-scoped cleanup', () => {
   assert.deepEqual(getGenerationRecordIndexKey({
     generationId: 'g1',
     source: 'pack',
     recordId: 'pack:record',
-  }), ['g1', '', 'pack', 'pack:record']);
+  }), ['g1', 'pack', 'pack:record']);
 });
