@@ -468,11 +468,7 @@ A future generation layer is not complete until every row has a parity test.
 
 #### Scope boundary
 
-This audit adds no object store, schema version, active pointer, migration, or runtime
-feature flag. It deliberately leaves all v13 reads, writes, and the existing atomic
-restore transaction unchanged. The next code change should introduce the adapter and
-parity tests behind the existing v13 path; it must not switch production callers to
-generation storage until those tests and the Chromium baseline are available.
+This implementation adds generation-owned IndexedDB stores through an additive schema-v14 upgrade. Existing v13 canonical records, version history, reviews, and restore staging remain intact. Production application reads and writes still use the legacy stores: the generation repository and lifecycle manager are not yet wired into application callers, and no v13 data-copy/dual-write cutover is performed. Do not interpret the schema bump or lifecycle tests as a completed production migration.
 
 ### IndexedDB index constraint discovered during implementation planning
 
@@ -516,14 +512,9 @@ throughput, and search p95 so the index design is evaluated end-to-end.
 
 
 
-### Additive schema-v14 physical layout (adapter definitions; not in production)
+### Additive schema-v14 physical layout (created by the production versionchange migration)
 
-`generationIndexing.js` now declares these store definitions and can create them
-inside a caller-supplied versionchange transaction. The Chromium smoke test creates
-them in an isolated test database only. The production database remains at v13;
-these stores have not been added to it. The exact index set remains subject to the
-Chromium baseline and query audit. Do not bump the production database version or
-switch callers based only on the isolated adapter test.
+`generationIndexing.js` creates these stores inside the production v13-to-v14 versionchange transaction. The legacy v13 stores are kept in place and remain authoritative for application behavior. Chromium tests exercise an isolated schema and recovery flows; the generation repository has not yet been connected to application reads/writes. The one-million-record benchmark and full adapter parity review are still required before cutover.
 
 #### Generation-owned stores
 
@@ -546,19 +537,9 @@ record-to-postings cleanup. Without it, deleting an old record's postings would
 require scanning all terms in the generation and defeat the purpose of the
 inverted stores.
 
-`src/infrastructure/database/generationIndexing.js` defines the physical stores,
-deterministic posting-row shape, record cleanup key, and the separate
-`GenerationKnowledgeRepository` adapter. It is deliberately not connected to the
-v13 runtime. The native Chromium smoke test currently covers posting replacement,
-generation isolation, selected history/review operations, source/pack replacement,
-pack removal, and page continuation. This is smoke coverage, not complete v13 API
-parity or a production migration.
+`src/infrastructure/database/generationIndexing.js` defines the physical stores, deterministic posting-row shape, `GenerationKnowledgeRepository`, and lifecycle manager for ready/active/retained generations. The repository remains separate from application callers, so v13 behavior is still authoritative. Native Chromium smoke coverage includes IndexedDB schema upgrade, posting replacement, generation isolation, lifecycle activation/rollback, selected history/review operations, source/pack replacement, pack removal, and page continuation. This is not complete v13 API parity, a data-copy migration, or a production read/write cutover.
 
-The active pointer is one metadata row (for example, key
-`knowledge:active-generation`) containing only the active `generationId` and
-pointer revision. The generation manifest is not itself the authority for reads:
-the pointer row is. Pointer activation and the corresponding manifest state
-transition must happen in one read-write transaction.
+The lifecycle manager stores the active pointer as one metadata row under `knowledge:active-generation`, containing the active `generationId` and pointer revision. It atomically updates the pointer and manifest state, retains the previous generation, and supports rollback to a retained generation. This lifecycle API is currently exercised by tests but is not yet used by production readers/writers.
 
 #### Existing API-to-index mapping
 
@@ -629,16 +610,27 @@ before marking its manifest `ready`.
 
 #### Required adapter contract before production schema bump
 
-The separate `GenerationKnowledgeRepository` adapter is implemented, but parity is
-not complete. Its constructor pins an explicit generation ID and paged results
-return that ID; the full adapter parity suite must still compare normalized records,
-ordering, counts, search candidate identities, version timelines, review states,
-embedding maintenance, and source/pack mutations against v13 fixtures.
+The separate `GenerationKnowledgeRepository` adapter has broad CRUD, indexed search, source/pack, version/review, and embedding-maintenance operations, but complete v13 API parity is not established. Its constructor pins an explicit generation ID and paged results return that ID. The remaining parity suite must compare normalized records, ordering, counts, candidate identities/ranking, version timelines, review states, embedding maintenance, metadata semantics, and all source/pack mutations against v13 fixtures.
 
-Do not register these stores in the production database until the one-million-record
-Chromium baseline is attached to the PR and the exact query-to-index mapping is
-reviewed. The first production schema migration must be additive and restartable;
-it must leave v13 stores untouched until candidate verification succeeds. A failed
-migration may delete only its own incomplete candidate generation, never the v13
-source or active pointer.
+The schema-v14 stores are now registered additively while the v13 source stores are left untouched. The production data-copy migration, serialized/journaled dual-write, read switch, and guarded activation are still pending. Any future cutover must verify record/history/review counts and checksum before activation; rollback must restore the previous pointer, and cleanup must never delete the v13 source or active generation. The Chromium one-million-record benchmark artifact is still required.
 
+
+
+## Project handover and acceptance status
+
+The repository is constrained to **44 tracked project files** and **one Markdown document (`README.md`)**. Keep future documentation in this file unless the owner changes that constraint.
+
+| Delivery item | Current state | Acceptance evidence still required |
+| --- | --- | --- |
+| Repository shape | 44 tracked files; README.md is the only Markdown file | Re-check the recursive Git tree before handover |
+| Dark/Light UI refresh | Design tokens and responsive UI changes are committed on PR #22 | Latest responsive Chromium smoke must pass; manually inspect desktop and mobile visual regressions |
+| Production schema | Additive IndexedDB schema v14 creates generation stores and preserves legacy v13 stores | Test upgrade from real v13 fixtures, blocked upgrade, interrupted upgrade, quota and corruption recovery |
+| Generation repository | CRUD, posting indexes, source/pack, version/review and embedding operations exist | Table-driven parity against every public v13 API, including ordering, counts, ranking, pagination and edge cases |
+| Generation migration | Lifecycle supports building/ready/active/retained and atomic pointer activation/rollback | Implement a restartable v13 snapshot copy with checksum, counts, history/reviews and safe cleanup |
+| Dual-write consistency | Not integrated into production mutation paths | Add a replayable mutation journal or write gate; prove acknowledged writes appear exactly once before activation |
+| Generation read cutover | Not enabled; v13 remains authoritative | Shadow-read parity, consistency checks, guarded flag, rollback test, and only then enable production reads |
+| Qwen2.5 inference | Real Chromium worker inference smoke passed on commit 4982f30 | Preserve the generated JSON artifact and re-run on the final PR head |
+| Chromium 1M benchmark | Running on the CI benchmark workflow; no result is accepted yet | Attach JSON artifact with record count, timings, memory/storage observations and search p95 |
+| Merge to main | PR #22 remains open and unmerged | Merge only after all blocking acceptance evidence above is green and review findings are resolved |
+
+**Handover rule:** a green unit test or additive schema upgrade is not proof of a complete production cutover. Do not delete v13 stores, turn on generation reads, or claim completion until the migration, dual-write, parity, recovery, inference, and one-million-record browser benchmark evidence is attached to PR #22.
