@@ -3270,6 +3270,62 @@ test('ready generations reject repository mutations until activation', async () 
   }
 });
 
+test('generation checksum mismatch freezes writes and can be safely revalidated', async () => {
+  const databaseName = `demi-generation-checksum-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  const lifecycle = new GenerationLifecycleManager(database);
+  const generationId = 'checksum-generation';
+
+  try {
+    await lifecycle.createGeneration({ generationId });
+    const repository = new GenerationKnowledgeRepository(database, generationId);
+    await repository.putRecords([{
+      id: 'checksum-record',
+      source: 'learned',
+      question: 'Checksum source record',
+      answer: 'The checksum must describe stored content.',
+      status: 'approved',
+    }]);
+
+    await assert.rejects(lifecycle.markGenerationReady(generationId, {
+      expectedRecordCount: 1,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+      sourceCounts: { learned: 1 },
+      checksum: '0'.repeat(64),
+    }), /checksum mismatch/i);
+    assert.equal((await lifecycle.getManifest(generationId)).state, 'validating');
+    await assert.rejects(repository.putRecord({
+      id: 'late-checksum-write',
+      question: 'A validating generation must be immutable',
+      answer: 'This write must abort.',
+    }, { source: 'learned' }));
+
+    const ready = await lifecycle.markGenerationReady(generationId, {
+      expectedRecordCount: 1,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+      sourceCounts: { learned: 1 },
+    });
+    assert.equal(ready.state, 'ready');
+    assert.match(ready.checksum, /^[a-f0-9]{64}$/);
+    assert.equal(await repository.getRecord('learned', 'late-checksum-write'), null);
+  } finally {
+    database.close();
+    await new Promise((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation checksum test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation repository atomically replaces and deletes generation-scoped postings', async () => {
   const databaseName = `demi-generation-repository-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
