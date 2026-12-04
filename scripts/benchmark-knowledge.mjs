@@ -772,6 +772,67 @@ try {
         throw new Error('Native generation review status transition failed.');
       }
 
+      // Source replacement must remove stale records and their inverted postings.
+      await generationOne.putRecords([{
+        id: 'custom-old',
+        source: 'custom',
+        question: 'Obsolete custom source entry?',
+        answer: 'Old custom answer.',
+        status: 'approved',
+      }]);
+      await generationOne.replaceSource('custom', [{
+        id: 'custom-new',
+        question: 'Replacement custom source entry?',
+        answer: 'New custom answer.',
+        status: 'approved',
+      }]);
+      if (await generationOne.getRecord('custom', 'custom-old') !== null ||
+        !(await generationOne.getRecord('custom', 'custom-new')) ||
+        (await generationOne.searchByToken('obsolete', { source: 'custom' })).length !== 0 ||
+        (await generationOne.searchByToken('replacement', { source: 'custom' })).length !== 1) {
+        throw new Error('Generation source replacement left stale records or postings.');
+      }
+
+      // Pack replacement must preserve the pack namespace and remove stale postings.
+      await generationOne.replacePack('pack-one', [
+        { id: 'first', question: 'First pack record?', answer: 'First answer.', status: 'approved' },
+        { id: 'second', question: 'Second pack record?', answer: 'Second answer.', status: 'approved' },
+      ]);
+      await generationOne.replacePack('pack-one', [
+        { id: 'second', question: 'Updated second pack record?', answer: 'Updated second answer.', status: 'approved' },
+      ]);
+      if (await generationOne.getRecord('pack', 'pack-one:first') !== null ||
+        !(await generationOne.getRecord('pack', 'pack-one:second')) ||
+        (await generationOne.searchByToken('first', { source: 'pack' })).length !== 0 ||
+        (await generationOne.searchByToken('updated', { source: 'pack' })).length !== 1) {
+        throw new Error('Generation pack replacement left stale records or postings.');
+      }
+      await generationOne.removePack('pack-one');
+      if (await generationOne.getRecord('pack', 'pack-one:second') !== null ||
+        (await generationOne.searchByToken('updated', { source: 'pack' })).length !== 0) {
+        throw new Error('Generation pack removal left records or inverted postings.');
+      }
+
+      // A continuation cursor must remain scoped to its generation and source.
+      await generationOne.putRecords([
+        { id: 'page-a', source: 'learned', question: 'Page alpha record?', answer: 'Alpha.', status: 'approved' },
+        { id: 'page-b', source: 'learned', question: 'Page beta record?', answer: 'Beta.', status: 'approved' },
+      ]);
+      const firstGenerationPage = await generationOne.getPage({
+        source: 'learned', limit: 1, approvedOnly: false,
+      });
+      const secondGenerationPage = await generationOne.getPage({
+        source: 'learned', afterId: firstGenerationPage.nextCursor,
+        limit: 1, approvedOnly: false,
+      });
+      if (firstGenerationPage.records.length !== 1 ||
+        secondGenerationPage.records.length !== 1 ||
+        firstGenerationPage.records[0].id === secondGenerationPage.records[0].id ||
+        firstGenerationPage.generationId !== 'native-generation-1' ||
+        secondGenerationPage.generationId !== 'native-generation-1') {
+        throw new Error('Generation page continuation crossed or repeated its snapshot.');
+      }
+
       await generationOne.deleteRecord('learned', 'native-record');
       if (await generationOne.getRecord('learned', 'native-record') !== null ||
         (await generationOne.searchByToken('native')).length !== 0 ||
