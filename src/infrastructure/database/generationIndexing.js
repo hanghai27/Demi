@@ -508,7 +508,10 @@ export class GenerationLifecycleManager {
     return manifest;
   }
 
-  /** @param {{ expectedRecordCount: number, expectedVersionCount: number, expectedReviewCount: number, sourceCounts?: Record<string, number>, checksum: string, validatedAt?: string }} validation */
+  /**
+   * @param {string} generationId
+   * @param {{ expectedRecordCount: number, expectedVersionCount: number, expectedReviewCount: number, sourceCounts?: Record<string, number>, checksum: string, validatedAt?: string }} validation
+   */
   async markGenerationReady(generationId, {
     expectedRecordCount,
     expectedVersionCount,
@@ -879,7 +882,7 @@ export class GenerationKnowledgeRepository {
     return canonical;
   }
 
-  /** @param {{ source?: string, afterId?: string | null, limit?: number, approvedOnly?: boolean }} [options] */
+  /** @param {{ source?: string, afterId?: string | null, limit?: number, approvedOnly?: boolean, query?: string }} [options] */
   async getPage({
     source = 'learned',
     afterId = null,
