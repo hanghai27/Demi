@@ -34,7 +34,7 @@ async function clearPreviousSeriesReports() {
   await Promise.all(reports.map(removeReportIfPresent));
 }
 
-async function runBrowserBenchmark(index, label) {
+async function runBrowserBenchmark(index, label, { backupRestore = includeBackupRestore } = {}) {
   // A failed series must never leave artifacts that look like current results.
   await removeReportIfPresent('browser-knowledge-benchmark.json');
 
@@ -47,7 +47,7 @@ async function runBrowserBenchmark(index, label) {
         env: {
           ...process.env,
           DEMI_BENCHMARK_RECORDS: String(records),
-          DEMI_BENCHMARK_BACKUP: includeBackupRestore ? '1' : '0',
+          DEMI_BENCHMARK_BACKUP: backupRestore ? '1' : '0',
         },
       }
     );
@@ -131,7 +131,9 @@ await clearPreviousSeriesReports();
 
 const completed = [];
 for (let index = 1; index <= warmups; index += 1) {
-  const result = await runBrowserBenchmark(index, `warmup-${index}`);
+  // Warm up write/read/search paths, but do not repeat the expensive full restore.
+  // Restore remains enabled for every measured sample below.
+  const result = await runBrowserBenchmark(index, `warmup-${index}`, { backupRestore: false });
   completed.push(result);
   process.stdout.write(`Completed warm-up ${index}/${warmups}.\n`);
 }
@@ -154,6 +156,7 @@ const summary = {
   syntheticDataOnly: true,
   records,
   backupRestoreIncluded: includeBackupRestore,
+  warmupBackupRestoreIncluded: false,
   warmupRuns: warmups,
   measuredRuns: repetitions,
   aggregation: 'median and nearest-rank p95 across measured runs; warm-up excluded. With three measured samples, p95 equals the maximum sample and is descriptive, not a stable tail-latency estimate.',
