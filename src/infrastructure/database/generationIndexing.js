@@ -530,7 +530,7 @@ export class GenerationKnowledgeRepository {
     const index = transaction.objectStore(GENERATION_STORE_NAMES.reviews)
       .index(status === undefined ? 'generationStatus' : 'generationStatus');
     const key = status === undefined
-      ? IDBKeyRange.bound([this.generationId, ''], [this.generationId, '\\uffff'])
+      ? IDBKeyRange.bound([this.generationId, ''], [this.generationId, '\uffff'])
       : IDBKeyRange.only([this.generationId, status]);
     const proposals = await generationRequestResult(index.getAll(key));
     await completed;
