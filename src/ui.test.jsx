@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ChatInput, MessageBubble } from './features/chat/ChatComponents.jsx';
 import LearningManager from './features/learning/learningFeature.jsx';
 import App from './app/App.jsx';
@@ -119,6 +119,67 @@ describe('learning manager interactions', () => {
     keywords: ['ngôn ngữ', 'học tập'],
     status: 'approved',
   }];
+
+  it('shows a loading state immediately and renders the requested knowledge page', async () => {
+    const onLoadPage = vi.fn().mockResolvedValue({
+      records: [{
+        id: 'page-record-1',
+        question: 'Kiến thức được tải theo trang?',
+        answer: 'Đây là kết quả từ IndexedDB.',
+        keywords: ['phân trang'],
+        status: 'approved',
+      }],
+      nextCursor: null,
+      hasMore: false,
+    });
+
+    render(
+      <LearningManager
+        learned={[]}
+        unknown={[]}
+        history={[]}
+        onLoadPage={onLoadPage}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Đang tải kiến thức...')).toBeTruthy();
+    expect(await screen.findByText('Kiến thức được tải theo trang?')).toBeTruthy();
+    expect(onLoadPage).toHaveBeenCalledWith({
+      query: '',
+      limit: 50,
+      afterId: null,
+    });
+  });
+
+  it('shows a recoverable error when a knowledge page cannot be loaded', async () => {
+    const onLoadPage = vi.fn().mockRejectedValue(new Error('IndexedDB tạm thời không khả dụng.'));
+    render(
+      <LearningManager
+        learned={[]}
+        unknown={[]}
+        history={[]}
+        onLoadPage={onLoadPage}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'IndexedDB tạm thời không khả dụng.'
+    );
+  });
 
   it('removes the embedding model only after confirmation', () => {
     const onRemoveEmbeddingModel = vi.fn();
