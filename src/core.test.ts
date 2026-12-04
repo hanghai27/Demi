@@ -3090,7 +3090,7 @@ test('generation repository atomically replaces and deletes generation-scoped po
     await second.putRecords([{
       id: 'same-id',
       source: 'learned',
-      question: 'other generation other token',
+      question: 'hello other generation other token',
       answer: 'isolated',
       status: 'approved',
     }]);
@@ -3822,6 +3822,7 @@ test('accepts a generation review proposal atomically across records, postings, 
       status: 'approved',
     };
     await repository.putRecords([original]);
+    const storedOriginal = await repository.getRecord('learned', original.id);
     await repository.putVersions([{
       source: 'learned',
       recordId: original.id,
@@ -3840,7 +3841,7 @@ test('accepts a generation review proposal atomically across records, postings, 
       proposalId: 'review-accept-1',
       source: 'learned',
       recordId: original.id,
-      originalRecord: original,
+      originalRecord: storedOriginal,
       proposedRecord: {
         id: original.id,
         source: 'learned',
@@ -3921,6 +3922,7 @@ test('generation review acceptance rolls back record, postings, versions, and pr
       status: 'approved',
     };
     await repository.putRecords([original]);
+    const storedOriginal = await repository.getRecord('learned', original.id);
     await repository.putVersions([{
       source: 'learned',
       recordId: original.id,
@@ -3940,8 +3942,8 @@ test('generation review acceptance rolls back record, postings, versions, and pr
       proposalId: 'rollback-review',
       source: 'learned',
       recordId: original.id,
-      originalRecord: original,
-      proposedRecord: { ...original, answer: 'After answer', tokens: ['after-token'] },
+      originalRecord: storedOriginal,
+      proposedRecord: { ...storedOriginal, answer: 'After answer', tokens: ['after-token'] },
       basedOnVersionId: 'collision-version',
       status: 'pending_review',
       createdAt: '2026-01-02T00:00:00.000Z',
@@ -3996,6 +3998,7 @@ test('marks a changed generation review proposal stale without mutating its reco
       status: 'approved',
     };
     await repository.putRecords([original]);
+    const storedOriginal = await repository.getRecord('learned', original.id);
     await repository.putRecords([{
       ...original,
       answer: 'Concurrent update',
@@ -4005,7 +4008,7 @@ test('marks a changed generation review proposal stale without mutating its reco
       proposalId: 'review-stale-1',
       source: 'learned',
       recordId: original.id,
-      originalRecord: original,
+      originalRecord: storedOriginal,
       proposedRecord: { ...original, answer: 'Proposed answer', tokens: ['proposed-token'] },
       status: 'pending_review',
     }]);
@@ -4015,8 +4018,8 @@ test('marks a changed generation review proposal stale without mutating its reco
     });
     assert.deepEqual(result, { status: 'stale' });
     assert.equal((await repository.getRecord('learned', original.id)).answer, 'Concurrent update');
-    assert.equal((await repository.searchByToken('concurrent-token')).length, 1);
-    assert.equal((await repository.searchByToken('proposed-token')).length, 0);
+    assert.equal((await repository.searchByToken('concurrent')).length, 1);
+    assert.equal((await repository.searchByToken('proposed')).length, 0);
     assert.equal((await repository.getReviewProposals({ status: 'stale' })).length, 1);
     assert.equal((await repository.getVersions('learned', original.id)).length, 0);
   } finally {
@@ -4043,8 +4046,8 @@ test('generation repository rejects duplicate identities within one write batch'
   try {
     const repository = new GenerationKnowledgeRepository(database, 'generation-1');
     await assert.rejects(repository.putRecords([
-      { id: 'duplicate', source: 'learned', tokens: ['one'] },
-      { id: 'duplicate', source: 'learned', tokens: ['two'] },
+      { id: 'duplicate', source: 'learned', question: 'Duplicate one', answer: 'one' },
+      { id: 'duplicate', source: 'learned', question: 'Duplicate two', answer: 'two' },
     ]), /Duplicate record identity/);
     assert.equal(await repository.getRecord('learned', 'duplicate'), null);
   } finally {
