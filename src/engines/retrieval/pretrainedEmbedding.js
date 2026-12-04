@@ -1,4 +1,18 @@
-import { pipeline, env, ModelRegistry } from '@huggingface/transformers';
+let transformersPromise = null;
+
+async function getTransformers() {
+  transformersPromise ??= import('@huggingface/transformers').then((transformers) => {
+    transformers.env.useBrowserCache = true;
+    transformers.env.useWasmCache = true;
+    transformers.env.allowRemoteModels = true;
+    transformers.env.allowLocalModels = false;
+    return transformers;
+  }).catch((error) => {
+    transformersPromise = null;
+    throw error;
+  });
+  return transformersPromise;
+}
 
 const PRETRAINED_EMBEDDING_MODEL =
   'onnx-community/granite-embedding-97m-multilingual-r2-ONNX';
@@ -8,13 +22,6 @@ export const PRETRAINED_EMBEDDING_VERSION = 1;
 
 let extractorPromise = null;
 let cacheCheckPromise = null;
-
-function configureBrowserCache() {
-  env.useBrowserCache = true;
-  env.useWasmCache = true;
-  env.allowRemoteModels = true;
-  env.allowLocalModels = false;
-}
 
 function validateFloat32Embedding(vector) {
   if (!(vector instanceof Float32Array) || vector.length !== PRETRAINED_EMBEDDING_DIMENSIONS) {
@@ -31,6 +38,7 @@ function validateFloat32Embedding(vector) {
 }
 
 async function createExtractor({ onProgress } = {}) {
+  const { pipeline } = await getTransformers();
   return pipeline('feature-extraction', PRETRAINED_EMBEDDING_MODEL, {
     dtype: PRETRAINED_EMBEDDING_DTYPE,
     progress_callback: typeof onProgress === 'function' ? onProgress : undefined,
@@ -38,7 +46,7 @@ async function createExtractor({ onProgress } = {}) {
 }
 
 async function getExtractor({ allowDownload = false, onProgress } = {}) {
-  configureBrowserCache();
+  const { ModelRegistry } = await getTransformers();
   if (!allowDownload && !extractorPromise) {
     cacheCheckPromise ??= ModelRegistry.is_pipeline_cached(
       'feature-extraction',
@@ -109,6 +117,7 @@ export async function installPretrainedEmbeddingModel(onProgress) {
 }
 
 export async function removePretrainedEmbeddingModel() {
+  const { ModelRegistry } = await getTransformers();
   extractorPromise = null;
   cacheCheckPromise = Promise.resolve(false);
   return ModelRegistry.clear_pipeline_cache(
