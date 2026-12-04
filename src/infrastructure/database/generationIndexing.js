@@ -41,7 +41,10 @@ export function normalizeGenerationRecord(record, source, fallbackId) {
   const packId = source === 'pack' && typeof record.packId === 'string'
     ? record.packId
     : null;
-  const id = source === 'pack' && packId ? `${packId}:${rawId}` : rawId;
+  const packPrefix = packId ? `${packId}:` : '';
+  const id = source === 'pack' && packId
+    ? (rawId.startsWith(packPrefix) ? rawId : `${packId}:${rawId}`)
+    : rawId;
   if (!id || id.length > 160) {
     throw new Error('Knowledge record ID must contain 1–160 characters.');
   }
