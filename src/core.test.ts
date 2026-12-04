@@ -1,5 +1,5 @@
 import test, { afterEach, beforeEach, describe } from 'node:test';
-import { buildGenerationIndexRows, getGenerationRecordIndexKey, GENERATION_INDEX_STORES } from './infrastructure/database/generationIndexing.js';
+import { buildGenerationIndexRows, getGenerationRecordIndexKey, GENERATION_INDEX_STORES, GENERATION_STORE_NAMES, createGenerationStores } from './infrastructure/database/generationIndexing.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { buildKnowledgePack, validatePackRecords } from '../scripts/build-knowledge-pack.mjs';
@@ -2954,6 +2954,101 @@ test('returns the exact compound key for record-scoped cleanup', () => {
     source: 'pack',
     recordId: 'pack:record',
   }), ['g1', 'pack', 'pack:record']);
+});
+
+
+test('creates generation-scoped stores and record cleanup indexes in IndexedDB', async () => {
+  const databaseName = `demi-generation-schema-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => {
+    createGenerationStores({
+      database: request.result,
+      transaction: request.transaction,
+    });
+  };
+  const database = await requestResult(request);
+
+  try {
+    assert.deepEqual(
+      [...database.objectStoreNames].sort(),
+      Object.values(GENERATION_STORE_NAMES).sort()
+    );
+
+    const transaction = database.transaction(
+      [GENERATION_STORE_NAMES.records, GENERATION_STORE_NAMES.tokens],
+      'readwrite'
+    );
+    const records = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const tokens = transaction.objectStore(GENERATION_STORE_NAMES.tokens);
+    records.put({
+      generationId: 'g-active',
+      source: 'learned',
+      id: 'record-1',
+      normalizedQuestion: 'hello',
+      categoryId: 'general',
+      status: 'approved',
+    });
+    tokens.put({
+      generationId: 'g-active',
+      value: 'hello',
+      source: 'learned',
+      recordId: 'record-1',
+      key: ['g-active', 'hello', 'learned', 'record-1'],
+      recordKey: ['g-active', 'learned', 'record-1'],
+    });
+    await transactionResult(transaction);
+
+    const verify = database.transaction(GENERATION_STORE_NAMES.tokens, 'readonly');
+    const postings = await requestResult(
+      verify.objectStore(GENERATION_STORE_NAMES.tokens)
+        .index('record')
+        .getAll(IDBKeyRange.only(['g-active', 'learned', 'record-1']))
+    );
+    await transactionResult(verify);
+    assert.equal(postings.length, 1);
+    assert.deepEqual(postings[0].key, ['g-active', 'hello', 'learned', 'record-1']);
+  } finally {
+    database.close();
+    await new Promise((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation schema test database deletion was blocked.'));
+    });
+  }
+});
+
+test('rejects an incompatible pre-existing generation store instead of silently using it', async () => {
+  const databaseName = `demi-generation-schema-invalid-${Date.now()}-${Math.random()}`;
+  const create = indexedDB.open(databaseName, 1);
+  create.onupgradeneeded = () => {
+    create.result.createObjectStore(GENERATION_STORE_NAMES.records, { keyPath: 'id' });
+  };
+  const database = await requestResult(create);
+  database.close();
+
+  const upgrade = indexedDB.open(databaseName, 2);
+  upgrade.onupgradeneeded = () => {
+    assert.throws(() => createGenerationStores({
+      database: upgrade.result,
+      transaction: upgrade.transaction,
+    }), /incompatible keyPath/);
+    upgrade.transaction.abort();
+  };
+  await new Promise((resolve) => {
+    upgrade.onerror = resolve;
+    upgrade.onsuccess = () => {
+      upgrade.result.close();
+      resolve();
+    };
+  });
+
+  await new Promise((resolve, reject) => {
+    const deletion = indexedDB.deleteDatabase(databaseName);
+    deletion.onsuccess = resolve;
+    deletion.onerror = () => reject(deletion.error);
+    deletion.onblocked = () => reject(new Error('Invalid schema test database deletion was blocked.'));
+  });
 });
 
 
