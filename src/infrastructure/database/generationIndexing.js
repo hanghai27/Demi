@@ -887,6 +887,94 @@ export class GenerationKnowledgeRepository {
   }
 
 
+  async createReviewProposal({
+    recordId,
+    source = 'learned',
+    proposedRecord,
+    similarity,
+  } = {}) {
+    requireNonEmptyString(recordId, 'recordId');
+    if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+      throw new Error(`Invalid knowledge source: ${source}.`);
+    }
+    if (!proposedRecord || typeof proposedRecord !== 'object' || Array.isArray(proposedRecord)) {
+      throw new TypeError('proposedRecord must be an object.');
+    }
+    if (proposedRecord.source !== undefined && proposedRecord.source !== source) {
+      throw new TypeError('proposedRecord.source does not match source.');
+    }
+    if (proposedRecord.id !== undefined && proposedRecord.id !== recordId) {
+      throw new TypeError('proposedRecord.id does not match recordId.');
+    }
+
+    const normalizedProposal = { ...proposedRecord, id: recordId, source };
+    const storeNames = [
+      GENERATION_STORE_NAMES.records,
+      GENERATION_STORE_NAMES.versions,
+      GENERATION_STORE_NAMES.reviews,
+    ];
+    const transaction = this.database.transaction(storeNames, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+    const reviewsStore = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
+    let createdProposal;
+
+    const currentRequest = recordsStore.get([this.generationId, source, recordId]);
+    currentRequest.onerror = () => transaction.abort();
+    currentRequest.onsuccess = () => {
+      const current = currentRequest.result;
+      if (!current) {
+        transaction.abort();
+        return;
+      }
+      const versionsRequest = versionsStore.index('generationRecord')
+        .getAll([this.generationId, source, recordId]);
+      versionsRequest.onerror = () => transaction.abort();
+      versionsRequest.onsuccess = () => {
+        const currentSignature = JSON.stringify(generationRecordSnapshot(current));
+        let base = versionsRequest.result.find((version) =>
+          JSON.stringify(generationRecordSnapshot(version.content)) === currentSignature
+        );
+        if (!base) {
+          const now = new Date().toISOString();
+          base = {
+            generationId: this.generationId,
+            source,
+            recordId,
+            versionId: generationVersionId(),
+            content: generationRecordSnapshot(current),
+            createdAt: typeof current.createdAt === 'string'
+              ? current.createdAt
+              : (typeof current.updatedAt === 'string' ? current.updatedAt : now),
+            recordedAt: generationNextVersionTimestamp(versionsRequest.result, now),
+            status: 'active',
+          };
+          versionsStore.put(base);
+        }
+
+        const proposalId = `review-${globalThis.crypto?.randomUUID?.() ||
+          `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`;
+        createdProposal = {
+          proposalId,
+          generationId: this.generationId,
+          source,
+          recordId,
+          originalRecord: current,
+          proposedRecord: normalizedProposal,
+          basedOnVersionId: base.versionId,
+          similarity: Number.isFinite(similarity) ? similarity : null,
+          status: 'pending_review',
+          createdAt: new Date().toISOString(),
+        };
+        reviewsStore.add(createdProposal);
+      };
+    };
+
+    await completed;
+    return createdProposal;
+  }
+
   /**
    * Accepts a review proposal as one atomic generation mutation.
    * Canonical data, every derived posting, version history, and review status
