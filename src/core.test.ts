@@ -3351,6 +3351,66 @@ test('generation repository isolates version history and review proposals by gen
 
 
 
+test('generation repository pages and merges history without crossing generation boundaries', async () => {
+  const databaseName = `demi-generation-history-pages-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const first = new GenerationKnowledgeRepository(database, 'history-page-g1');
+    const second = new GenerationKnowledgeRepository(database, 'history-page-g2');
+    const versions = [
+      { source: 'learned', recordId: 'a', versionId: 'v1', content: { id: 'a' }, recordedAt: '2026-01-01T00:00:00.000Z', status: 'active' },
+      { source: 'learned', recordId: 'b', versionId: 'v2', content: { id: 'b' }, recordedAt: '2026-01-02T00:00:00.000Z', status: 'active' },
+    ];
+    const reviews = [
+      { proposalId: 'r1', source: 'learned', recordId: 'a', status: 'pending_review', createdAt: '2026-01-01T00:00:00.000Z' },
+      { proposalId: 'r2', source: 'learned', recordId: 'b', status: 'rejected', createdAt: '2026-01-02T00:00:00.000Z' },
+    ];
+    await first.mergeHistory({ versions, reviews });
+    await first.mergeHistory({ versions, reviews });
+    assert.equal((await first.getVersions('learned', 'a')).length, 1);
+    assert.equal((await first.getReviewProposals()).length, 2);
+    assert.equal((await second.getVersionPage()).records.length, 0);
+    assert.equal((await second.getReviewPage()).records.length, 0);
+
+    const versionPage1 = await first.getVersionPage({ limit: 1 });
+    assert.equal(versionPage1.records[0].versionId, 'v1');
+    assert.equal(versionPage1.hasMore, true);
+    const versionPage2 = await first.getVersionPage({
+      afterKey: versionPage1.nextCursor,
+      limit: 1,
+    });
+    assert.equal(versionPage2.records[0].versionId, 'v2');
+    assert.equal(versionPage2.hasMore, false);
+
+    const reviewPage1 = await first.getReviewPage({ limit: 1 });
+    assert.equal(reviewPage1.records[0].proposalId, 'r1');
+    assert.equal(reviewPage1.hasMore, true);
+    const reviewPage2 = await first.getReviewPage({
+      afterId: reviewPage1.nextCursor,
+      limit: 1,
+    });
+    assert.equal(reviewPage2.records[0].proposalId, 'r2');
+    assert.equal(reviewPage2.hasMore, false);
+
+    await assert.rejects(first.mergeHistory({
+      versions: [{ ...versions[0], content: { id: 'conflict' } }],
+    }));
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation history paging test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation repository creates review proposals against the current record version', async () => {
   const databaseName = `demi-generation-review-create-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
