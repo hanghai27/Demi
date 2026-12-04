@@ -250,6 +250,59 @@ function generationNextVersionTimestamp(versions, now) {
   return new Date(Math.max(Date.parse(now), latest + 1)).toISOString();
 }
 
+function queueGenerationVersionChange(versionsStore, existingVersions, current, next, source, generationId) {
+  const now = new Date().toISOString();
+  const currentSnapshot = current ? generationRecordSnapshot(current) : null;
+  const nextSnapshot = next ? generationRecordSnapshot(next) : null;
+  const currentSignature = currentSnapshot === null ? null : JSON.stringify(currentSnapshot);
+  const nextSignature = nextSnapshot === null ? null : JSON.stringify(nextSnapshot);
+  let baseVersion = currentSignature === null
+    ? null
+    : existingVersions.find((version) =>
+      JSON.stringify(generationRecordSnapshot(version.content)) === currentSignature
+    );
+
+  if (current && !baseVersion) {
+    baseVersion = {
+      generationId,
+      source,
+      recordId: current.id,
+      versionId: generationVersionId(),
+      content: currentSnapshot,
+      createdAt: typeof current.createdAt === 'string'
+        ? current.createdAt
+        : (typeof current.updatedAt === 'string' ? current.updatedAt : now),
+      recordedAt: generationNextVersionTimestamp(existingVersions, now),
+      status: 'superseded',
+    };
+    versionsStore.add(baseVersion);
+    existingVersions.push(baseVersion);
+  }
+
+  if (currentSignature === nextSignature) return;
+  for (const version of existingVersions) {
+    if (version.status === 'active') {
+      versionsStore.put({ ...version, status: 'superseded' });
+    }
+  }
+
+  if (next) {
+    versionsStore.add({
+      generationId,
+      source,
+      recordId: next.id,
+      versionId: generationVersionId(),
+      content: nextSnapshot,
+      createdAt: typeof next.createdAt === 'string'
+        ? next.createdAt
+        : (typeof next.updatedAt === 'string' ? next.updatedAt : now),
+      recordedAt: generationNextVersionTimestamp(existingVersions, now),
+      status: 'active',
+      ...(baseVersion?.versionId ? { basedOnVersionId: baseVersion.versionId } : {}),
+    });
+  }
+}
+
 const GENERATION_POSTING_STORES = Object.freeze(
   Object.values(GENERATION_INDEX_STORES)
 );
@@ -354,6 +407,122 @@ export class GenerationKnowledgeRepository {
     const record = await generationRequestResult(request);
     await completed;
     return record ?? null;
+  }
+
+  async _replaceRecordsByIndex(indexName, indexKey, records, source) {
+    if (!Array.isArray(records)) throw new TypeError('records must be an array.');
+    const seen = new Set();
+    const prepared = records.map((record) => {
+      if (!record || typeof record !== 'object' || Array.isArray(record)) {
+        throw new TypeError('Every replacement record must be an object.');
+      }
+      const recordId = requireNonEmptyString(record.id, 'record.id');
+      if (seen.has(recordId)) throw new Error(`Duplicate record identity in replacement: ${recordId}.`);
+      seen.add(recordId);
+      const canonical = { ...record, generationId: this.generationId, source };
+      return {
+        canonical,
+        postings: buildGenerationIndexRows(canonical, { generationId: this.generationId }),
+      };
+    });
+
+    const storeNames = [
+      GENERATION_STORE_NAMES.records,
+      ...GENERATION_POSTING_STORES,
+      GENERATION_STORE_NAMES.versions,
+    ];
+    const transaction = this.database.transaction(storeNames, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const currentRequest = recordsStore.index(indexName).getAll(IDBKeyRange.only(indexKey));
+    currentRequest.onerror = () => transaction.abort();
+    currentRequest.onsuccess = () => {
+      const currentRecords = currentRequest.result;
+      const currentById = new Map(currentRecords.map((record) => [record.id, record]));
+      const nextById = new Map(prepared.map((item) => [item.canonical.id, item]));
+      const recordIds = new Set([...currentById.keys(), ...nextById.keys()]);
+      const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+
+      for (const id of recordIds) {
+        const current = currentById.get(id) || null;
+        const nextItem = nextById.get(id) || null;
+        const next = nextItem?.canonical || null;
+        const versionsRequest = versionsStore.index('generationRecord')
+          .getAll([this.generationId, source, id]);
+        versionsRequest.onerror = () => transaction.abort();
+        versionsRequest.onsuccess = () => {
+          queueGenerationVersionChange(
+            versionsStore,
+            versionsRequest.result,
+            current,
+            next,
+            source,
+            this.generationId,
+          );
+          if (next) recordsStore.put(next);
+        };
+
+        const recordKey = getGenerationRecordIndexKey({
+          generationId: this.generationId,
+          source,
+          recordId: id,
+        });
+        for (const storeName of GENERATION_POSTING_STORES) {
+          const postingStore = transaction.objectStore(storeName);
+          const oldRows = postingStore.index('record').getAll(IDBKeyRange.only(recordKey));
+          oldRows.onerror = () => transaction.abort();
+          oldRows.onsuccess = () => {
+            for (const row of oldRows.result) postingStore.delete(row.key);
+            if (nextItem) {
+              for (const row of nextItem.postings[storeName]) postingStore.put(row);
+            }
+          };
+        }
+        if (current) recordsStore.delete([this.generationId, source, id]);
+      }
+    };
+
+    await completed;
+    return { written: prepared.length };
+  }
+
+  async replaceSource(source, records) {
+    if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+      throw new Error(`Invalid knowledge source: ${source}.`);
+    }
+    const result = await this._replaceRecordsByIndex(
+      'generationSource',
+      [this.generationId, source],
+      records,
+      source,
+    );
+    return result;
+  }
+
+  async replacePack(packId, records) {
+    if (typeof packId !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,100}$/i.test(packId)) {
+      throw new Error('Invalid knowledge pack ID.');
+    }
+    if (!Array.isArray(records)) throw new TypeError('records must be an array.');
+    const prepared = records.map((record) => ({ ...record, packId }));
+    const result = await this._replaceRecordsByIndex(
+      'generationPackSource',
+      [this.generationId, packId, 'pack'],
+      prepared,
+      'pack',
+    );
+    return { packId, written: result.written };
+  }
+
+  async removePack(packId) {
+    if (typeof packId !== 'string' || !packId.trim()) return false;
+    await this._replaceRecordsByIndex(
+      'generationPackSource',
+      [this.generationId, packId, 'pack'],
+      [],
+      'pack',
+    );
+    return true;
   }
 
   async deleteRecord(source, recordId) {
