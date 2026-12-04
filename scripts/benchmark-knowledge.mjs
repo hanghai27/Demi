@@ -761,8 +761,8 @@ try {
     });
 
     const upgradedDatabase = await databaseModule.openKnowledgeDatabase();
-    if (upgradedDatabase.version !== 14) {
-      throw new Error(`Expected database version 14, received ${upgradedDatabase.version}.`);
+    if (upgradedDatabase.version !== 15) {
+      throw new Error(`Expected database version 15, received ${upgradedDatabase.version}.`);
     }
     const upgradedRecord = (await databaseModule.searchKnowledgeCandidates(
       'Legacy knowledge in native IndexedDB?'
