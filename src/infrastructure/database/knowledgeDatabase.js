@@ -1,8 +1,9 @@
 import { normalizeSearchText, normalizeText } from '../../utils/textNormalization.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from '../../engines/retrieval/offlineEmbedding.js';
+import { createGenerationStores } from './generationIndexing.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-const KNOWLEDGE_DB_VERSION = 13;
+const KNOWLEDGE_DB_VERSION = 14;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
@@ -120,6 +121,10 @@ export function upgradeKnowledgeDatabase({
   }
   if (!store.indexNames.contains('status')) {
     store.createIndex('status', 'status', { unique: false });
+  }
+
+  if (oldVersion < 14) {
+    createGenerationStores({ database, transaction });
   }
 
   if (oldVersion < 13) {
