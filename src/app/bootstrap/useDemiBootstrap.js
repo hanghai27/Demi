@@ -88,23 +88,27 @@ async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
 }
 
 /**
- * @param {{
+ * @typedef {{ name: string, label: string, status: string }} BootstrapProgress
+ * @typedef {{
  *   knowledgeData: { qaData: unknown[] },
  *   baseDataSignature: string,
  *   searchClient: ReturnType<typeof createKnowledgeSearchClient>,
- *   onProgress?: (progress: { name: string, label: string, status: string }) => void,
+ *   onProgress?: (progress: BootstrapProgress) => void,
  *   timeoutMs?: number,
  *   signal?: AbortSignal,
- * }} options
+ * }} BootstrapOptions
  */
-export async function initializeDemi({
-  knowledgeData,
-  baseDataSignature,
-  searchClient,
-  onProgress = () => {},
-  timeoutMs = DEFAULT_STEP_TIMEOUT_MS,
-  signal,
-}) {
+
+/** @param {BootstrapOptions} options */
+export async function initializeDemi(options) {
+  const {
+    knowledgeData,
+    baseDataSignature,
+    searchClient,
+    onProgress = () => {},
+    timeoutMs = DEFAULT_STEP_TIMEOUT_MS,
+    signal,
+  } = options;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
     throw new RangeError('Thời hạn khởi tạo phải là số nguyên dương.');
   }
