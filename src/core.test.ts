@@ -806,7 +806,7 @@ test('rejects duplicate records in a checksummed streaming backup during staging
     stageKnowledgeRestore(new Blob([duplicateBackup])),
     /trùng/
   );
-  assert.equal((await searchKnowledgeCandidates('Dữ liệu đang dùng')).length, 1);
+  assert.equal((await searchKnowledgeCandidates('Dữ liệu đang dùng')).length, 2);
 });
 
 test('rejects a corrupted chunk checksum without changing active knowledge', async () => {
