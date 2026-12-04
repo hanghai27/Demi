@@ -334,7 +334,10 @@ async function generationSha256(value) {
     .join('');
 }
 
-async function calculateGenerationSnapshotChecksum(database, generationId, batchSize) {
+const GENERATION_CHECKSUM_BATCH_SIZE = 500;
+
+async function calculateGenerationSnapshotChecksum(database, generationId) {
+  const batchSize = GENERATION_CHECKSUM_BATCH_SIZE;
   const stores = [
     GENERATION_STORE_NAMES.records,
     GENERATION_STORE_NAMES.tokens,
@@ -588,19 +591,16 @@ export class GenerationLifecycleManager {
 
   /**
    * Calculate a stable SHA-256 checksum over a generation's canonical records,
-   * inverted indexes, versions, and review proposals using bounded IndexedDB pages.
+   * inverted indexes, versions, and review proposals using a fixed page size.
+   * The fixed page size makes the checksum independent of caller configuration.
    *
    * @param {string} generationId
-   * @param {{ batchSize?: number }} [options]
    */
-  async calculateGenerationChecksum(generationId, { batchSize = this.batchSize } = {}) {
+  async calculateGenerationChecksum(generationId) {
     requireNonEmptyString(generationId, 'generationId');
-    if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
-      throw new RangeError('batchSize must be between 1 and 1000.');
-    }
     const manifest = await this.getManifest(generationId);
     if (!manifest) throw new Error('Cannot checksum a generation without a manifest.');
-    return calculateGenerationSnapshotChecksum(this.database, generationId, batchSize);
+    return calculateGenerationSnapshotChecksum(this.database, generationId);
   }
 
   /**
@@ -660,7 +660,6 @@ export class GenerationLifecycleManager {
     const actualChecksum = await calculateGenerationSnapshotChecksum(
       this.database,
       generationId,
-      this.batchSize,
     );
     if (checksum !== undefined && checksum.toLowerCase() !== actualChecksum) {
       throw new Error('Generation checksum mismatch; the frozen snapshot was not marked ready.');
