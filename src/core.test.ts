@@ -3105,6 +3105,7 @@ test('generation repository atomically replaces and deletes generation-scoped po
     assert.equal((await first.searchByToken('fresh-token')).length, 1);
     assert.equal((await second.searchByToken('other-token')).length, 1);
     assert.equal((await second.searchByToken('fresh-token')).length, 0);
+    assert.equal((await first.searchByToken('hello', { source: 'learned' })).length, 1);
 
     await first.deleteRecord('learned', 'same-id');
     assert.equal(await first.getRecord('learned', 'same-id'), null);

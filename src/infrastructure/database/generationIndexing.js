@@ -126,6 +126,7 @@ const GENERATION_STORE_DEFINITIONS = Object.freeze([
     keyPath: ['generationId', 'value', 'source', 'recordId'],
     indexes: [
       ['generationValue', ['generationId', 'value']],
+      ['generationValueSource', ['generationId', 'value', 'source']],
       ['record', 'recordKey'],
     ],
     valueField,
@@ -174,6 +175,12 @@ export function createGenerationStores({ database, transaction } = {}) {
     for (const [indexName, keyPath] of definition.indexes) {
       if (!store.indexNames.contains(indexName)) {
         store.createIndex(indexName, keyPath, { unique: false });
+      } else {
+        const existingIndex = store.index(indexName);
+        if (JSON.stringify(existingIndex.keyPath) !== JSON.stringify(keyPath) ||
+          existingIndex.unique || existingIndex.multiEntry) {
+          throw new Error(`Generation index "${definition.name}.${indexName}" is incompatible.`);
+        }
       }
     }
   }
@@ -282,7 +289,7 @@ export class GenerationKnowledgeRepository {
 
   async getRecordsByIds(ids, { source } = {}) {
     if (!Array.isArray(ids)) throw new TypeError('ids must be an array.');
-    if (source !== undefined) requireNonEmptyString(source, 'source');
+    requireNonEmptyString(source, 'source');
     const uniqueIds = [...new Set(ids.map((id) => requireNonEmptyString(id, 'recordId')))];
     if (!uniqueIds.length) return [];
 
@@ -290,7 +297,7 @@ export class GenerationKnowledgeRepository {
     const completed = generationTransactionResult(transaction);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const requests = uniqueIds.map((id) => generationRequestResult(
-      store.get([this.generationId, source ?? '', id])
+      store.get([this.generationId, source, id])
     ));
     const records = await Promise.all(requests);
     await completed;
@@ -352,11 +359,11 @@ export class GenerationKnowledgeRepository {
     const completed = generationTransactionResult(transaction);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const postingIndex = transaction.objectStore(GENERATION_STORE_NAMES.tokens)
-      .index('generationValue');
-    const postingsRequest = postingIndex.getAll(
-      IDBKeyRange.only([this.generationId, token]),
-      limit
-    );
+      .index(source === undefined ? 'generationValue' : 'generationValueSource');
+    const postingKey = source === undefined
+      ? [this.generationId, token]
+      : [this.generationId, token, source];
+    const postingsRequest = postingIndex.getAll(IDBKeyRange.only(postingKey), limit);
 
     const records = await new Promise((resolve, reject) => {
       postingsRequest.onerror = () => reject(
