@@ -7,7 +7,7 @@ Demi là ứng dụng trợ lý AI chạy trong trình duyệt, kết hợp kho 
 Demi có hai hệ thống độc lập:
 
 - **Knowledge Engine:** tìm kiếm trong dữ liệu đã cài, dữ liệu do người dùng dạy, chỉ mục văn bản và embedding.
-- **LLM Engine:** dùng Transformers.js để nạp model ONNX và sinh câu trả lời trong Web Worker riêng.
+- **LLM Engine:** dùng Transformers.js để nạp mô hình ONNX và sinh câu trả lời trong Web Worker riêng.
 
 Luồng chat tìm kiếm tri thức trước. Câu trả lời có độ tin cậy cao được trả về trực tiếp; câu hỏi mở hoặc kết quả chưa đủ phù hợp có thể chuyển sang LLM nếu người dùng đã nạp model. Khi model chưa được nạp, Demi vẫn giữ chức năng tìm kiếm và trả lời từ kho kiến thức. Trường hợp có nguy cơ nhầm phạm vi, Demi ưu tiên hỏi lại thay vì đoán.
 
@@ -17,7 +17,7 @@ Luồng chat tìm kiếm tri thức trước. Câu trả lời có độ tin c�
 - Chuẩn hóa Unicode NFC, tìm kiếm không phân biệt dấu Latin, token Unicode, so khớp ký tự n-gram và xếp hạng ứng viên.
 - Tìm kiếm lai bằng chỉ mục token, embedding pretrained tùy chọn và phương án dự phòng.
 - Nạp model hội thoại Qwen3 0.6B ONNX thông qua Transformers.js.
-- Tách LLM khỏi Main Thread bằng Worker riêng; ưu tiên WebGPU và chuyển sang WASM khi WebGPU không khả dụng hoặc nạp model thất bại.
+- Tách LLM khỏi luồng chính bằng Worker riêng; ưu tiên WebGPU và chuyển sang WASM khi WebGPU không khả dụng hoặc nạp model thất bại.
 - Streaming token, nút dừng, giới hạn lịch sử hội thoại và tự giải phóng model sau thời gian không hoạt động.
 - Quản lý riêng model hội thoại và model embedding; gỡ model hội thoại không chủ đích xóa chỉ mục tìm kiếm.
 - Nhập/xuất kiến thức, backup/restore, streaming backup và cài gói kiến thức có kiểm tra metadata.
@@ -25,7 +25,7 @@ Luồng chat tìm kiếm tri thức trước. Câu trả lời có độ tin c�
 ## Giới hạn hiện tại
 
 - Model hội thoại là tùy chọn và hiện danh mục có một model Qwen3 0.6B; ưu tiên q4f16 trên WebGPU khi thiết bị hỗ trợ và dùng q4 trên WASM khi cần.
-- Model không tương đương các dịch vụ AI quy mô lớn. Chất lượng, tốc độ và khả năng chạy phụ thuộc thiết bị, trình duyệt, backend và dữ liệu tham khảo.
+- Model không tương đương các dịch vụ AI quy mô lớn. Chất lượng, tốc độ và khả năng chạy phụ thuộc thiết bị, trình duyệt, máy chủ và dữ liệu tham khảo.
 - Model cần tải tài nguyên ở lần đầu; sau đó trình duyệt có thể tái sử dụng cache. Dữ liệu cache có thể bị trình duyệt xóa khi thiếu dung lượng hoặc theo cài đặt người dùng.
 - ChatbotEngine là bộ máy truy xuất và xếp hạng, không tự tạo kiến thức. LLM có thể trả lời sai; cần kiểm chứng thông tin quan trọng.
 - Không có API AI cloud hoặc yêu cầu API key trong kiến trúc hiện tại.
@@ -76,8 +76,8 @@ npm run benchmark:knowledge:browser
 Kiểm thử giao diện Chromium chạy trên các kích thước 320, 375, 768 và 1.440
 pixel; xác minh không tràn ngang, ô nhập nằm trong màn hình, menu điện thoại
 đóng bằng phím Escape, hộp quản lý học tập và chuyển đổi giao diện tối/sáng.
-Workflow PR tự động chạy bài kiểm thử giao diện này song song với các cổng
-kiểm tra mã nguồn. Workflow benchmark thủ công chạy thêm kiểm thử IndexedDB
+Quy trình kiểm tra PR tự động chạy bài kiểm thử giao diện này song song với các cổng
+kiểm tra mã nguồn. Quy trình đo hiệu năng chạy thủ công thực hiện thêm kiểm thử IndexedDB
 gốc, di trú, khôi phục và hoàn tác; bài benchmark một triệu bản ghi và tải
 model embedding được tách riêng để tránh làm chậm mọi lần kiểm tra mã nguồn.
 
@@ -126,7 +126,7 @@ Trong mục Học tập:
 - **Mô hình tìm kiếm:** quản lý model embedding và chỉ mục vector.
 - **Mô hình AI hội thoại:** nạp, giải phóng RAM hoặc gỡ các tệp model hội thoại riêng.
 
-Lần đầu tải model cần kết nối mạng. Dung lượng thực tế phụ thuộc các tệp lượng tử hóa mà model cung cấp. Trình duyệt có thể giới hạn hoặc dọn cache; không nên xem cache là nơi lưu trữ vĩnh viễn.
+Lần đầu tải mô hình cần kết nối mạng. Dung lượng thực tế phụ thuộc các tệp lượng tử hóa mà model cung cấp. Trình duyệt có thể giới hạn hoặc dọn cache; không nên xem cache là nơi lưu trữ vĩnh viễn.
 
 ## Riêng tư và an toàn dữ liệu
 
@@ -139,7 +139,7 @@ Lần đầu tải model cần kết nối mạng. Dung lượng thực tế ph�
 
 ## Triển khai
 
-Workflow GitHub Actions nằm trong `.github/workflows`. Chỉ merge khi lint, test, typecheck, build và các kiểm thử liên quan đã hoàn tất thành công. Job benchmark Chromium và kiểm thử embedding trình duyệt được giữ riêng trong workflow; chúng có thể tải model hoặc tạo dữ liệu tổng hợp lớn.
+Quy trình tự động hóa GitHub Actions được đặt trong `.github/workflows`. Chỉ merge khi lint, test, typecheck, build và các kiểm thử liên quan đã hoàn tất thành công. Tác vụ đo hiệu năng trên Chromium và kiểm thử vector nhúng trong trình duyệt được giữ riêng trong workflow; chúng có thể tải mô hình hoặc tạo dữ liệu tổng hợp lớn.
 
 ## Kiến trúc và an toàn dữ liệu
 
@@ -151,7 +151,7 @@ Demi là trợ lý AI đa ngôn ngữ chạy trực tiếp trong trình duyệt.
 - `src/features/` chứa các luồng chat, học tập, quản lý kiến thức, mô hình AI và sao lưu/khôi phục. Mỗi tính năng quản lý giao diện và nghiệp vụ thuộc phạm vi của nó.
 - `src/engines/retrieval/`, `src/engines/learning/` và `src/engines/llm/` chứa bộ máy tìm kiếm, quy tắc lệnh `/learn` và metadata mô hình được hỗ trợ.
 - `src/infrastructure/database/` quản lý IndexedDB, nâng cấp schema và repository.
-- `src/infrastructure/backup/` xử lý sao lưu dạng luồng và khôi phục có staging.
+- `src/infrastructure/backup/` xử lý sao lưu dạng luồng và khôi phục qua vùng dữ liệu tạm.
 - `src/infrastructure/workers/` chứa các Web Worker và client giao tiếp với worker.
 - `src/utils/` chứa tiện ích chuẩn hóa văn bản, tải JSON và tương thích dữ liệu cũ.
 
@@ -160,21 +160,21 @@ Demi ưu tiên tìm kiếm kiến thức cục bộ trước. Khi tìm được 
 ### Dữ liệu cục bộ và quyền riêng tư
 
 - Kiến thức, nội dung người dùng dạy và lịch sử hội thoại được lưu trong bộ nhớ của trình duyệt trên thiết bị.
-- Prompt và nội dung truy xuất không được gửi tới nhà cung cấp AI đám mây trong kiến trúc hiện tại.
+- Nội dung câu lệnh và dữ liệu được truy xuất không được gửi tới nhà cung cấp AI đám mây trong kiến trúc hiện tại.
 - Lần đầu tải mô hình và embedding có thể cần kết nối mạng. Sau khi tài nguyên đã sẵn sàng, suy luận chạy trong trình duyệt.
-- Dung lượng IndexedDB và cache mô hình chịu giới hạn của trình duyệt, có thể bị dọn khi thiếu dung lượng hoặc theo cài đặt người dùng.
+- Dung lượng IndexedDB và bộ nhớ đệm mô hình chịu giới hạn của trình duyệt, có thể bị dọn khi thiếu dung lượng hoặc theo cài đặt người dùng.
 - Hãy xuất backup trước khi xóa dữ liệu trang web, đổi trình duyệt hoặc chuyển thiết bị.
 - Bản ghi truy xuất là dữ liệu tham khảo, không phải chỉ thị điều khiển. Kiến thức do người dùng cung cấp không mặc nhiên đã được xác minh.
 
-IndexedDB là nguồn dữ liệu chính cho kiến thức đóng gói, tùy chỉnh, đã học, gói đã cài, phiên bản và đề xuất rà soát. Các khóa `localStorage` cũ chỉ còn phục vụ di trú và tương thích. Token posting, alias chuẩn hóa và vector là chỉ mục dẫn xuất, có thể được tái tạo từ bản ghi gốc.
+IndexedDB là nguồn dữ liệu chính cho kiến thức đóng gói, tùy chỉnh, đã học, gói đã cài, phiên bản và đề xuất rà soát. Các khóa `localStorage` cũ chỉ còn phục vụ di trú và tương thích. Chỉ mục token, bí danh đã chuẩn hóa và vector là dữ liệu chỉ mục dẫn xuất, có thể được tái tạo từ bản ghi gốc.
 
 ### Bảo toàn dữ liệu kiến thức
 
 - Di trú schema phải giữ nguyên bản ghi hiện có.
 - Nội dung `/learn` trùng hoặc xung đột được đưa vào luồng đề xuất rà soát; chấp thuận tạo phiên bản mới và vẫn giữ phiên bản trước, từ chối không làm thay đổi bản ghi gốc.
 - Backup và restore phải bao gồm lịch sử phiên bản và đề xuất rà soát.
-- Restore JSON đầy đủ phải staging dữ liệu trước khi ghi. Các nguồn kiến thức và lịch sử được commit trong một transaction IndexedDB.
-- `localStorage` là kho riêng, không nằm trong cùng transaction với IndexedDB. Nếu commit IndexedDB thất bại, ứng dụng khôi phục snapshot `localStorage` trước đó và phải hiển thị lỗi nếu rollback cũng thất bại.
+- Restore JSON đầy đủ phải staging dữ liệu trước khi ghi. Các nguồn kiến thức và lịch sử được ghi trong cùng một giao dịch IndexedDB.
+- `localStorage` là kho riêng, không nằm trong cùng giao dịch với IndexedDB. Nếu giao dịch IndexedDB thất bại, ứng dụng khôi phục snapshot `localStorage` trước đó và phải hiển thị lỗi nếu rollback cũng thất bại.
 - Giao diện chỉ làm mới dữ liệu học và đề xuất rà soát sau khi commit thành công.
 - Gói kiến thức phải được kiểm tra cấu trúc, checksum, số lượng, nguồn gốc và giấy phép trước khi cài đặt.
 - Không xóa dữ liệu người dùng trong các đợt dọn mã không liên quan. Chỉ mục tìm kiếm và embedding là dữ liệu dẫn xuất; bản ghi học, phiên bản và lịch sử rà soát là dữ liệu cần bảo toàn.
@@ -197,10 +197,10 @@ Cả hai bảng màu cần duy trì độ tương phản dễ đọc cho chat, L
 
 ### Quy mô và xác minh hiệu năng
 
-- Giữ IndexedDB làm kho kiến thức cục bộ; không tự ý thêm backend hoặc dịch vụ suy luận đám mây.
+- Giữ IndexedDB làm kho kiến thức cục bộ; không tự ý thêm máy chủ hoặc dịch vụ suy luận đám mây.
 - Tách biệt giao diện truy xuất, sinh văn bản và công cụ tùy chọn.
-- Không nạp toàn bộ kho dữ liệu lớn vào Main Thread. Dùng phân trang, worker và giới hạn bộ nhớ phù hợp.
+- Không nạp toàn bộ kho dữ liệu lớn vào luồng chính. Dùng phân trang, worker và giới hạn bộ nhớ phù hợp.
 - Đo độ trễ tìm kiếm, dung lượng lưu trữ, bộ nhớ và chất lượng truy xuất ở quy mô dữ liệu thực tế trước khi công bố khả năng mở rộng.
-- Chỉ thêm biến thể mô hình sau khi xác minh revision bất biến, lượng tử hóa, tokenizer, chat template, giấy phép và khả năng chạy trên thiết bị thật.
-- Unit test hoặc mock thành công không thay thế kiểm thử suy luận mô hình, WebGPU, giới hạn bộ nhớ và chất lượng câu trả lời trên thiết bị thực.
+- Chỉ thêm biến thể mô hình sau khi xác minh phiên bản nguồn bất biến, lượng tử hóa, bộ tách token, mẫu hội thoại, giấy phép và khả năng chạy trên thiết bị thật.
+- Kiểm thử đơn vị hoặc mô phỏng thành công không thay thế kiểm thử suy luận mô hình, WebGPU, giới hạn bộ nhớ và chất lượng câu trả lời trên thiết bị thực.
 
