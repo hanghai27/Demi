@@ -1,4 +1,5 @@
 import { normalizeSearchText, normalizeText } from '../../utils/textNormalization.js';
+import { acquireLegacyKnowledgeWriteBarrier, renewLegacyKnowledgeWriteBarrier, releaseLegacyKnowledgeWriteBarrier } from './legacyKnowledgeWriteBarrier.js';
 import {
   cosineSimilarity,
   embedTextOffline,
@@ -339,7 +340,7 @@ async function generationSha256(value) {
 
 const GENERATION_CHECKSUM_BATCH_SIZE = 500;
 
-async function calculateGenerationSnapshotChecksum(database, generationId) {
+async function calculateGenerationSnapshotChecksum(database, generationId, { onBatch } = {}) {
   const batchSize = GENERATION_CHECKSUM_BATCH_SIZE;
   const stores = [
     GENERATION_STORE_NAMES.records,
@@ -362,6 +363,7 @@ async function calculateGenerationSnapshotChecksum(database, generationId) {
         : [generationId, '\uffff', '\uffff', '\uffff']);
 
     while (true) {
+      await onBatch?.();
       const transaction = database.transaction(storeName, 'readonly');
       const completed = generationTransactionResult(transaction);
       const store = transaction.objectStore(storeName);
@@ -594,25 +596,24 @@ export class GenerationLifecycleManager {
 
   /**
    * Copy the legacy v13 stores into an immutable generation using resumable,
-   * bounded batches. The caller must quiesce legacy writers for the duration:
-   * this method deliberately refuses to run without that explicit guarantee.
+   * bounded batches. A durable IndexedDB write barrier fences every legacy
+   * mutation transaction across tabs for the complete snapshot and validation.
    *
-   * @param {{ generationId: string, sourceQuiesced: boolean, activate?: boolean, onProgress?: (progress: object) => void }} options
+   * @param {{ generationId: string, activate?: boolean, onProgress?: (progress: object) => void }} options
    */
   async migrateLegacyKnowledgeSnapshot({
     generationId,
-    sourceQuiesced = false,
     activate = false,
     onProgress,
   } = {}) {
     requireNonEmptyString(generationId, 'generationId');
-    if (sourceQuiesced !== true) {
-      throw new Error('Legacy knowledge writers must be quiesced before snapshot migration.');
-    }
     if (onProgress !== undefined && typeof onProgress !== 'function') {
       throw new TypeError('onProgress must be a function when provided.');
     }
 
+    const barrier = await acquireLegacyKnowledgeWriteBarrier(this.database);
+    const renewBarrier = () => renewLegacyKnowledgeWriteBarrier(this.database, barrier);
+    try {
     const legacyStores = [
       'knowledge',
       'knowledgeVersions',
@@ -641,7 +642,8 @@ export class GenerationLifecycleManager {
         completedState = 'active';
       }
       if (checkpointRecord) {
-        const cleanup = this.database.transaction(this.metadataStore, 'readwrite');
+        await renewBarrier();
+    const cleanup = this.database.transaction(this.metadataStore, 'readwrite');
         const cleanupDone = generationTransactionResult(cleanup);
         cleanup.objectStore(this.metadataStore).delete(checkpointKey);
         await cleanupDone;
@@ -684,6 +686,7 @@ export class GenerationLifecycleManager {
 
     await persistCheckpoint();
     while (checkpoint.phase < phases.length) {
+      await renewBarrier();
       const phase = phases[checkpoint.phase];
       const transaction = this.database.transaction(phase.storeName, 'readonly');
       const completed = generationTransactionResult(transaction);
@@ -715,7 +718,7 @@ export class GenerationLifecycleManager {
       checkpoint.afterKey = keys.at(-1);
       checkpoint.copied[phase.target] += rows.length;
       await persistCheckpoint();
-      onProgress?.({
+      await onProgress?.({
         generationId,
         phase: phase.target,
         copied: checkpoint.copied[phase.target],
@@ -723,6 +726,7 @@ export class GenerationLifecycleManager {
       });
     }
 
+    await renewBarrier();
     const legacyCountTransaction = this.database.transaction(legacyStores, 'readonly');
     const countDone = generationTransactionResult(legacyCountTransaction);
     const legacyKnowledge = legacyCountTransaction.objectStore('knowledge');
@@ -748,6 +752,7 @@ export class GenerationLifecycleManager {
         source,
         sourceCountsList[index],
       ])),
+      beforeChecksumBatch: renewBarrier,
     });
 
     const cleanup = this.database.transaction(this.metadataStore, 'readwrite');
@@ -755,7 +760,10 @@ export class GenerationLifecycleManager {
     cleanup.objectStore(this.metadataStore).delete(checkpointKey);
     await cleanupDone;
 
-    if (activate) await lifecycle.activateGeneration(generationId);
+    if (activate) {
+      await renewBarrier();
+      await lifecycle.activateGeneration(generationId);
+    }
     return {
       generationId,
       state: activate ? 'active' : ready.state,
@@ -765,6 +773,9 @@ export class GenerationLifecycleManager {
       checksum: ready.checksum,
       resumed: Boolean(checkpointRecord),
     };
+    } finally {
+      await releaseLegacyKnowledgeWriteBarrier(this.database, barrier);
+    }
   }
 
   /**
@@ -797,6 +808,7 @@ export class GenerationLifecycleManager {
     sourceCounts = {},
     checksum,
     validatedAt = new Date().toISOString(),
+    beforeChecksumBatch,
   } = {}) {
     requireNonEmptyString(generationId, 'generationId');
     for (const [name, value] of Object.entries({
@@ -838,7 +850,9 @@ export class GenerationLifecycleManager {
     const actualChecksum = await calculateGenerationSnapshotChecksum(
       this.database,
       generationId,
+      { onBatch: beforeChecksumBatch },
     );
+    await beforeChecksumBatch?.();
     if (checksum !== undefined && checksum.toLowerCase() !== actualChecksum) {
       throw new Error('Generation checksum mismatch; the frozen snapshot was not marked ready.');
     }
