@@ -6,15 +6,18 @@ import {
 } from '../../engines/llm/modelCatalog.js';
 
 let transformersPromise = null;
+let transformersModule = null;
 
 async function getTransformers() {
   transformersPromise ??= import('@huggingface/transformers').then((transformers) => {
     transformers.env.useBrowserCache = true;
     transformers.env.useWasmCache = true;
     transformers.env.cacheKey = 'demi-transformers-cache';
+    transformersModule = transformers;
     return transformers;
   }).catch((error) => {
     transformersPromise = null;
+    transformersModule = null;
     throw error;
   });
   return transformersPromise;
@@ -382,18 +385,21 @@ async function generate(requestId, payload) {
     throw error;
   }
 
-  const {
-    InterruptableStoppingCriteria,
-    ModelRegistry,
-    StoppingCriteriaList,
-    TextStreamer,
-  } = await getTransformers();
   generating = true;
   activeGenerationId = requestId;
   stopRequested = false;
-  interruptCriteria = new InterruptableStoppingCriteria();
 
   try {
+    // A model can only be generated after load(), which initializes this module.
+    // The synchronous fast path keeps the existing generation protocol immediate.
+    const transformers = transformersModule || await getTransformers();
+    const {
+      InterruptableStoppingCriteria,
+      ModelRegistry,
+      StoppingCriteriaList,
+      TextStreamer,
+    } = transformers;
+    interruptCriteria = new InterruptableStoppingCriteria();
     const messages = getMessages(payload);
     const run = async () => {
       let generatedText = '';
