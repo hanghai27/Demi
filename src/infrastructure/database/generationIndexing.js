@@ -367,11 +367,24 @@ export class GenerationKnowledgeRepository {
     const storeNames = [
       GENERATION_STORE_NAMES.records,
       ...GENERATION_POSTING_STORES,
+      GENERATION_STORE_NAMES.versions,
     ];
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
     transaction.objectStore(GENERATION_STORE_NAMES.records)
       .delete([this.generationId, source, recordId]);
+
+    const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+    const versionsRequest = versionsStore.index('generationRecord')
+      .getAll([this.generationId, source, recordId]);
+    versionsRequest.onerror = () => transaction.abort();
+    versionsRequest.onsuccess = () => {
+      for (const version of versionsRequest.result) {
+        if (version.status === 'active') {
+          versionsStore.put({ ...version, status: 'superseded' });
+        }
+      }
+    };
 
     for (const storeName of GENERATION_POSTING_STORES) {
       const postingStore = transaction.objectStore(storeName);
@@ -741,6 +754,9 @@ export class GenerationKnowledgeRepository {
       throw new TypeError('Review status must be accepted, rejected, or stale.');
     }
     requireNonEmptyString(reviewedAt, 'reviewedAt');
+    if (!Number.isFinite(Date.parse(reviewedAt))) {
+      throw new TypeError('reviewedAt must be a valid date string.');
+    }
     const transaction = this.database.transaction(GENERATION_STORE_NAMES.reviews, 'readwrite');
     const completed = generationTransactionResult(transaction);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
