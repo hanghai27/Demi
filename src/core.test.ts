@@ -37,7 +37,7 @@ test('stops bootstrap immediately when its AbortSignal is already cancelled', as
 
 test('stops the active bootstrap step when its AbortSignal fires during progress', async () => {
   const controller = new AbortController();
-  const progress = [];
+  const progress: Array<{ name: string, label: string, status: string }> = [];
 
   await assert.rejects(
     initializeDemi({
