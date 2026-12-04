@@ -216,18 +216,30 @@ try {
 
     for (let offset = 0; offset < total; offset += batchSize) {
       const size = Math.min(batchSize, total - offset);
-      const records = Array.from({ length: size }, (_, index) => {
-        const id = offset + index;
+      const makeBenchmarkRecord = (id) => {
         const topic = id % 100;
+        const subject = `chủ đề ${topic}`;
         return {
           id: `browser-bench-${String(id).padStart(8, '0')}`,
-          question: `Q${id}`,
-          answer: `A${id}`,
-          keywords: [],
-          categoryId: `b${topic}`,
+          question: `Làm thế nào để xử lý ${subject} trong tình huống số ${id}?`,
+          answer:
+            `Hãy xác định mục tiêu của ${subject}, kiểm tra thông tin liên quan, ` +
+            `chọn phương án an toàn và ghi nhận kết quả cho tình huống số ${id}.`,
+          aliases: [
+            `hướng dẫn ${subject}`,
+            `cách giải quyết tình huống ${id}`,
+          ],
+          keywords: ['hướng dẫn', 'xử lý', `chủ đề ${topic}`, `tình huống ${id}`],
+          categoryId: `topic-${topic}`,
+          locale: 'vi',
+          trustLevel: 'curated',
           status: 'approved',
+          updatedAt: '2026-01-01T00:00:00.000Z',
         };
-      });
+      };
+      const records = Array.from({ length: size }, (_, index) =>
+        makeBenchmarkRecord(offset + index)
+      );
       try {
         await db.putKnowledgeRecords(records, { source: 'learned', batchSize });
         written += size;
@@ -256,7 +268,7 @@ try {
     const randomRead = await db.getKnowledgeRecordsByIds(ids, { source: 'learned' });
     const randomReadMs = performance.now() - readStart;
 
-    const query = 'Q424242';
+    const query = 'tình huống số 424242';
     const lexicalStart = performance.now();
     const lexicalResults = count
       ? await db.searchKnowledgeCandidates(query, { maxCandidates: 100 })
@@ -307,11 +319,14 @@ try {
         { source: 'learned' }
       );
       const restoredSampleIntegrity = restoredSamples.length === sampleIds.length &&
-        restoredSamples.every((record, index) =>
-          record.id === sampleIds[index].key &&
-          record.question === `Q${sampleIds[index].id}` &&
-          record.answer === `A${sampleIds[index].id}`
-        );
+        restoredSamples.every((record, index) => {
+          const expected = makeBenchmarkRecord(sampleIds[index].id);
+          return record.id === expected.id &&
+            record.question === expected.question &&
+            record.answer === expected.answer &&
+            JSON.stringify(record.aliases) === JSON.stringify(expected.aliases) &&
+            JSON.stringify(record.keywords) === JSON.stringify(expected.keywords);
+        });
       const restoreVerificationMs = performance.now() - verifyStart;
       backup = {
         exportMs: Number(exportMs.toFixed(2)),
@@ -340,7 +355,7 @@ try {
     return {
       benchmark: 'real-browser-indexeddb',
       syntheticDataOnly: true,
-      datasetProfile: 'compact synthetic key-value knowledge records to isolate million-record IndexedDB scale',
+      datasetProfile: 'deterministic synthetic Q&A-shaped knowledge records with question, answer, aliases, keywords, locale, category, trust and status fields',
       userAgent: navigator.userAgent,
       recordsRequested: total,
       recordsWritten: written,
@@ -650,12 +665,17 @@ try {
         status: 'approved',
       }]);
 
-      const initialVectorKey = getOfflineVectorKeys(
+      const initialVectorKeys = getOfflineVectorKeys(
         'Generation native obsolete update? Initial generation record. initial alias'
-      )[0];
-      const updatedVectorKey = getOfflineVectorKeys(
+      );
+      const updatedVectorKeys = getOfflineVectorKeys(
         'Generation native current update? Updated generation record. updated alias'
-      )[0];
+      );
+      const removedVectorKey = initialVectorKeys.find((key) => !updatedVectorKeys.includes(key));
+      const updatedVectorKey = updatedVectorKeys[0];
+      if (!removedVectorKey) {
+        throw new Error('The replaced generation record must have at least one old-only vector key.');
+      }
       if ((await generationOne.searchByToken('obsolete')).length !== 0 ||
         (await generationOne.searchByToken('current')).length !== 1 ||
         (await generationOne.searchByToken('native', { source: 'learned' })).length !== 1 ||
@@ -663,7 +683,7 @@ try {
         (await generationTwo.searchByToken('current')).length !== 0 ||
         (await generationOne.searchByAlias('initial alias')).length !== 0 ||
         (await generationOne.searchByAlias('updated alias')).length !== 1 ||
-        (await generationOne.searchByVectorKey(initialVectorKey)).length !== 0 ||
+        (await generationOne.searchByVectorKey(removedVectorKey)).length !== 0 ||
         (await generationOne.searchByVectorKey(updatedVectorKey)).length !== 1 ||
         (await generationOne.searchByPretrainedVectorKey('initial-pretrained')).length !== 0 ||
         (await generationOne.searchByPretrainedVectorKey('updated-pretrained')).length !== 1 ||
