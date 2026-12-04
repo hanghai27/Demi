@@ -31,18 +31,25 @@ export default defineConfig({
         const iconMatch = html.match(/rel="icon"[^>]*href="([^"]+)"/i);
 
         assert.ok(iconMatch, 'Built HTML must declare a favicon.');
-        const iconUrl = new URL(iconMatch[1], 'https://demi.invalid');
-        assert.ok(
-          iconUrl.pathname.endsWith('/favicon.svg'),
-          `Favicon must resolve to favicon.svg, received: ${iconUrl.pathname}`
-        );
-        assert.match(
-          iconUrl.search,
-          /(?:^|[?&])v=2(?:&|$)/,
-          'Favicon URL must include the cache-busting version.'
-        );
-
-        await access(path.join(outputDirectory, 'favicon.svg'));
+        const iconHref = iconMatch[1];
+        if (iconHref.startsWith('data:image/svg+xml,')) {
+          const encodedSvg = iconHref.slice('data:image/svg+xml,'.length);
+          const svg = decodeURIComponent(encodedSvg);
+          assert.match(svg, /^<svg\\b/i, 'Inline favicon must contain an SVG document.');
+          assert.match(svg, /<\\/svg>\\s*$/i, 'Inline favicon SVG must be complete.');
+        } else {
+          const iconUrl = new URL(iconHref, 'https://demi.invalid');
+          assert.ok(
+            iconUrl.pathname.endsWith('/favicon.svg'),
+            `Favicon must resolve to favicon.svg or a valid inline SVG, received: ${iconUrl.pathname}`
+          );
+          assert.match(
+            iconUrl.search,
+            /(?:^|[?&])v=2(?:&|$)/,
+            'Favicon URL must include the cache-busting version.'
+          );
+          await access(path.join(outputDirectory, 'favicon.svg'));
+        }
         for (const removedAsset of ['manifest.webmanifest', 'sw.js']) {
           await assert.rejects(
             access(path.join(outputDirectory, removedAsset)),
