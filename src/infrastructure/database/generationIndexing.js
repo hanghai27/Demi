@@ -381,6 +381,71 @@ export class GenerationKnowledgeRepository {
   }
 
   /** @param {{ source?: string, afterId?: string | null, limit?: number, approvedOnly?: boolean }} [options] */
+  /**
+   * @param {Record<string, any>} record
+   * @param {{ source?: string }} [options]
+   * @returns {Promise<Record<string, any>>}
+   */
+  async putRecord(record, { source = record?.source || 'learned' } = {}) {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+      throw new TypeError('record must be an object.');
+    }
+    if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+      throw new Error(`Invalid knowledge source: ${source}.`);
+    }
+    const recordId = requireNonEmptyString(record.id, 'record.id');
+    const canonical = { ...record, generationId: this.generationId, source };
+    const recordKey = getGenerationRecordIndexKey({
+      generationId: this.generationId,
+      source,
+      recordId,
+    });
+    const storeNames = [
+      GENERATION_STORE_NAMES.records,
+      ...GENERATION_POSTING_STORES,
+      GENERATION_STORE_NAMES.versions,
+    ];
+    const transaction = this.database.transaction(storeNames, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+    const currentRequest = recordsStore.get([this.generationId, source, recordId]);
+    currentRequest.onerror = () => transaction.abort();
+    currentRequest.onsuccess = () => {
+      const current = currentRequest.result || null;
+      const versionsRequest = versionsStore.index('generationRecord')
+        .getAll([this.generationId, source, recordId]);
+      versionsRequest.onerror = () => transaction.abort();
+      versionsRequest.onsuccess = () => {
+        queueGenerationVersionChange(
+          versionsStore,
+          versionsRequest.result,
+          current,
+          canonical,
+          source,
+          this.generationId,
+        );
+        recordsStore.put(canonical);
+      };
+    };
+
+    for (const storeName of GENERATION_POSTING_STORES) {
+      const postingStore = transaction.objectStore(storeName);
+      const oldRows = postingStore.index('record').getAll(IDBKeyRange.only(recordKey));
+      oldRows.onerror = () => transaction.abort();
+      oldRows.onsuccess = () => {
+        for (const row of oldRows.result) postingStore.delete(row.key);
+        const rows = buildGenerationIndexRows(canonical, {
+          generationId: this.generationId,
+        })[storeName];
+        for (const row of rows) postingStore.put(row);
+      };
+    }
+
+    await completed;
+    return canonical;
+  }
+
   async getPage({
     source = 'learned',
     afterId = null,
