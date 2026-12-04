@@ -3071,11 +3071,9 @@ test('generation repository atomically replaces and deletes generation-scoped po
     await first.putRecords([{
       id: 'same-id',
       source: 'learned',
-      question: 'hello',
+      question: 'hello stale token',
       answer: 'first version',
-      tokens: ['hello', 'stale-token'],
-      normalizedAliases: ['greeting'],
-      vectorKeys: ['vector-old'],
+      aliases: ['greeting'],
       pretrainedVectorKeys: ['pretrained-old'],
       status: 'approved',
     }]);
@@ -3083,33 +3081,32 @@ test('generation repository atomically replaces and deletes generation-scoped po
     await first.putRecords([{
       id: 'same-id',
       source: 'learned',
-      question: 'hello again',
+      question: 'hello fresh token',
       answer: 'updated version',
-      tokens: ['hello', 'fresh-token'],
-      normalizedAliases: ['salutation'],
-      vectorKeys: ['vector-new'],
+      aliases: ['salutation'],
       pretrainedVectorKeys: ['pretrained-new'],
       status: 'approved',
     }]);
     await second.putRecords([{
       id: 'same-id',
       source: 'learned',
-      question: 'other generation',
+      question: 'other generation other token',
       answer: 'isolated',
-      tokens: ['hello', 'other-token'],
       status: 'approved',
     }]);
 
     assert.equal((await first.getRecord('learned', 'same-id')).answer, 'updated version');
-    assert.equal((await first.searchByToken('stale-token')).length, 0);
-    assert.equal((await first.searchByToken('fresh-token')).length, 1);
-    assert.equal((await second.searchByToken('other-token')).length, 1);
-    assert.equal((await second.searchByToken('fresh-token')).length, 0);
+    assert.equal((await first.searchByToken('stale')).length, 0);
+    assert.equal((await first.searchByToken('fresh')).length, 1);
+    assert.equal((await second.searchByToken('other')).length, 1);
+    assert.equal((await second.searchByToken('fresh')).length, 0);
     assert.equal((await first.searchByToken('hello', { source: 'learned' })).length, 1);
     assert.equal((await first.searchByAlias('greeting')).length, 0);
     assert.equal((await first.searchByAlias('salutation')).length, 1);
-    assert.equal((await first.searchByVectorKey('vector-old')).length, 0);
-    assert.equal((await first.searchByVectorKey('vector-new')).length, 1);
+    const oldVectorKey = getOfflineVectorKeys('hello stale token first version greeting')[0];
+    const newVectorKey = getOfflineVectorKeys('hello fresh token updated version salutation')[0];
+    assert.equal((await first.searchByVectorKey(oldVectorKey)).length, 0);
+    assert.equal((await first.searchByVectorKey(newVectorKey)).length, 1);
     assert.equal((await first.searchByPretrainedVectorKey('pretrained-old')).length, 0);
     assert.equal((await first.searchByPretrainedVectorKey('pretrained-new')).length, 1);
     assert.equal((await second.searchByAlias('salutation')).length, 0);
@@ -3117,13 +3114,13 @@ test('generation repository atomically replaces and deletes generation-scoped po
     assert.equal((await second.searchByPretrainedVectorKey('pretrained-new')).length, 0);
 
     await first.putRecords([
-      { id: 'a-pending', source: 'learned', tokens: ['approval-filter'], status: 'pending_review' },
-      { id: 'b-pending', source: 'learned', tokens: ['approval-filter'], status: 'rejected' },
-      { id: 'c-approved', source: 'learned', tokens: ['approval-filter'], status: 'approved' },
-      { id: 'd-approved', source: 'learned', tokens: ['approval-filter'], status: 'approved' },
+      { id: 'a-pending', source: 'learned', question: 'approval filter pending a', answer: 'pending', status: 'pending_review' },
+      { id: 'b-pending', source: 'learned', question: 'approval filter pending b', answer: 'pending', status: 'rejected' },
+      { id: 'c-approved', source: 'learned', question: 'approval filter approved c', answer: 'approved', status: 'approved' },
+      { id: 'd-approved', source: 'learned', question: 'approval filter approved d', answer: 'approved', status: 'approved' },
     ]);
     assert.deepEqual(
-      (await first.searchByToken('approval-filter', { approvedOnly: true, limit: 1 }))
+      (await first.searchByToken('approval', { approvedOnly: true, limit: 1 }))
         .map((record: Record<string, any>) => record.id),
       ['c-approved'],
       'approvedOnly must apply before the result limit, not after truncating postings',
