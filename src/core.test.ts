@@ -3159,6 +3159,69 @@ test('generation repository atomically replaces and deletes generation-scoped po
   }
 });
 
+test('generation single-record writes atomically maintain version history and all postings', async () => {
+  const databaseName = `demi-generation-single-write-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'single-write-g1');
+    const first = await repository.putRecord({
+      id: 'single-entry',
+      source: 'learned',
+      question: 'First question',
+      answer: 'First answer',
+      tokens: ['first-token'],
+      normalizedAliases: ['first-alias'],
+      vectorKeys: ['first-vector'],
+      pretrainedVectorKeys: ['first-pretrained'],
+      status: 'approved',
+    });
+    assert.equal(first.generationId, 'single-write-g1');
+    assert.equal((await repository.getVersions('learned', 'single-entry'))
+      .filter((version: { status?: string }) => version.status === 'active').length, 1);
+
+    await repository.putRecord({
+      ...first,
+      question: 'Second question',
+      answer: 'Second answer',
+      tokens: ['second-token'],
+      normalizedAliases: ['second-alias'],
+      vectorKeys: ['second-vector'],
+      pretrainedVectorKeys: ['second-pretrained'],
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    });
+    assert.equal((await repository.searchByToken('first-token')).length, 0);
+    assert.equal((await repository.searchByToken('second-token')).length, 1);
+    assert.equal((await repository.searchByAlias('first-alias')).length, 0);
+    assert.equal((await repository.searchByAlias('second-alias')).length, 1);
+    assert.equal((await repository.searchByVectorKey('first-vector')).length, 0);
+    assert.equal((await repository.searchByVectorKey('second-vector')).length, 1);
+    assert.equal((await repository.searchByPretrainedVectorKey('first-pretrained')).length, 0);
+    assert.equal((await repository.searchByPretrainedVectorKey('second-pretrained')).length, 1);
+    const versionsAfterUpdate = await repository.getVersions('learned', 'single-entry');
+    assert.equal(versionsAfterUpdate.filter((version: { status?: string }) => version.status === 'active').length, 1);
+    assert.equal(versionsAfterUpdate.filter((version: { status?: string }) => version.status === 'superseded').length, 1);
+
+    await repository.putRecord({
+      ...(await repository.getRecord('learned', 'single-entry')),
+      updatedAt: '2026-01-03T00:00:00.000Z',
+    });
+    assert.equal((await repository.getVersions('learned', 'single-entry')).length, 2);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation single-write test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation repository pins counts and paginated reads to one generation snapshot', async () => {
   const databaseName = `demi-generation-pages-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
