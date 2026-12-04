@@ -1034,6 +1034,7 @@ export class GenerationKnowledgeRepository {
   }
 
   /** @param {string | null} [source=null] */
+  /** @param {'bundled' | 'custom' | 'learned' | 'pack' | null} [source] */
   async countRecords(source = null) {
     if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
       throw new Error(`Invalid knowledge source: ${source}.`);
@@ -2415,6 +2416,7 @@ export class GenerationKnowledgeRepository {
     return this.listRecords(options);
   }
 
+  /** @param {'bundled' | 'custom' | 'learned' | 'pack' | null} [source] */
   async countKnowledgeRecords(source = null) {
     return this.countRecords(source);
   }
