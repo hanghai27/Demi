@@ -230,3 +230,86 @@ cleanup (old inverted rows removed, new rows inserted atomically). The baseline 
 candidate benchmark must include index build time, additional storage, write
 throughput, and search p95 so the index design is evaluated end-to-end.
 
+
+
+### Proposed schema-v14 physical layout (design only; not implemented)
+
+This section makes the next adapter/migration work concrete without changing the
+v13 production database. The exact index set remains subject to the Chromium
+baseline and query audit. Do not interpret this proposal as approval to bump the
+database version or switch callers.
+
+#### Generation-owned stores
+
+| Store | Primary key | Required indexes / purpose |
+| --- | --- | --- |
+| `knowledgeGenerations` | `generationId` | Manifest: state (`building`, `ready`, `active`, `retained`, `deleting`), schema/data format, creation time, record/source counts, history counts, checksum, and parent generation. |
+| `knowledgeByGeneration` | `[generationId, source, id]` | `[generationId, source]`; `[generationId, normalizedQuestion, source]`; `[generationId, categoryId, source]`; `[generationId, packId, source]`; `[generationId, status, source]`. This is the canonical record store. |
+| `knowledgeTokenLookup` | `[generationId, token, source, recordId]` | Primary-key range supports generation + token + optional source lookup. Rows are derived from the canonical record's unique normalized token set. |
+| `knowledgeAliasLookup` | `[generationId, alias, source, recordId]` | Generation-scoped exact/alias lookup; one row per unique normalized alias. |
+| `knowledgeVectorLookup` | `[generationId, vectorKey, source, recordId]` | Offline lexical/subword vector candidate lookup; one row per unique vector key. |
+| `knowledgePretrainedVectorLookup` | `[generationId, vectorKey, source, recordId]` | Pretrained embedding candidate lookup; one row per unique pretrained vector key. |
+| `knowledgeVersionsByGeneration` | `[generationId, source, recordId, versionId]` | `[generationId, source, recordId]`; preserves the current per-record version timeline within a generation. |
+| `knowledgeReviewsByGeneration` | `[generationId, proposalId]` | `[generationId, status]`; `[generationId, source, recordId]`; proposal decisions belong to the snapshot they were made against. |
+
+The active pointer is one metadata row (for example, key
+`knowledge:active-generation`) containing only the active `generationId` and
+pointer revision. The generation manifest is not itself the authority for reads:
+the pointer row is. Pointer activation and the corresponding manifest state
+transition must happen in one read-write transaction.
+
+#### Index row invariants
+
+- Every canonical record mutation and its derived lookup-row mutations commit in
+  the same transaction. A failed write must not leave stale token/alias/vector rows.
+- Normalize and de-duplicate each token, alias, and vector key before inserting
+  rows. The compound primary key prevents duplicate rows for the same
+  generation/key/source/record tuple.
+- Updating a record first removes all old derived rows for its exact
+  `generationId + source + recordId`, then inserts the new derived rows and
+  replaces the canonical record in the same transaction.
+- Deleting or replacing a source/pack removes canonical records and all their
+  lookup rows in one transaction. No global cursor scan across unrelated
+  generations is permitted.
+- `sourceTokenIds` should not be copied as an opaque generation-prefixed string
+  index. Its current identity is derivable from the token lookup tuple; confirm
+  every caller during the query audit before removing the legacy field.
+- Keep the existing multi-entry indexes out of the generation canonical store.
+  IndexedDB rejects compound key paths with `multiEntry: true`; the lookup stores
+  deliberately use scalar compound primary keys instead.
+
+#### Version, review, and pointer semantics
+
+A generation is a complete logical snapshot: canonical knowledge, version
+history, and review proposals are copied and validated together. Version IDs and
+proposal IDs remain unchanged when copied, but their primary keys include the
+generation. This allows the same immutable history item to exist in both the
+active and retained generations without cross-generation collisions.
+
+A review proposal is valid only for the generation containing its original
+record/version. Accepting a proposal must update the canonical record, its
+derived lookup rows, and the proposal status in one transaction against the same
+generation snapshot. If that generation is no longer active, reject as stale
+rather than applying it to the newly activated generation.
+
+The migration must not copy a moving v13 source. The initial v13 copy should run
+while writes are serialized through a migration gate, or use a journaled
+dual-write protocol with a replayable high-water mark. A vague promise to
+"dual-write" is insufficient: the implementation must prove that each
+acknowledged mutation is represented exactly once in the candidate generation
+before marking its manifest `ready`.
+
+#### Required adapter contract before schema bump
+
+Implement the generation repository as a separate adapter first, with v13 still
+authoritative. Its contract should accept an explicit generation snapshot for
+multi-transaction operations and return that snapshot with paged results. The
+adapter parity suite must compare normalized records, ordering, counts, search
+candidate identities, version timelines, review states, and source/pack mutation
+results against v13 fixtures.
+
+Do not add the stores listed above until the baseline report is attached to the
+PR and the exact query-to-index mapping is reviewed. The first schema migration
+must be additive and restartable; it must leave v13 stores untouched until
+candidate verification succeeds. A failed migration may delete only its own
+incomplete candidate generation, never the v13 source or active pointer.
