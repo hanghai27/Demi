@@ -3129,8 +3129,23 @@ test('generation repository atomically replaces and deletes generation-scoped po
       'approvedOnly must apply before the result limit, not after truncating postings',
     );
 
+    await first.putVersions([{
+      source: 'learned',
+      recordId: 'same-id',
+      versionId: 'delete-active-v1',
+      content: { id: 'same-id', answer: 'updated version' },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      recordedAt: '2026-01-01T00:00:00.000Z',
+      status: 'active',
+    }]);
     await first.deleteRecord('learned', 'same-id');
     assert.equal(await first.getRecord('learned', 'same-id'), null);
+    assert.equal(
+      (await first.getVersions('learned', 'same-id'))
+        .find((version: { versionId?: string }) => version.versionId === 'delete-active-v1')?.status,
+      'superseded',
+      'deleting a record must close its active version just like the v13 repository',
+    );
     assert.equal((await first.searchByToken('hello')).length, 0);
     assert.equal((await second.searchByToken('hello')).length, 1);
   } finally {
