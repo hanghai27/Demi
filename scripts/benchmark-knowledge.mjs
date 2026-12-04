@@ -321,7 +321,21 @@ try {
       );
       const restoredSampleIntegrity = restoredSamples.length === sampleIds.length &&
         restoredSamples.every((record, index) => {
-          const expected = makeBenchmarkRecord(sampleIds[index].id);
+          const id = sampleIds[index].id;
+          const topic = id % 100;
+          const subject = `chủ đề ${topic}`;
+          const expected = {
+            id: `browser-bench-${String(id).padStart(8, '0')}`,
+            question: `Làm thế nào để xử lý ${subject} trong tình huống số ${id}?`,
+            answer:
+              `Hãy xác định mục tiêu của ${subject}, kiểm tra thông tin liên quan, ` +
+              `chọn phương án an toàn và ghi nhận kết quả cho tình huống số ${id}.`,
+            aliases: [
+              `hướng dẫn ${subject}`,
+              `cách giải quyết tình huống ${id}`,
+            ],
+            keywords: ['hướng dẫn', 'xử lý', `chủ đề ${topic}`, `tình huống ${id}`],
+          };
           return record.id === expected.id &&
             record.question === expected.question &&
             record.answer === expected.answer &&
