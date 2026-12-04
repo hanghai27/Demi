@@ -11,7 +11,7 @@ on:
       backup_restore:
         description: Include the slower streaming backup and restore stress test
         required: true
-        default: false
+        default: true
         type: boolean
 
 permissions:
