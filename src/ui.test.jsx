@@ -66,6 +66,28 @@ describe('chat learning interactions', () => {
 });
 
 
+describe('application appearance', () => {
+  it('starts in dark mode and persists the selected light mode', () => {
+    window.localStorage.removeItem('demi_theme');
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+      configurable: true,
+      value: vi.fn(),
+    });
+
+    const { container } = render(<App />);
+    const appRoot = container.querySelector('[data-theme]');
+    expect(appRoot?.getAttribute('data-theme')).toBe('dark');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chuyển sang chế độ sáng' }));
+    expect(appRoot?.getAttribute('data-theme')).toBe('light');
+    expect(window.localStorage.getItem('demi_theme')).toBe('light');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chuyển sang chế độ tối' }));
+    expect(appRoot?.getAttribute('data-theme')).toBe('dark');
+    expect(window.localStorage.getItem('demi_theme')).toBe('dark');
+  });
+});
+
 describe('offline application startup', () => {
   it('uses general bundled knowledge without making a network request', () => {
     const fetchMock = vi.fn();
