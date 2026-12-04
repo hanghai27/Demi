@@ -105,6 +105,20 @@
     radial-gradient(ellipse at 0% 0%, rgba(81, 160, 224, 0.16), transparent 52%),
     linear-gradient(180deg, #0d1b30 0%, #091321 62%, #080f1b 100%);
 }
+
+[data-theme='light'] .demi-sidebar {
+  background: linear-gradient(180deg, #ffffff 0%, #f3f6fb 100%);
+}
+[data-theme='light'] .demi-sidebar-content {
+  background: linear-gradient(180deg, #ffffff 0%, #f3f6fb 100%);
+  color: var(--text-primary);
+}
+[data-theme='light'] .demi-sidebar-content .text-white {
+  color: var(--text-primary);
+}
+[data-theme='light'] .demi-sidebar-content > .border-b {
+  border-color: var(--border);
+}
 .demi-main { min-width: 0; background: transparent; }
 .demi-topbar {
   position: relative;
