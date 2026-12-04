@@ -74,6 +74,11 @@ try {
       await page.getByRole('button', { name: 'Mở danh sách chủ đề gợi ý' }).click();
       const mobileDialog = page.getByRole('dialog', { name: 'Menu gợi ý câu hỏi' });
       await mobileDialog.waitFor({ state: 'visible' });
+      await page.waitForFunction(() => {
+        const dialog = globalThis.document.querySelector('[role="dialog"][aria-label="Menu gợi ý câu hỏi"]');
+        const first = dialog?.querySelector('div.relative button:not([disabled])');
+        return Boolean(first && globalThis.document.activeElement === first);
+      });
 
       const focusTrapResult = await page.evaluate(() => {
         const dialog = globalThis.document.querySelector('[role="dialog"][aria-label="Menu gợi ý câu hỏi"]');
