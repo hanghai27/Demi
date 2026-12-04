@@ -3443,6 +3443,7 @@ test('generation single-record writes atomically maintain version history and al
       question: 'Second token question',
       answer: 'Second answer',
       aliases: ['second alias'],
+      keywords: ['second alias'],
       pretrainedVectorKeys: ['second-pretrained'],
       updatedAt: '2026-01-02T00:00:00.000Z',
     });
@@ -3575,8 +3576,8 @@ test('generation repository replaces sources and packs with atomic postings and 
     ]);
 
     const sourceResult = await repository.replaceSource('learned', [
-      { id: 'source-a', answer: 'new A', tokens: ['source-new-a'], status: 'approved' },
-      { id: 'source-c', answer: 'new C', tokens: ['source-new-c'], status: 'approved' },
+      { id: 'source-a', question: 'Source A updated', answer: 'new A', status: 'approved' },
+      { id: 'source-c', question: 'Source C new', answer: 'new C', status: 'approved' },
     ]);
     assert.deepEqual(sourceResult, { written: 2 });
     assert.equal(await repository.getRecord('learned', 'source-b'), null);
@@ -3589,8 +3590,8 @@ test('generation repository replaces sources and packs with atomic postings and 
       .find((version: { versionId?: string }) => version.versionId === 'active-source-b')?.status, 'superseded');
 
     const packResult = await repository.replacePack('starter-pack', [
-      { id: 'pack-a', answer: 'new pack A', tokens: ['pack-new-a'], status: 'approved' },
-      { id: 'pack-c', answer: 'new pack C', tokens: ['pack-new-c'], status: 'approved' },
+      { id: 'pack-a', question: 'Pack A updated', answer: 'new pack A', status: 'approved' },
+      { id: 'pack-c', question: 'Pack C new', answer: 'new pack C', status: 'approved' },
     ]);
     assert.deepEqual(packResult, { packId: 'starter-pack', written: 2 });
     assert.equal(await repository.getRecord('pack', 'pack-b'), null);
