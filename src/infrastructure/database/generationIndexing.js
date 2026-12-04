@@ -1,3 +1,5 @@
+import { normalizeText } from '../../utils/textNormalization.js';
+
 /**
  * Pure helpers for the proposed generation-scoped IndexedDB inverted stores.
  *
@@ -862,6 +864,113 @@ export class GenerationKnowledgeRepository {
 
     await completed;
     return records;
+  }
+
+  /**
+   * @param {string} query
+   * @param {{ limitPerTerm?: number, maxCandidates?: number, maxIndexedTerms?: number, source?: string | null }} [options]
+   * @returns {Promise<Array<Record<string, any>>>}
+   */
+  async searchCandidates(query, options = {}) {
+    const {
+      limitPerTerm = 120,
+      maxCandidates = 1200,
+      maxIndexedTerms = 6,
+      source = null,
+    } = options;
+    const normalizedQuery = normalizeText(query);
+    if (!normalizedQuery) return [];
+    if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+      throw new Error(`Invalid knowledge source: ${source}.`);
+    }
+    if (!Number.isInteger(limitPerTerm) || limitPerTerm < 1 || limitPerTerm > 5000 ||
+      !Number.isInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > 10000 ||
+      !Number.isInteger(maxIndexedTerms) || maxIndexedTerms < 1 || maxIndexedTerms > 12) {
+      throw new RangeError('Invalid generation search limits.');
+    }
+
+    const queryTokens = uniqueStrings(normalizedQuery.split(' ').filter(Boolean), 12);
+    const transaction = this.database.transaction([
+      GENERATION_STORE_NAMES.records,
+      GENERATION_STORE_NAMES.tokens,
+    ], 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const exactIndex = recordsStore.index('generationQuestionSource');
+    const tokenIndex = transaction.objectStore(GENERATION_STORE_NAMES.tokens)
+      .index(source === null ? 'generationValue' : 'generationValueSource');
+    const sources = source === null ? ['learned', 'custom', 'bundled', 'pack'] : [source];
+    const exactRequests = sources.map((recordSource) => generationRequestResult(
+      exactIndex.getAll([
+        this.generationId,
+        normalizedQuery,
+        recordSource,
+      ], limitPerTerm)
+    ));
+    const tokenCountRequests = queryTokens.map(async (token) => ({
+      token,
+      count: await generationRequestResult(tokenIndex.count(
+        source === null
+          ? [this.generationId, token]
+          : [this.generationId, token, source]
+      )),
+    }));
+    const [exactGroups, tokenCounts] = await Promise.all([
+      Promise.all(exactRequests),
+      Promise.all(tokenCountRequests),
+    ]);
+    await completed;
+
+    const rarestTokens = tokenCounts
+      .filter(({ count }) => count > 0)
+      .sort((left, right) => left.count - right.count || left.token.localeCompare(right.token))
+      .slice(0, maxIndexedTerms);
+    const [aliasRecords, tokenGroups] = await Promise.all([
+      source === null
+        ? this.searchByAlias(normalizedQuery, { limit: limitPerTerm })
+        : Promise.resolve([]),
+      Promise.all(rarestTokens.map(({ token }) => this.searchByToken(token, {
+        source: source || undefined,
+        limit: limitPerTerm,
+      }))),
+    ]);
+
+    const priority = { learned: 3, custom: 2, bundled: 1, pack: 0 };
+    const byIdentity = new Map();
+    for (const record of [...exactGroups, aliasRecords, ...tokenGroups].flat()) {
+      if (!record || record.status !== 'approved' || (source && record.source !== source)) continue;
+      const identity = `${record.id}::${record.normalizedQuestion}`;
+      const existing = byIdentity.get(identity);
+      if (!existing || priority[record.source] > priority[existing.source]) {
+        byIdentity.set(identity, record);
+      }
+    }
+
+    return [...byIdentity.values()]
+      .map((record) => {
+        const recordTokens = new Set(record.tokens || []);
+        const matchedTokenCount = queryTokens.reduce(
+          (count, token) => count + Number(recordTokens.has(token)),
+          0
+        );
+        return {
+          record,
+          exactQuestion: Number(record.normalizedQuestion === normalizedQuery),
+          exactAlias: Number(record.normalizedAliases?.includes(normalizedQuery)),
+          matchedTokenCount,
+          tokenCoverage: matchedTokenCount / Math.max(1, queryTokens.length),
+        };
+      })
+      .sort((left, right) =>
+        right.exactQuestion - left.exactQuestion ||
+        right.exactAlias - left.exactAlias ||
+        right.tokenCoverage - left.tokenCoverage ||
+        right.matchedTokenCount - left.matchedTokenCount ||
+        priority[right.record.source] - priority[left.record.source] ||
+        left.record.id.localeCompare(right.record.id)
+      )
+      .slice(0, maxCandidates)
+      .map(({ record }) => record);
   }
 
   /** @param {string} token */
