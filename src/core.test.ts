@@ -3259,6 +3259,9 @@ test('accepts a generation review proposal atomically across records, postings, 
       reviewedAt: '2026-01-03T00:00:00.000Z',
     });
     assert.equal(result.status, 'accepted');
+    if (!result || result.status !== 'accepted') {
+      throw new Error('Expected the generation review proposal to be accepted.');
+    }
     assert.equal(result.record.answer, 'New answer');
     assert.equal((await repository.getRecord('learned', original.id)).answer, 'New answer');
     assert.equal((await repository.searchByToken('old-token')).length, 0);
@@ -3268,8 +3271,8 @@ test('accepts a generation review proposal atomically across records, postings, 
     assert.equal((await repository.searchByPretrainedVectorKey('new-pretrained')).length, 1);
     assert.equal((await repository.getReviewProposals({ status: 'accepted' })).length, 1);
     const versions = await repository.getVersions('learned', original.id);
-    assert.equal(versions.some((version) => version.versionId === 'review-base-v1' && version.status === 'superseded'), true);
-    assert.equal(versions.some((version) => version.status === 'active' && version.content.answer === 'New answer'), true);
+    assert.equal(versions.some((version: { versionId?: string; status?: string }) => version.versionId === 'review-base-v1' && version.status === 'superseded'), true);
+    assert.equal(versions.some((version: { status?: string; content?: { answer?: string } }) => version.status === 'active' && version.content?.answer === 'New answer'), true);
   } finally {
     database.close();
     await new Promise<void>((resolve, reject) => {
