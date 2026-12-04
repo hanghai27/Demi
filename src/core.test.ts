@@ -3273,6 +3273,29 @@ test('accepts a generation review proposal atomically across records, postings, 
     const versions = await repository.getVersions('learned', original.id);
     assert.equal(versions.some((version: { versionId?: string; status?: string }) => version.versionId === 'review-base-v1' && version.status === 'superseded'), true);
     assert.equal(versions.some((version: { status?: string; content?: { answer?: string } }) => version.status === 'active' && version.content?.answer === 'New answer'), true);
+
+    const accepted = await repository.getRecord('learned', original.id);
+    const activeVersion = versions.find((version: { status?: string }) => version.status === 'active');
+    await repository.putReviewProposals([{
+      proposalId: 'review-accept-unchanged',
+      source: 'learned',
+      recordId: original.id,
+      originalRecord: accepted,
+      proposedRecord: accepted,
+      basedOnVersionId: activeVersion.versionId,
+      status: 'pending_review',
+      createdAt: '2026-01-04T00:00:00.000Z',
+    }]);
+    const unchangedResult = await repository.acceptReviewProposal('review-accept-unchanged', {
+      reviewedAt: '2026-01-05T00:00:00.000Z',
+    });
+    assert.equal(unchangedResult.status, 'accepted');
+    const unchangedVersions = await repository.getVersions('learned', original.id);
+    assert.equal(unchangedVersions.filter((version: { status?: string }) => version.status === 'active').length, 1);
+    assert.equal(
+      unchangedVersions.find((version: { status?: string }) => version.status === 'active').versionId,
+      activeVersion.versionId,
+    );
   } finally {
     database.close();
     await new Promise<void>((resolve, reject) => {
