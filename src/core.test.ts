@@ -3096,6 +3096,11 @@ test('generation lifecycle activates, rolls back, and deletes only inactive gene
       await first.getKnowledgeMetadata('generation-test-metadata'),
       { ready: true, count: 1 },
     );
+    await assert.rejects(
+      first.setKnowledgeMetadata(GENERATION_ACTIVE_POINTER_KEY, { generationId: 'attacker' }),
+      /reserved/,
+    );
+    assert.equal(await lifecycle.getActiveGenerationId(), null);
     assert.equal(
       first.normalizeKnowledgeRecord({
         id: 'normalized',
@@ -3120,6 +3125,14 @@ test('generation lifecycle activates, rolls back, and deletes only inactive gene
     });
     await lifecycle.activateGeneration('g1');
     assert.equal(await lifecycle.getActiveGenerationId(), 'g1');
+    await assert.rejects(
+      first.putRecord({
+        id: 'active-write',
+        question: 'active generation is immutable',
+        answer: 'must reject',
+      }, { source: 'learned' }),
+    );
+    assert.equal(await first.getRecord('learned', 'active-write'), null);
 
     await lifecycle.createGeneration({ generationId: 'g2', parentGenerationId: 'g1', reason: 'restore' });
     const second = new GenerationKnowledgeRepository(database, 'g2');
@@ -3140,10 +3153,42 @@ test('generation lifecycle activates, rolls back, and deletes only inactive gene
     await lifecycle.activateGeneration('g2');
     assert.equal(await lifecycle.getActiveGenerationId(), 'g2');
     assert.equal((await lifecycle.getManifest('g1')).state, 'retained');
+    await assert.rejects(
+      first.putRecord({
+        id: 'retained-write',
+        question: 'retained generation is immutable',
+        answer: 'must reject',
+      }, { source: 'learned' }),
+    );
+    await assert.rejects(
+      second.putRecord({
+        id: 'active-second-write',
+        question: 'active generation is immutable',
+        answer: 'must reject',
+      }, { source: 'learned' }),
+    );
+    assert.equal(await first.getRecord('learned', 'retained-write'), null);
+    assert.equal(await second.getRecord('learned', 'active-second-write'), null);
 
     await assert.rejects(lifecycle.deleteGeneration('g2'), /active generation/);
     await lifecycle.rollbackGeneration('g1');
     assert.equal(await lifecycle.getActiveGenerationId(), 'g1');
+    await assert.rejects(
+      first.putRecord({
+        id: 'rolled-back-active-write',
+        question: 'rolled back active generation remains immutable',
+        answer: 'must reject',
+      }, { source: 'learned' }),
+    );
+    await assert.rejects(
+      second.putRecord({
+        id: 'rolled-back-retained-write',
+        question: 'newly retained generation remains immutable',
+        answer: 'must reject',
+      }, { source: 'learned' }),
+    );
+    assert.equal(await first.getRecord('learned', 'rolled-back-active-write'), null);
+    assert.equal(await second.getRecord('learned', 'rolled-back-retained-write'), null);
     assert.equal((await lifecycle.getManifest('g2')).state, 'retained');
 
     assert.equal(await lifecycle.deleteGeneration('g2'), true);
