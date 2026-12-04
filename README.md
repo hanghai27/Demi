@@ -9,6 +9,7 @@ Demi là ứng dụng trợ lý AI chạy trực tiếp trong trình duyệt. �
 - [Tính năng](#tính-năng)
 - [Kiến trúc](#kiến-trúc)
 - [Yêu cầu và cài đặt](#yêu-cầu-và-cài-đặt)
+- [Xác minh phát hành đầy đủ](#xác-minh-phát-hành-đầy-đủ)
 - [Các lệnh phát triển và kiểm tra](#các-lệnh-phát-triển-và-kiểm-tra)
 - [Sử dụng Demi](#sử-dụng-demi)
 - [Kho kiến thức và sao lưu](#kho-kiến-thức-và-sao-lưu)
