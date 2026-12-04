@@ -345,12 +345,15 @@ export class GenerationKnowledgeRepository {
     return true;
   }
 
-  /**
-   * @param {string} token
-   * @param {{ source?: string, approvedOnly?: boolean, limit?: number }} options
-   */
-  async searchByToken(token, { source, approvedOnly = false, limit = 200 } = {}) {
-    requireNonEmptyString(token, 'token');
+  async _searchByPosting(storeName, value, {
+    source,
+    approvedOnly = false,
+    limit = 200,
+  } = {}) {
+    if (!GENERATION_POSTING_STORES.includes(storeName)) {
+      throw new TypeError('Unknown generation posting store.');
+    }
+    requireNonEmptyString(value, 'lookup value');
     if (source !== undefined) requireNonEmptyString(source, 'source');
     if (!Number.isInteger(limit) || limit < 1 || limit > 5000) {
       throw new RangeError('limit must be between 1 and 5000.');
@@ -358,20 +361,20 @@ export class GenerationKnowledgeRepository {
 
     const transaction = this.database.transaction([
       GENERATION_STORE_NAMES.records,
-      GENERATION_STORE_NAMES.tokens,
+      storeName,
     ], 'readonly');
     const completed = generationTransactionResult(transaction);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
-    const postingIndex = transaction.objectStore(GENERATION_STORE_NAMES.tokens)
+    const postingIndex = transaction.objectStore(storeName)
       .index(source === undefined ? 'generationValue' : 'generationValueSource');
     const postingKey = source === undefined
-      ? [this.generationId, token]
-      : [this.generationId, token, source];
+      ? [this.generationId, value]
+      : [this.generationId, value, source];
     const records = await new Promise((resolve, reject) => {
       const cursorRequest = postingIndex.openCursor(IDBKeyRange.only(postingKey));
       const matches = [];
       cursorRequest.onerror = () => reject(
-        cursorRequest.error || new Error('Unable to read generation token postings.')
+        cursorRequest.error || new Error('Unable to read generation lookup postings.')
       );
       cursorRequest.onsuccess = () => {
         const cursor = cursorRequest.result;
@@ -387,7 +390,7 @@ export class GenerationKnowledgeRepository {
           posting.recordId,
         ]);
         recordRequest.onerror = () => reject(
-          recordRequest.error || new Error('Unable to read a generation token candidate.')
+          recordRequest.error || new Error('Unable to read a generation lookup candidate.')
         );
         recordRequest.onsuccess = () => {
           const record = recordRequest.result;
@@ -402,5 +405,25 @@ export class GenerationKnowledgeRepository {
 
     await completed;
     return records;
+  }
+
+  /** @param {string} token */
+  async searchByToken(token, options = {}) {
+    return this._searchByPosting(GENERATION_STORE_NAMES.tokens, token, options);
+  }
+
+  /** @param {string} alias */
+  async searchByAlias(alias, options = {}) {
+    return this._searchByPosting(GENERATION_STORE_NAMES.aliases, alias, options);
+  }
+
+  /** @param {string} vectorKey */
+  async searchByVectorKey(vectorKey, options = {}) {
+    return this._searchByPosting(GENERATION_STORE_NAMES.vectors, vectorKey, options);
+  }
+
+  /** @param {string} vectorKey */
+  async searchByPretrainedVectorKey(vectorKey, options = {}) {
+    return this._searchByPosting(GENERATION_STORE_NAMES.pretrainedVectors, vectorKey, options);
   }
 }
