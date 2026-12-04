@@ -3257,8 +3257,8 @@ test('ready generations reject repository mutations until activation', async () 
       }]),
     );
     await assert.rejects(repository.deleteRecord('learned', 'snapshot-record'));
-    assert.equal(await repository.countRecords('learned'), 2);
-    assert.equal((await repository.getRecord('learned', 'legacy-late-write')).answer, 'Must be copied on resume');
+    assert.equal(await repository.countRecords('learned'), 1);
+    assert.equal((await repository.getRecord('learned', 'legacy-1')).answer, 'Updated after migration interruption');
     assert.equal(await repository.getRecord('learned', 'late-write'), null);
   } finally {
     database.close();
@@ -3402,11 +3402,11 @@ test('legacy v13 knowledge migration resumes from a durable batch checkpoint', a
     assert.equal(interrupted, true);
     assert.equal((await lifecycle.getManifest(generationId)).state, 'building');
 
-    await putKnowledgeRecord({ id: 'legacy-late-write', question: 'Acknowledged after migration interruption', answer: 'Must be copied on resume' });
+    await putKnowledgeRecords([{ id: 'legacy-1', question: 'Legacy question one', answer: 'Updated after migration interruption', status: 'approved' }], { source: 'learned' });
     const migrated = await lifecycle.migrateLegacyKnowledgeSnapshot({ generationId });
     assert.equal(migrated.state, 'ready');
-    assert.equal(migrated.recordCount, 4);
-    assert.equal(migrated.versionCount, 3);
+    assert.equal(migrated.recordCount, 3);
+    assert.equal(migrated.versionCount, 2);
     assert.equal(migrated.reviewCount, 1);
 
     const repository = new GenerationKnowledgeRepository(database, generationId);
