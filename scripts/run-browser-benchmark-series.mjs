@@ -68,7 +68,7 @@ async function runBrowserBenchmark(index, label, { backupRestore = includeBackup
             report.completed !== true) {
           throw new Error(`Benchmark ${label} did not complete the requested ${records} records.`);
         }
-        if (includeBackupRestore &&
+        if (backupRestore &&
             (report.backup?.restoredKnowledgeCount !== records ||
              report.backup?.restoredRecords !== records ||
              report.backup?.restoredSampleIntegrity !== true ||
@@ -93,7 +93,7 @@ async function runBrowserBenchmark(index, label, { backupRestore = includeBackup
         if (!Number.isFinite(report.recordsPerSecond) || report.recordsPerSecond <= 0) {
           throw new Error(`Benchmark ${label} is missing a valid recordsPerSecond value.`);
         }
-        if (includeBackupRestore &&
+        if (backupRestore &&
             (!Number.isFinite(report.backup?.exportMs) ||
              !Number.isFinite(report.backup?.stageMs) ||
              !Number.isFinite(report.backup?.commitMs) ||
