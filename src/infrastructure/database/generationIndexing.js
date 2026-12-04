@@ -69,7 +69,7 @@ export function buildGenerationIndexRows(record, { generationId } = {}) {
  * `recordKey`; callers delete by IDBKeyRange.only(prefix) in the same
  * read-write transaction as canonical record replacement/deletion.
  */
-export function getGenerationRecordIndexPrefix({ generationId, source, recordId } = {}) {
+export function getGenerationRecordIndexKey({ generationId, source, recordId } = {}) {
   return [
     requireNonEmptyString(generationId, 'generationId'),
     requireNonEmptyString(source, 'source'),
