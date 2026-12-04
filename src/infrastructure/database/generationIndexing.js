@@ -380,6 +380,132 @@ export class GenerationKnowledgeRepository {
     return { written: prepared.length };
   }
 
+  async getPage({
+    source = 'learned',
+    afterId = null,
+    limit = 50,
+    approvedOnly = true,
+  } = {}) {
+    if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+      throw new Error(`Invalid knowledge source: ${source}.`);
+    }
+    if (afterId !== null) requireNonEmptyString(afterId, 'afterId');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      throw new RangeError('limit must be between 1 and 200.');
+    }
+
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const store = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const lower = afterId === null
+      ? [this.generationId, source, '']
+      : [this.generationId, source, afterId];
+    const request = store.openCursor(IDBKeyRange.lowerBound(lower, afterId !== null));
+    const records = [];
+    let hasMore = false;
+    const cursorTask = new Promise((resolve, reject) => {
+      request.onerror = () => reject(
+        request.error || new Error('Unable to read a generation knowledge page.')
+      );
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const record = cursor.value;
+        if (record.generationId !== this.generationId || record.source !== source) {
+          resolve();
+          return;
+        }
+        if (!approvedOnly || record.status === 'approved') {
+          records.push(record);
+          if (records.length > limit) {
+            hasMore = true;
+            resolve();
+            return;
+          }
+        }
+        cursor.continue();
+      };
+    });
+
+    try {
+      await cursorTask;
+      await completed;
+    } catch (error) {
+      await completed.catch(() => {});
+      throw error;
+    }
+
+    const pageRecords = hasMore ? records.slice(0, limit) : records;
+    return {
+      records: pageRecords,
+      nextCursor: hasMore ? pageRecords.at(-1)?.id ?? null : null,
+      hasMore,
+      limit,
+      generationId: this.generationId,
+    };
+  }
+
+  async countRecords(source = null) {
+    if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+      throw new Error(`Invalid knowledge source: ${source}.`);
+    }
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const store = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const countRequest = source === null
+      ? store.count(IDBKeyRange.bound(
+        [this.generationId, '', ''],
+        [this.generationId, '\uffff', '\uffff'],
+      ))
+      : store.index('generationSource').count([this.generationId, source]);
+    const count = await generationRequestResult(countRequest);
+    await completed;
+    return count;
+  }
+
+  async listRecords({
+    source = 'learned',
+    offset = 0,
+    limit = 50,
+    approvedOnly = true,
+  } = {}) {
+    if (!Number.isInteger(offset) || offset < 0) {
+      throw new RangeError('offset must be a non-negative integer.');
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      throw new RangeError('limit must be between 1 and 200.');
+    }
+
+    let afterId = null;
+    let matched = 0;
+    const records = [];
+    while (true) {
+      const page = await this.getPage({
+        source,
+        afterId,
+        limit: 200,
+        approvedOnly,
+      });
+      for (const record of page.records) {
+        if (matched >= offset && records.length < limit) records.push(record);
+        matched += 1;
+      }
+      if (!page.hasMore || !page.nextCursor) break;
+      afterId = page.nextCursor;
+    }
+    return {
+      records,
+      total: matched,
+      offset,
+      limit,
+      hasMore: offset + records.length < matched,
+      generationId: this.generationId,
+    };
+  }
+
   async getRecordsByIds(ids, { source } = {}) {
     if (!Array.isArray(ids)) throw new TypeError('ids must be an array.');
     requireNonEmptyString(source, 'source');
