@@ -1,4 +1,9 @@
 import { normalizeText } from '../../utils/textNormalization.js';
+import {
+  cosineSimilarity,
+  embedTextOffline,
+  getOfflineVectorKeys,
+} from '../../engines/retrieval/offlineEmbedding.js';
 
 /**
  * Pure helpers for the proposed generation-scoped IndexedDB inverted stores.
@@ -864,6 +869,80 @@ export class GenerationKnowledgeRepository {
 
     await completed;
     return records;
+  }
+
+  /**
+   * @param {string} query
+   * @param {{ source?: string | null, limit?: number, candidateLimit?: number, minScore?: number }} [options]
+   * @returns {Promise<Array<{ record: Record<string, any>, score: number }>>}
+   */
+  async searchVectors(query, {
+    source = null,
+    limit = 20,
+    candidateLimit = 500,
+    minScore = 0.05,
+  } = {}) {
+    if (typeof query !== 'string' || !query.trim()) return [];
+    if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+      throw new Error(`Invalid knowledge source: ${source}.`);
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
+      !Number.isInteger(candidateLimit) || candidateLimit < 1 || candidateLimit > 5000 ||
+      typeof minScore !== 'number' || minScore < -1 || minScore > 1) {
+      throw new RangeError('Invalid generation vector search parameters.');
+    }
+
+    const queryVector = embedTextOffline(query);
+    const vectorKeys = getOfflineVectorKeys(query, 12);
+    if (!vectorKeys.length) return [];
+
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.vectors, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const index = transaction.objectStore(GENERATION_STORE_NAMES.vectors)
+      .index(source === null ? 'generationValue' : 'generationValueSource');
+    const counts = await Promise.all(vectorKeys.map(async (key) => ({
+      key,
+      count: await generationRequestResult(index.count(
+        source === null
+          ? [this.generationId, key]
+          : [this.generationId, key, source]
+      )),
+    })));
+    await completed;
+
+    const rarestKeys = counts
+      .filter((item) => item.count > 0)
+      .sort((left, right) => left.count - right.count || left.key.localeCompare(right.key))
+      .slice(0, 6);
+    if (!rarestKeys.length) return [];
+
+    const groups = await Promise.all(rarestKeys.map(({ key }) =>
+      this.searchByVectorKey(key, {
+        source: source || undefined,
+        limit: candidateLimit,
+      })
+    ));
+    const unique = new Map();
+    for (const record of groups.flat()) {
+      if (!record || record.status !== 'approved' || (source && record.source !== source)) continue;
+      unique.set(record.source + '\\u0000' + record.id, record);
+    }
+
+    return [...unique.values()]
+      .map((record) => {
+        const text = [
+          record.question,
+          record.answer,
+          ...(record.aliases || []),
+          ...(record.keywords || []),
+        ].join(' ');
+        return { record, score: cosineSimilarity(queryVector, embedTextOffline(text)) };
+      })
+      .filter((item) => item.score >= minScore)
+      .sort((left, right) => right.score - left.score ||
+        left.record.source.localeCompare(right.record.source) ||
+        left.record.id.localeCompare(right.record.id))
+      .slice(0, limit);
   }
 
   /**
