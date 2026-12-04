@@ -6,12 +6,14 @@ import {
   Copy,
   Download,
   Menu,
+  Moon,
   MessageSquarePlus,
   PackageOpen,
   Plus,
   Send,
   ShieldCheck,
   Sparkles,
+  Sun,
   Square,
   Trash2,
   Upload,
@@ -244,6 +246,8 @@ export default function ChatWindow({
   dataLoadError,
   dataLoadingStatus,
   onRetryDataLoad,
+  theme = 'dark',
+  onToggleTheme,
 }) {
   const scrollContainerRef = useRef(null);
 
@@ -281,6 +285,12 @@ export default function ChatWindow({
         </div>
 
         <div className="flex w-full shrink-0 items-center justify-between gap-1 sm:w-auto sm:justify-end sm:gap-1.5">
+          <HeaderActionButton
+            ariaLabel={theme === 'dark' ? 'Chuyển sang chế độ sáng' : 'Chuyển sang chế độ tối'}
+            icon={theme === 'dark' ? Sun : Moon}
+            label={theme === 'dark' ? 'Sáng' : 'Tối'}
+            onClick={onToggleTheme}
+          />
           <HeaderActionButton
             ariaLabel="Import dữ liệu JSON"
             icon={Upload}
