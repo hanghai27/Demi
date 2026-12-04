@@ -833,6 +833,167 @@ export class GenerationKnowledgeRepository {
     );
   }
 
+  async getVersionPage({ afterKey = null, limit = 200 } = {}) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
+      (afterKey !== null && (!Array.isArray(afterKey) || afterKey.length !== 3 ||
+        afterKey.some((part) => typeof part !== 'string' || !part)))) {
+      throw new RangeError('Invalid generation version page cursor or limit.');
+    }
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.versions, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const store = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+    const lower = afterKey === null
+      ? IDBKeyRange.lowerBound([this.generationId, '', '', ''])
+      : IDBKeyRange.lowerBound([this.generationId, ...afterKey], true);
+    const request = store.openCursor(lower);
+    const records = [];
+    let nextCursor = null;
+    let hasMore = false;
+    const cursorTask = new Promise((resolve, reject) => {
+      request.onerror = () => reject(
+        request.error || new Error('Unable to read a generation version page.')
+      );
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const version = cursor.value;
+        if (version.generationId !== this.generationId) {
+          resolve();
+          return;
+        }
+        if (records.length === limit) {
+          hasMore = true;
+          resolve();
+          return;
+        }
+        records.push(version);
+        nextCursor = [version.source, version.recordId, version.versionId];
+        cursor.continue();
+      };
+    });
+    try {
+      await cursorTask;
+      await completed;
+    } catch (error) {
+      await completed.catch(() => {});
+      throw error;
+    }
+    return {
+      records,
+      nextCursor: hasMore ? nextCursor : null,
+      hasMore,
+      limit,
+      generationId: this.generationId,
+    };
+  }
+
+  async getReviewPage({ afterId = null, limit = 200 } = {}) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
+      (afterId !== null && (typeof afterId !== 'string' || !afterId))) {
+      throw new RangeError('Invalid generation review page cursor or limit.');
+    }
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.reviews, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const store = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
+    const lower = afterId === null
+      ? IDBKeyRange.lowerBound([this.generationId, ''])
+      : IDBKeyRange.lowerBound([this.generationId, afterId], true);
+    const request = store.openCursor(lower);
+    const records = [];
+    let nextCursor = null;
+    let hasMore = false;
+    const cursorTask = new Promise((resolve, reject) => {
+      request.onerror = () => reject(
+        request.error || new Error('Unable to read a generation review page.')
+      );
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        const proposal = cursor.value;
+        if (proposal.generationId !== this.generationId) {
+          resolve();
+          return;
+        }
+        if (records.length === limit) {
+          hasMore = true;
+          resolve();
+          return;
+        }
+        records.push(proposal);
+        nextCursor = proposal.proposalId;
+        cursor.continue();
+      };
+    });
+    try {
+      await cursorTask;
+      await completed;
+    } catch (error) {
+      await completed.catch(() => {});
+      throw error;
+    }
+    return {
+      records,
+      nextCursor: hasMore ? nextCursor : null,
+      hasMore,
+      limit,
+      generationId: this.generationId,
+    };
+  }
+
+  async mergeHistory({ versions = [], reviews = [] } = {}) {
+    const validVersions = Array.isArray(versions) && versions.every((version) =>
+      version && typeof version.source === 'string' &&
+      typeof version.recordId === 'string' && typeof version.versionId === 'string'
+    );
+    const validReviews = Array.isArray(reviews) && reviews.every((proposal) =>
+      proposal && typeof proposal.proposalId === 'string'
+    );
+    if (!validVersions || !validReviews) {
+      throw new TypeError('Generation history is invalid.');
+    }
+    const preparedVersions = versions.map((version) => ({
+      ...version,
+      generationId: this.generationId,
+    }));
+    const preparedReviews = reviews.map((proposal) => ({
+      ...proposal,
+      generationId: this.generationId,
+    }));
+    const transaction = this.database.transaction([
+      GENERATION_STORE_NAMES.versions,
+      GENERATION_STORE_NAMES.reviews,
+    ], 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+    const reviewsStore = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
+
+    for (const version of preparedVersions) {
+      const key = [this.generationId, version.source, version.recordId, version.versionId];
+      const request = versionsStore.get(key);
+      request.onerror = () => transaction.abort();
+      request.onsuccess = () => {
+        const existing = request.result;
+        if (!existing) versionsStore.add(version);
+        else if (JSON.stringify(existing) !== JSON.stringify(version)) transaction.abort();
+      };
+    }
+    for (const proposal of preparedReviews) {
+      const request = reviewsStore.get([this.generationId, proposal.proposalId]);
+      request.onerror = () => transaction.abort();
+      request.onsuccess = () => {
+        if (!request.result) reviewsStore.add(proposal);
+      };
+    }
+    await completed;
+    return true;
+  }
+
   async putReviewProposals(proposals) {
     if (!Array.isArray(proposals)) throw new TypeError('proposals must be an array.');
     const prepared = proposals.map((proposal) => {
