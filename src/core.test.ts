@@ -3158,6 +3158,47 @@ test('generation repository atomically replaces and deletes generation-scoped po
   }
 });
 
+test('generation hybrid search merges lexical and vector candidates without duplicates', async () => {
+  const databaseName = `demi-generation-hybrid-search-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'hybrid-search-g1');
+    await repository.putRecords([
+      {
+        id: 'hybrid-one',
+        source: 'learned',
+        question: 'hello world',
+        answer: 'hello world',
+        status: 'approved',
+      },
+    ]);
+    const candidates = await repository.searchHybridCandidates('hello world');
+    assert.deepEqual(candidates.map((record: Record<string, any>) => record.id), ['hybrid-one']);
+    assert.deepEqual(
+      (await repository.searchHybridCandidates('hello world', { maxCandidates: 1 }))
+        .map((record: Record<string, any>) => record.id),
+      ['hybrid-one'],
+    );
+    assert.deepEqual(
+      await repository.searchHybridCandidates('hello world', { source: 'custom' }),
+      [],
+    );
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation hybrid search test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation pretrained vector search ranks quantized embeddings by source and score', async () => {
   const databaseName = `demi-generation-pretrained-search-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
