@@ -61,6 +61,12 @@ jobs:
       - name: Verify pretrained multilingual embeddings with and without network access in Chromium
         run: npm run test:embedding:browser
 
+      - name: Download Qwen2.5 and verify real browser inference
+        timeout-minutes: 60
+        env:
+          DEMI_LLM_TEST_TIMEOUT_MS: '3600000'
+        run: npm run test:llm:browser
+
       - name: Run real-browser IndexedDB benchmark
         env:
           DEMI_BENCHMARK_RECORDS: ${{ inputs.records || '1000000' }}
@@ -78,4 +84,5 @@ jobs:
             browser-knowledge-benchmark-*.json
             browser-knowledge-benchmark-series.json
             pretrained-embedding-browser-test.json
+            qwen25-browser-inference.json
           if-no-files-found: ignore
