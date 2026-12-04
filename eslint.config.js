@@ -48,11 +48,4 @@ export default [
       globals: globals.node,
     },
   },
-  {
-    files: ['src/features/learning/learningFeature.jsx'],
-    rules: {
-      // Some legacy imported records do not have a stable unique key.
-      '@eslint-react/no-array-index-key': 'off',
-    },
-  },
 ];
