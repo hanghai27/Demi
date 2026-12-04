@@ -1316,6 +1316,7 @@ export class GenerationKnowledgeRepository {
       GENERATION_STORE_NAMES.records,
       ...GENERATION_POSTING_STORES,
       GENERATION_STORE_NAMES.versions,
+      GENERATION_STORE_NAMES.manifests,
     ];
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
