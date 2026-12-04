@@ -284,6 +284,7 @@ function createKnowledgeVersion(record, source, {
     `version-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
   status = 'active',
   basedOnVersionId,
+  recordedAt,
 } = {}) {
   const now = new Date().toISOString();
   return {
@@ -294,7 +295,7 @@ function createKnowledgeVersion(record, source, {
     createdAt: typeof record.createdAt === 'string'
       ? record.createdAt
       : (typeof record.updatedAt === 'string' ? record.updatedAt : now),
-    recordedAt: now,
+    recordedAt: recordedAt || now,
     status,
     ...(basedOnVersionId ? { basedOnVersionId } : {}),
   };
@@ -320,8 +321,15 @@ function queueVersionChange(versionStore, existingVersions, current, next, sourc
       versionStore.put({ ...version, status: 'superseded' });
     }
   }
+  const latestRecordedAt = existingVersions.reduce((latest, version) => {
+    const timestamp = Date.parse(version.recordedAt || '');
+    return Number.isFinite(timestamp) ? Math.max(latest, timestamp) : latest;
+  }, 0);
+  const nextRecordedAt = new Date(Math.max(Date.now(), latestRecordedAt + 1)).toISOString();
+
   versionStore.put(createKnowledgeVersion(next, source, {
     basedOnVersionId: baseVersion?.versionId,
+    recordedAt: nextRecordedAt,
   }));
 }
 
