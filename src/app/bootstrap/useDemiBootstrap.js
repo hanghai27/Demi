@@ -282,14 +282,12 @@ export function useDemiBootstrap({
       .then((result) => {
         if (cancelled || signal.aborted) return;
         onInitializedRef.current(result);
-        setBootstrapProgressState({
+        setBootstrapProgressState((previous) => ({
           key: bootstrapKey,
           status: 'ready',
-          progress: bootstrapProgressState?.key === bootstrapKey
-            ? bootstrapProgressState.progress
-            : null,
+          progress: previous?.key === bootstrapKey ? previous.progress : null,
           error: '',
-        });
+        }));
         indexReadyRef.current = true;
       })
       .catch((error) => {
@@ -308,16 +306,13 @@ export function useDemiBootstrap({
             errorMessage = error.message;
           }
         }
-        setBootstrapProgressState({
+        setBootstrapProgressState((previous) => ({
           key: bootstrapKey,
           status: 'error',
-          progress: bootstrapProgressState?.key === bootstrapKey
-            ? bootstrapProgressState.progress
-            : null,
+          progress: previous?.key === bootstrapKey ? previous.progress : null,
           error: errorMessage,
-        });
-      })
-      .catch(() => {});
+        }));
+      });
 
     return () => {
       cancelled = true;
@@ -333,7 +328,7 @@ export function useDemiBootstrap({
       }
     };
     // Loại bỏ onInitialized, onFailure khỏi dependency array vì đã dùng ref
-  }, [baseDataSignature, bootstrapAttempt, indexReadyRef, knowledgeData, searchClientRef]);
+  }, [bootstrapKey, indexReadyRef, searchClientRef]);
 
   const retryBootstrap = useCallback(() => {
     setBootstrapAttempt((attempt) => attempt + 1);
