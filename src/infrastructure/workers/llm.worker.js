@@ -404,7 +404,10 @@ async function generate(requestId, payload) {
           if (!stopRequested) generatedText += chunk;
         },
       });
-      await generator(messages, buildGenerationOptions(payload, streamer, interruptCriteria, StoppingCriteriaList));
+      await generator(
+        messages,
+        buildGenerationOptions(payload, streamer, interruptCriteria, StoppingCriteriaList)
+      );
       return generatedText;
     };
 
