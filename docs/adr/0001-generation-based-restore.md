@@ -139,3 +139,51 @@ by this inventory commit. The next implementation unit should first introduce
 a generation-aware database access layer with parity tests for the APIs above,
 while leaving v13 reads and the existing atomic restore path intact. Only after
 that parity layer passes should restore staging target an inactive generation.
+
+### Generation parity matrix (source audit)
+
+The following matrix is the required adapter boundary. It is based on the exported
+functions and IndexedDB transaction sites in the current v13 implementation.
+A future generation layer is not complete until every row has a parity test.
+
+| API group | Current entry points | Required generation behavior |
+| --- | --- | --- |
+| Record writes | `putKnowledgeRecords`, `putKnowledgeRecord` | Resolve the active generation and write records plus version history in the same transaction where they are currently coupled. Batched writes must pin one generation for the full call or detect activation and restart safely. |
+| Record reads | `getKnowledgeRecordsByIds`, `getKnowledgePage`, `listKnowledgeRecords`, `countKnowledgeRecords` | Read one active-generation snapshot; include generation in every primary-key or index range. Return the generation with page cursors and reject/restart a continuation if its snapshot is no longer valid. |
+| Record mutations | `deleteKnowledgeRecord`, `replaceKnowledgeSource`, `replaceKnowledgePack`, `removeKnowledgePack` | Scope deletes, replacement scans, version lookups, and writes to the same generation. Preserve source/pack replacement semantics and version status transitions. |
+| Search | `searchKnowledgeCandidates`, `searchPretrainedKnowledgeVectors`, `searchKnowledgeVectors`, `searchKnowledgeHybridCandidates` | Bind every exact, alias, token, vector-key, and pretrained-vector-key query to the same generation. Candidate de-duplication must use the generation-scoped record identity. |
+| Embedding maintenance | `rebuildPretrainedEmbeddingIndex`, `clearPretrainedEmbeddingIndex` | Pin the generation across read batches and write batches; an activation during rebuild must not write stale records into the new active generation. Keep model metadata separate from generation data unless it describes generation-specific index state. |
+| Version history | `getKnowledgeVersions`, `getKnowledgeVersionPage`, `mergeKnowledgeHistory` | Define whether history is generation-owned or immutable and referenced by generation. Restore and rollback must reproduce the same visible version timeline as v13. |
+| Review workflow | `getKnowledgeReviewProposals`, `getKnowledgeReviewPage`, `createKnowledgeReviewProposal`, `resolveKnowledgeReviewProposal` | Proposal reads and writes must reference the generation of their original record. Acceptance must update the same generation snapshot and preserve stale-proposal detection. |
+| Metadata and lifecycle | `getKnowledgeMetadata`, `setKnowledgeMetadata`, `deleteKnowledgeDatabase` | Keep global application metadata separate from active-generation metadata. Database deletion must remove generation data and pointers without leaving an apparently valid active pointer. |
+
+#### Transaction and snapshot rules
+
+- Do not cache an active generation across independent operations. Resolve it inside
+  the transaction that reads or mutates generation-owned data.
+- For multi-transaction operations (large writes, vector rebuilds, paged reads), carry
+  an explicit `generationId` snapshot. Before committing a later batch, verify that
+  the snapshot is still valid; otherwise abort/restart or finish against the retained
+  generation according to a documented lease policy.
+- A compound generation key must preserve the current source and record identity:
+  `[generationId, source, id]`. All current indexes must gain a leading
+  `generationId` component or be replaced with equivalent generation-scoped indexes.
+- History and review stores cannot remain implicitly global if rollback is expected to
+  restore a complete logical snapshot. The schema design must specify retention,
+  uniqueness, and lookup behavior for both stores before implementation.
+- Keep metadata keys such as pretrained-model readiness global unless their value is
+  explicitly tied to a particular generation. Do not duplicate unrelated settings
+  during generation copy.
+- The first implementation PR must include a parity table-driven test covering each
+  entry point above against the v13 implementation, including empty results,
+  pagination boundaries, duplicate IDs, source replacement, pack replacement,
+  pending/stale review transitions, and history merge behavior.
+
+#### Scope boundary
+
+This audit adds no object store, schema version, active pointer, migration, or runtime
+feature flag. It deliberately leaves all v13 reads, writes, and the existing atomic
+restore transaction unchanged. The next code change should introduce the adapter and
+parity tests behind the existing v13 path; it must not switch production callers to
+generation storage until those tests and the Chromium baseline are available.
+
