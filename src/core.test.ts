@@ -3583,7 +3583,8 @@ test('generation repository replaces sources and packs with atomic postings and 
     assert.equal(await repository.getRecord('learned', 'source-b'), null);
     assert.equal((await repository.getRecord('learned', 'source-a')).answer, 'new A');
     assert.equal((await repository.searchByToken('source-old-a')).length, 0);
-    assert.equal((await repository.searchByToken('source-new-a')).length, 1);
+    assert.equal((await repository.searchByToken('updated', { source: 'learned' }))
+      .some((record: Record<string, any>) => record.id === 'source-a'), true);
     assert.equal((await repository.getVersions('learned', 'source-a'))
       .filter((version: { status?: string }) => version.status === 'active').length, 1);
     assert.equal((await repository.getVersions('learned', 'source-b'))
@@ -3595,8 +3596,10 @@ test('generation repository replaces sources and packs with atomic postings and 
     ]);
     assert.deepEqual(packResult, { packId: 'starter-pack', written: 2 });
     assert.equal(await repository.getRecord('pack', 'pack-b'), null);
+    assert.equal(await repository.getRecord('pack', 'starter-pack:pack-a') !== null, true);
     assert.equal((await repository.searchByToken('pack-old-a')).length, 0);
-    assert.equal((await repository.searchByToken('pack-new-a')).length, 1);
+    assert.equal((await repository.searchByToken('updated', { source: 'pack' }))
+      .some((record: Record<string, any>) => record.id === 'starter-pack:pack-a'), true);
     assert.equal((await repository.searchByToken('pack-other')).length, 1);
     assert.equal((await repository.getVersions('pack', 'pack-b'))
       .find((version: { versionId?: string }) => version.versionId === 'active-pack-b')?.status, 'superseded');
@@ -3610,10 +3613,11 @@ test('generation repository replaces sources and packs with atomic postings and 
       status: 'approved',
     }]);
     assert.equal(await repository.removePack('starter-pack'), true);
-    assert.equal(await repository.getRecord('pack', 'pack-a'), null);
-    assert.equal(await repository.getRecord('pack', 'pack-c'), null);
-    assert.equal((await repository.searchByToken('pack-new-a')).length, 0);
-    assert.equal((await repository.getVersions('pack', 'pack-a'))
+    assert.equal(await repository.getRecord('pack', 'starter-pack:pack-a'), null);
+    assert.equal(await repository.getRecord('pack', 'starter-pack:pack-c'), null);
+    assert.equal((await repository.searchByToken('updated', { source: 'pack' }))
+      .some((record: Record<string, any>) => record.id === 'starter-pack:pack-a'), false);
+    assert.equal((await repository.getVersions('pack', 'starter-pack:pack-a'))
       .filter((version: { status?: string }) => version.status === 'active').length, 0);
     assert.equal((await repository.getVersions('pack', 'pack-unversioned')).length, 0);
     assert.equal((await repository.searchByToken('pack-other')).length, 1);
