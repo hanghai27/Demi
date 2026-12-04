@@ -3326,6 +3326,16 @@ test('generation checksum mismatch freezes writes and can be safely revalidated'
   }
 });
 
+test('generation normalization preserves already-qualified legacy pack IDs', () => {
+  const record = normalizeGenerationRecord({
+    id: 'starter:legacy-3',
+    packId: 'starter',
+    question: 'Pack question',
+    answer: 'Pack answer',
+  }, 'pack');
+  assert.equal(record.id, 'starter:legacy-3');
+});
+
 test('legacy v13 knowledge migration resumes from a durable batch checkpoint', async () => {
   const databaseName = `demi-legacy-generation-migration-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
@@ -3350,7 +3360,7 @@ test('legacy v13 knowledge migration resumes from a durable batch checkpoint', a
   const legacyRecords = [
     { source: 'learned', id: 'legacy-1', question: 'Legacy question one', answer: 'Legacy answer one', status: 'approved' },
     { source: 'custom', id: 'legacy-2', question: 'Legacy question two', answer: 'Legacy answer two', status: 'approved' },
-    { source: 'pack', id: 'legacy-3', packId: 'starter', question: 'Legacy question three', answer: 'Legacy answer three', status: 'approved' },
+    { source: 'pack', id: 'starter:legacy-3', packId: 'starter', question: 'Legacy question three', answer: 'Legacy answer three', status: 'approved' },
   ];
   const legacyVersions = [
     { source: 'learned', recordId: 'legacy-1', versionId: 'legacy-v1', content: { question: 'Legacy question one' }, status: 'active', createdAt: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-01T00:00:00.000Z' },
