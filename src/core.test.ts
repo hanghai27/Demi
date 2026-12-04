@@ -3411,6 +3411,7 @@ test('legacy v13 knowledge migration resumes from a durable batch checkpoint', a
 
     const repository = new GenerationKnowledgeRepository(database, generationId);
     assert.equal(await repository.countRecords('learned'), 1);
+    assert.equal((await repository.getRecord('learned', 'legacy-1')).answer, 'Updated after migration interruption');
     assert.equal(await repository.countRecords('custom'), 1);
     assert.equal(await repository.countRecords('pack'), 1);
     assert.equal((await repository.getRecord('pack', 'starter:legacy-3')).question, 'Legacy question three');
