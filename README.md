@@ -336,6 +336,30 @@ side-by-side browser benchmarks and recovery tests. The target design is:
 - Quota failures must leave the old active generation untouched. Report required and
   available storage when estimates are available; estimates are advisory only.
 
+### Implemented legacy write fence (database epoch 15)
+
+The v13 stores remain authoritative, but snapshot migration now has an enforceable
+cross-tab write fence instead of relying on a caller-supplied quiescence flag:
+
+- The database version is advanced to 15. Existing v14 connections receive a
+  versionchange event and close; old v14 code cannot reopen the newer database.
+- Every legacy record/history/review/embedding mutation transaction includes the
+  metadata store, checks the durable migration lease, and increments a monotonic
+  source revision in the same transaction.
+- Barrier acquisition is serialized by IndexedDB against those writer transactions.
+  The migration renews its lease between bounded copy batches and checksum pages.
+- If a crashed migration is resumed after the lease expires, the checkpoint's
+  source revision is compared with the current revision. Any intervening legacy
+  mutation invalidates and deletes the partial generation before a full recopy.
+- Atomic restore commit uses the same write fence. Receiving and staging a backup
+  remain available; only the final transaction that changes authoritative records
+  is blocked during snapshot migration.
+
+This closes the snapshot-writer race for the audited application APIs. It does not
+implement dual-write, generation-aware production reads, or active-generation
+cutover. The v13 stores remain the source of truth until those steps and their
+recovery tests are complete.
+
 ## Benchmark protocol
 
 Run the current atomic implementation and the candidate implementation in the same
