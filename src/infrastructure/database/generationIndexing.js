@@ -417,6 +417,323 @@ const GENERATION_POSTING_STORES = Object.freeze(
   Object.values(GENERATION_INDEX_STORES)
 );
 
+export const GENERATION_ACTIVE_POINTER_KEY = 'knowledge:active-generation';
+
+function generationStoreRange(storeName, generationId) {
+  switch (storeName) {
+    case GENERATION_STORE_NAMES.records:
+      return IDBKeyRange.bound([generationId, '', ''], [generationId, '\\uffff', '\\uffff']);
+    case GENERATION_STORE_NAMES.tokens:
+    case GENERATION_STORE_NAMES.aliases:
+    case GENERATION_STORE_NAMES.vectors:
+    case GENERATION_STORE_NAMES.pretrainedVectors:
+      return IDBKeyRange.bound([generationId, '', '', ''], [generationId, '\\uffff', '\\uffff', '\\uffff']);
+    case GENERATION_STORE_NAMES.versions:
+      return IDBKeyRange.bound([generationId, '', '', ''], [generationId, '\\uffff', '\\uffff', '\\uffff']);
+    case GENERATION_STORE_NAMES.reviews:
+      return IDBKeyRange.bound([generationId, ''], [generationId, '\\uffff']);
+    default:
+      throw new Error('Unknown generation store: ' + storeName);
+  }
+}
+
+/**
+ * Atomic lifecycle operations for generation manifests and the active pointer.
+ * Record contents are managed by GenerationKnowledgeRepository; this manager
+ * never deletes an active generation and only activates verified manifests.
+ */
+export class GenerationLifecycleManager {
+  constructor(database, { metadataStore = 'metadata', batchSize = 500 } = {}) {
+    if (!database || typeof database.transaction !== 'function') {
+      throw new TypeError('database must be an open IndexedDB database.');
+    }
+    if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
+      throw new RangeError('batchSize must be between 1 and 1000.');
+    }
+    this.database = database;
+    this.metadataStore = metadataStore;
+    this.batchSize = batchSize;
+  }
+
+  async getActiveGenerationId() {
+    const transaction = this.database.transaction(this.metadataStore, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const pointer = await generationRequestResult(
+      transaction.objectStore(this.metadataStore).get(GENERATION_ACTIVE_POINTER_KEY)
+    );
+    await completed;
+    return pointer?.generationId || null;
+  }
+
+  async getManifest(generationId) {
+    requireNonEmptyString(generationId, 'generationId');
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.manifests, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const manifest = await generationRequestResult(
+      transaction.objectStore(GENERATION_STORE_NAMES.manifests).get(generationId)
+    );
+    await completed;
+    return manifest || null;
+  }
+
+  async createGeneration({
+    generationId,
+    parentGenerationId = null,
+    reason = 'migration',
+    createdAt = new Date().toISOString(),
+  } = {}) {
+    requireNonEmptyString(generationId, 'generationId');
+    requireNonEmptyString(reason, 'reason');
+    if (parentGenerationId !== null) requireNonEmptyString(parentGenerationId, 'parentGenerationId');
+    if (!Number.isFinite(Date.parse(createdAt))) throw new TypeError('createdAt must be a valid date string.');
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.manifests, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const manifest = {
+      generationId,
+      parentGenerationId,
+      state: 'building',
+      reason,
+      schemaVersion: 14,
+      createdAt,
+      updatedAt: createdAt,
+      recordCount: 0,
+      versionCount: 0,
+      reviewCount: 0,
+      sourceCounts: {},
+    };
+    transaction.objectStore(GENERATION_STORE_NAMES.manifests).add(manifest);
+    await completed;
+    return manifest;
+  }
+
+  async markGenerationReady(generationId, {
+    expectedRecordCount,
+    expectedVersionCount,
+    expectedReviewCount,
+    sourceCounts = {},
+    checksum,
+    validatedAt = new Date().toISOString(),
+  } = {}) {
+    requireNonEmptyString(generationId, 'generationId');
+    for (const [name, value] of Object.entries({
+      expectedRecordCount, expectedVersionCount, expectedReviewCount,
+    })) {
+      if (!Number.isInteger(value) || value < 0) throw new RangeError(name + ' must be a non-negative integer.');
+    }
+    if (typeof checksum !== 'string' || !/^[a-f0-9]{64}$/i.test(checksum)) {
+      throw new TypeError('checksum must be a SHA-256 hex digest.');
+    }
+    if (!Number.isFinite(Date.parse(validatedAt))) throw new TypeError('validatedAt must be a valid date string.');
+
+    const storeNames = [
+      GENERATION_STORE_NAMES.manifests,
+      GENERATION_STORE_NAMES.records,
+      GENERATION_STORE_NAMES.versions,
+      GENERATION_STORE_NAMES.reviews,
+    ];
+    const transaction = this.database.transaction(storeNames, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const manifestStore = transaction.objectStore(GENERATION_STORE_NAMES.manifests);
+    const manifestRequest = manifestStore.get(generationId);
+    let readyManifest;
+
+    manifestRequest.onsuccess = () => {
+      const manifest = manifestRequest.result;
+      if (!manifest || manifest.state !== 'building') {
+        transaction.abort();
+        return;
+      }
+      const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+      const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+      const reviewsStore = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
+      const sources = ['bundled', 'custom', 'learned', 'pack'];
+      Promise.all([
+        ...sources.map((source) => generationRequestResult(
+          recordsStore.index('generationSource').count([generationId, source])
+        )),
+        ...sources.map((source) => generationRequestResult(
+          versionsStore.index('generationSource').count([generationId, source])
+        )),
+        generationRequestResult(reviewsStore.index('generationStatus').count(
+          IDBKeyRange.bound([generationId, ''], [generationId, '\\uffff'])
+        )),
+      ]).then((counts) => {
+        const actualSourceCounts = Object.fromEntries(sources.map((source, index) => [source, counts[index]]));
+        const actualRecordCount = Object.values(actualSourceCounts).reduce((sum, value) => sum + value, 0);
+        const actualVersionCount = counts.slice(sources.length, sources.length * 2)
+          .reduce((sum, value) => sum + value, 0);
+        const actualReviewCount = counts.at(-1);
+        const sourceCountsMatch = Object.entries(sourceCounts).every(([source, count]) =>
+          actualSourceCounts[source] === count
+        );
+        if (actualRecordCount !== expectedRecordCount ||
+          actualVersionCount !== expectedVersionCount ||
+          actualReviewCount !== expectedReviewCount ||
+          !sourceCountsMatch) {
+          transaction.abort();
+          return;
+        }
+        readyManifest = {
+          ...manifest,
+          state: 'ready',
+          recordCount: actualRecordCount,
+          versionCount: actualVersionCount,
+          reviewCount: actualReviewCount,
+          sourceCounts: actualSourceCounts,
+          checksum: checksum.toLowerCase(),
+          validatedAt,
+          updatedAt: validatedAt,
+        };
+        manifestStore.put(readyManifest);
+      }).catch(() => transaction.abort());
+    };
+
+    await completed;
+    if (!readyManifest) throw new Error('Generation validation failed; counts or source totals did not match.');
+    return readyManifest;
+  }
+
+  async activateGeneration(generationId, { activatedAt = new Date().toISOString() } = {}) {
+    requireNonEmptyString(generationId, 'generationId');
+    if (!Number.isFinite(Date.parse(activatedAt))) throw new TypeError('activatedAt must be a valid date string.');
+    const transaction = this.database.transaction(
+      [this.metadataStore, GENERATION_STORE_NAMES.manifests],
+      'readwrite'
+    );
+    const completed = generationTransactionResult(transaction);
+    const metadata = transaction.objectStore(this.metadataStore);
+    const manifests = transaction.objectStore(GENERATION_STORE_NAMES.manifests);
+    let pointer;
+    const pointerRequest = metadata.get(GENERATION_ACTIVE_POINTER_KEY);
+    const targetRequest = manifests.get(generationId);
+    Promise.all([generationRequestResult(pointerRequest), generationRequestResult(targetRequest)])
+      .then(([current, target]) => {
+        if (!target || target.state !== 'ready') {
+          transaction.abort();
+          return;
+        }
+        const revision = Number(current?.revision || 0) + 1;
+        if (current?.generationId && current.generationId !== generationId) {
+          const previousRequest = manifests.get(current.generationId);
+          previousRequest.onsuccess = () => {
+            if (previousRequest.result) {
+              manifests.put({ ...previousRequest.result, state: 'retained', retainedAt: activatedAt, updatedAt: activatedAt });
+            }
+          };
+        }
+        manifests.put({ ...target, state: 'active', activatedAt, updatedAt: activatedAt });
+        pointer = { key: GENERATION_ACTIVE_POINTER_KEY, generationId, revision, updatedAt: activatedAt };
+        metadata.put(pointer);
+      })
+      .catch(() => transaction.abort());
+    await completed;
+    if (!pointer) throw new Error('Generation activation was aborted.');
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel('demi-generation');
+      channel.postMessage({ type: 'active-generation-changed', ...pointer });
+      channel.close();
+    }
+    return pointer;
+  }
+
+  async rollbackGeneration(generationId, { rolledBackAt = new Date().toISOString() } = {}) {
+    requireNonEmptyString(generationId, 'generationId');
+    if (!Number.isFinite(Date.parse(rolledBackAt))) throw new TypeError('rolledBackAt must be a valid date string.');
+    const transaction = this.database.transaction(
+      [this.metadataStore, GENERATION_STORE_NAMES.manifests],
+      'readwrite'
+    );
+    const completed = generationTransactionResult(transaction);
+    const metadata = transaction.objectStore(this.metadataStore);
+    const manifests = transaction.objectStore(GENERATION_STORE_NAMES.manifests);
+    let pointer;
+    const currentRequest = metadata.get(GENERATION_ACTIVE_POINTER_KEY);
+    const targetRequest = manifests.get(generationId);
+    Promise.all([generationRequestResult(currentRequest), generationRequestResult(targetRequest)])
+      .then(([current, target]) => {
+        if (!target || target.state !== 'retained' || current?.generationId === generationId) {
+          transaction.abort();
+          return;
+        }
+        const revision = Number(current?.revision || 0) + 1;
+        if (current?.generationId) {
+          const previousRequest = manifests.get(current.generationId);
+          previousRequest.onsuccess = () => {
+            if (previousRequest.result) {
+              manifests.put({ ...previousRequest.result, state: 'retained', retainedAt: rolledBackAt, updatedAt: rolledBackAt });
+            }
+          };
+        }
+        manifests.put({ ...target, state: 'active', activatedAt: rolledBackAt, updatedAt: rolledBackAt });
+        pointer = { key: GENERATION_ACTIVE_POINTER_KEY, generationId, revision, updatedAt: rolledBackAt };
+        metadata.put(pointer);
+      })
+      .catch(() => transaction.abort());
+    await completed;
+    if (!pointer) throw new Error('Generation rollback was aborted.');
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel('demi-generation');
+      channel.postMessage({ type: 'active-generation-changed', ...pointer, rollback: true });
+      channel.close();
+    }
+    return pointer;
+  }
+
+  async deleteGeneration(generationId) {
+    requireNonEmptyString(generationId, 'generationId');
+    const transaction = this.database.transaction(
+      [this.metadataStore, GENERATION_STORE_NAMES.manifests],
+      'readwrite'
+    );
+    const completed = generationTransactionResult(transaction);
+    const metadata = transaction.objectStore(this.metadataStore);
+    const manifests = transaction.objectStore(GENERATION_STORE_NAMES.manifests);
+    const [pointer, manifest] = await Promise.all([
+      generationRequestResult(metadata.get(GENERATION_ACTIVE_POINTER_KEY)),
+      generationRequestResult(manifests.get(generationId)),
+    ]);
+    if (pointer?.generationId === generationId) {
+      transaction.abort();
+      await completed.catch(() => {});
+      throw new Error('Cannot delete the active generation.');
+    }
+    if (!manifest) {
+      transaction.abort();
+      await completed.catch(() => {});
+      return false;
+    }
+    manifests.put({ ...manifest, state: 'deleting', updatedAt: new Date().toISOString() });
+    await completed;
+
+    const stores = [
+      GENERATION_STORE_NAMES.records,
+      GENERATION_STORE_NAMES.tokens,
+      GENERATION_STORE_NAMES.aliases,
+      GENERATION_STORE_NAMES.vectors,
+      GENERATION_STORE_NAMES.pretrainedVectors,
+      GENERATION_STORE_NAMES.versions,
+      GENERATION_STORE_NAMES.reviews,
+    ];
+    for (const storeName of stores) {
+      while (true) {
+        const batch = this.database.transaction(storeName, 'readwrite');
+        const done = generationTransactionResult(batch);
+        const store = batch.objectStore(storeName);
+        const range = generationStoreRange(storeName, generationId);
+        const keys = await generationRequestResult(store.getAllKeys(range, this.batchSize));
+        for (const key of keys) store.delete(key);
+        await done;
+        if (keys.length < this.batchSize) break;
+      }
+    }
+    const removeManifest = this.database.transaction(GENERATION_STORE_NAMES.manifests, 'readwrite');
+    const removeDone = generationTransactionResult(removeManifest);
+    removeManifest.objectStore(GENERATION_STORE_NAMES.manifests).delete(generationId);
+    await removeDone;
+    return true;
+  }
+}
+
 /**
  * Explicit-snapshot repository for the additive generation stores.
  *
