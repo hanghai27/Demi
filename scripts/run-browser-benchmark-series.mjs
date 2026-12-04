@@ -5,6 +5,7 @@ const records = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '1000000',
 const repetitions = Number.parseInt(process.env.DEMI_BENCHMARK_REPETITIONS || '3', 10);
 const includeBackupRestore = process.env.DEMI_BENCHMARK_BACKUP === '1';
 const warmups = 1;
+const warmupRecords = Math.min(records, 100000);
 
 if (!Number.isSafeInteger(records) || records < 1) {
   throw new RangeError('DEMI_BENCHMARK_RECORDS must be a positive safe integer.');
@@ -34,7 +35,10 @@ async function clearPreviousSeriesReports() {
   await Promise.all(reports.map(removeReportIfPresent));
 }
 
-async function runBrowserBenchmark(index, label, { backupRestore = includeBackupRestore } = {}) {
+async function runBrowserBenchmark(index, label, {
+  backupRestore = includeBackupRestore,
+  recordCount = records,
+} = {}) {
   // A failed series must never leave artifacts that look like current results.
   await removeReportIfPresent('browser-knowledge-benchmark.json');
 
@@ -46,7 +50,7 @@ async function runBrowserBenchmark(index, label, { backupRestore = includeBackup
         stdio: 'inherit',
         env: {
           ...process.env,
-          DEMI_BENCHMARK_RECORDS: String(records),
+          DEMI_BENCHMARK_RECORDS: String(recordCount),
           DEMI_BENCHMARK_BACKUP: backupRestore ? '1' : '0',
         },
       }
@@ -62,11 +66,11 @@ async function runBrowserBenchmark(index, label, { backupRestore = includeBackup
       try {
         const raw = await readFile('browser-knowledge-benchmark.json', 'utf8');
         const report = JSON.parse(raw);
-        if (report.recordsRequested !== records ||
-            report.recordsWritten !== records ||
-            report.recordsCounted !== records ||
+        if (report.recordsRequested !== recordCount ||
+            report.recordsWritten !== recordCount ||
+            report.recordsCounted !== recordCount ||
             report.completed !== true) {
-          throw new Error(`Benchmark ${label} did not complete the requested ${records} records.`);
+          throw new Error(`Benchmark ${label} did not complete the requested ${recordCount} records.`);
         }
         if (backupRestore &&
             (report.backup?.restoredKnowledgeCount !== records ||
@@ -139,7 +143,10 @@ const completed = [];
 for (let index = 1; index <= warmups; index += 1) {
   // Warm up write/read/search paths, but do not repeat the expensive full restore.
   // Restore remains enabled for every measured sample below.
-  const result = await runBrowserBenchmark(index, `warmup-${index}`, { backupRestore: false });
+  const result = await runBrowserBenchmark(index, `warmup-${index}`, {
+    backupRestore: false,
+    recordCount: warmupRecords,
+  });
   completed.push(result);
   process.stdout.write(`Completed warm-up ${index}/${warmups}.\n`);
 }
@@ -164,6 +171,7 @@ const summary = {
   backupRestoreIncluded: includeBackupRestore,
   warmupBackupRestoreIncluded: false,
   warmupRuns: warmups,
+  warmupRecords,
   measuredRuns: repetitions,
   aggregation: 'median and nearest-rank p95 across measured runs; warm-up excluded. With three measured samples, p95 equals the maximum sample and is descriptive, not a stable tail-latency estimate.',
   environment: {
