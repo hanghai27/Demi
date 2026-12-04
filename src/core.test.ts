@@ -3346,12 +3346,21 @@ test('generation repository replaces sources and packs with atomic postings and 
     assert.equal((await repository.getVersions('pack', 'pack-b'))
       .find((version: { versionId?: string }) => version.versionId === 'active-pack-b')?.status, 'superseded');
 
+    await repository.putRecords([{
+      id: 'pack-unversioned',
+      source: 'pack',
+      packId: 'starter-pack',
+      answer: 'No history yet',
+      tokens: ['pack-unversioned'],
+      status: 'approved',
+    }]);
     assert.equal(await repository.removePack('starter-pack'), true);
     assert.equal(await repository.getRecord('pack', 'pack-a'), null);
     assert.equal(await repository.getRecord('pack', 'pack-c'), null);
     assert.equal((await repository.searchByToken('pack-new-a')).length, 0);
     assert.equal((await repository.getVersions('pack', 'pack-a'))
       .filter((version: { status?: string }) => version.status === 'active').length, 0);
+    assert.equal((await repository.getVersions('pack', 'pack-unversioned')).length, 0);
     assert.equal((await repository.searchByToken('pack-other')).length, 1);
   } finally {
     database.close();
