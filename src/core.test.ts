@@ -776,6 +776,38 @@ test('streams backup in bounded checksummed chunks and atomically restores it', 
   assert.equal((await searchKnowledgeCandidates('Dữ liệu tạm')).length, 0);
 });
 
+test('rejects duplicate records in a checksummed streaming backup during staging', async () => {
+  await putKnowledgeRecords([
+    { id: 'active', question: 'Dữ liệu đang dùng', answer: 'Cần được giữ.' },
+  ], { source: 'learned' });
+  const lines = (await backupText()).split('\n').filter(Boolean)
+    .map((line) => JSON.parse(line));
+  const firstChunk = lines.find((item) => item.type === 'chunk');
+  assert.ok(firstChunk);
+  assert.ok(firstChunk.records.length >= 2);
+  firstChunk.records[1] = structuredClone(firstChunk.records[0]);
+
+  let chain = '0'.repeat(64);
+  for (const item of lines) {
+    if (item.type !== 'chunk') continue;
+    const payload = new TextEncoder().encode(JSON.stringify(item.records));
+    item.checksum = await sha256Hex(payload);
+    chain = await sha256Hex(new TextEncoder().encode(
+      `${chain}:${item.index}:${item.checksum}`
+    ));
+    item.chain = chain;
+  }
+  const end = lines.find((item) => item.type === 'end');
+  end.rootChecksum = chain;
+  const duplicateBackup = lines.map((item) => JSON.stringify(item)).join('\n') + '\n';
+
+  await assert.rejects(
+    stageKnowledgeRestore(new Blob([duplicateBackup])),
+    /trùng/
+  );
+  assert.equal((await searchKnowledgeCandidates('Dữ liệu đang dùng')).length, 1);
+});
+
 test('rejects a corrupted chunk checksum without changing active knowledge', async () => {
   await putKnowledgeRecords([
     { id: 'keep', question: 'Dữ liệu đang dùng', answer: 'Không được mất.' },
