@@ -1,5 +1,6 @@
 const LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY = 'knowledge:legacy-write-barrier-v1';
 const DEFAULT_BARRIER_LEASE_MS = 10 * 60 * 1000;
+const LEGACY_KNOWLEDGE_WRITE_REVISION_KEY = 'knowledge:legacy-write-revision-v1';
 function transactionPromise(transaction) {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
@@ -24,7 +25,20 @@ export function createLegacyKnowledgeWriteTransaction(database, storeNames) {
     const barrier = request.result?.value;
     if (barrier && (!Number.isFinite(barrier.expiresAt) || barrier.expiresAt > Date.now())) {
       abortWithBarrierError(transaction, 'Legacy knowledge writes are paused for a generation migration.');
+      return;
     }
+    const revisionRequest = transaction.objectStore('metadata')
+      .get(LEGACY_KNOWLEDGE_WRITE_REVISION_KEY);
+    revisionRequest.onerror = () => abortWithBarrierError(transaction, 'Could not advance the legacy knowledge revision.');
+    revisionRequest.onsuccess = () => {
+      const previous = revisionRequest.result?.value;
+      const revision = Number.isSafeInteger(previous) && previous >= 0 ? previous + 1 : 1;
+      transaction.objectStore('metadata').put({
+        key: LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
+        value: revision,
+        updatedAt: new Date().toISOString(),
+      });
+    };
   };
   return transaction;
 }
@@ -77,4 +91,19 @@ export async function releaseLegacyKnowledgeWriteBarrier(database, token) {
   request.onsuccess = () => { if (request.result?.value?.ownerId === token.ownerId) store.delete(LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY); };
   await done;
   return true;
+}
+
+/** Read the monotonic mutation epoch while a caller holds the write barrier. */
+export async function getLegacyKnowledgeWriteRevision(database) {
+  const transaction = database.transaction('metadata', 'readonly');
+  const done = transactionPromise(transaction);
+  const request = transaction.objectStore('metadata').get(LEGACY_KNOWLEDGE_WRITE_REVISION_KEY);
+  request.onerror = () => transaction.abort();
+  const record = await new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Could not read the legacy knowledge revision.'));
+  });
+  await done;
+  const revision = record?.value;
+  return Number.isSafeInteger(revision) && revision >= 0 ? revision : 0;
 }
