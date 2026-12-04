@@ -3851,9 +3851,7 @@ test('accepts a generation review proposal atomically across records, postings, 
         source: 'learned',
         question: 'New question',
         answer: 'New answer',
-        tokens: ['new-token'],
-        normalizedAliases: ['new-alias'],
-        vectorKeys: ['new-vector'],
+        aliases: ['new-alias'],
         pretrainedVectorKeys: ['new-pretrained'],
       },
       basedOnVersionId: 'review-base-v1',
@@ -3866,9 +3864,10 @@ test('accepts a generation review proposal atomically across records, postings, 
     });
     assert.equal((await repository.getRecord('learned', original.id)).answer, 'New answer');
     assert.equal((await repository.searchByToken('old-token')).length, 0);
-    assert.equal((await repository.searchByToken('new-token')).length, 1);
+    assert.equal((await repository.searchByToken('new')).length, 1);
     assert.equal((await repository.searchByAlias('new-alias')).length, 1);
-    assert.equal((await repository.searchByVectorKey('new-vector')).length, 1);
+    const newVectorKey = getOfflineVectorKeys('New question New answer new-alias')[0];
+    assert.equal((await repository.searchByVectorKey(newVectorKey)).length, 1);
     assert.equal((await repository.searchByPretrainedVectorKey('new-pretrained')).length, 1);
     assert.equal((await repository.getReviewProposals({ status: 'accepted' })).length, 1);
     const versions = await repository.getVersions('learned', original.id);
@@ -3963,7 +3962,7 @@ test('generation review acceptance rolls back record, postings, versions, and pr
 
     assert.equal((await repository.getRecord('learned', original.id)).answer, 'Before answer');
     assert.equal((await repository.searchByToken('before-token')).length, 1);
-    assert.equal((await repository.searchByToken('after-token')).length, 0);
+    assert.equal((await repository.searchByToken('after')).length, 0);
     const versions = await repository.getVersions('learned', original.id);
     assert.equal(versions.length, 1);
     assert.equal(versions[0].versionId, 'collision-version');
