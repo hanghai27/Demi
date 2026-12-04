@@ -41,7 +41,7 @@ export default defineConfig({
           const iconUrl = new URL(iconHref, 'https://demi.invalid');
           assert.ok(
             iconUrl.pathname.endsWith('/favicon.svg'),
-            \`Favicon must resolve to favicon.svg or a valid inline SVG, received: \${iconUrl.pathname}\`
+            'Favicon must resolve to favicon.svg or a valid inline SVG, received: ' + iconUrl.pathname
           );
           assert.match(
             iconUrl.search,
