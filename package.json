@@ -11,7 +11,7 @@
     "lint": "eslint src scripts --ext .js,.jsx,.mjs",
     "typecheck": "node node_modules/typescript-7/bin/tsc --noEmit",
     "test": "node --experimental-strip-types --test \"src/**/*.test.ts\" \"scripts/**/*.test.mjs\" && vitest run --config vite.config.ts",
-    "check": "npm test && npm run lint && npm run typecheck && npm run build",
+    "check": "npm test && npm run lint && npm run typecheck && npm run clean && npm run build",
     "knowledge:pack": "node scripts/build-knowledge-pack.mjs",
     "benchmark:knowledge": "node scripts/benchmark-knowledge.mjs",
     "benchmark:knowledge:browser": "node scripts/benchmark-knowledge.mjs --browser",
