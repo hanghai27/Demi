@@ -3159,6 +3159,76 @@ test('generation repository atomically replaces and deletes generation-scoped po
   }
 });
 
+test('generation offline vector search ranks indexed candidates and applies source and score filters', async () => {
+  const databaseName = `demi-generation-vector-search-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'vector-search-g1');
+    const vectorKeys = getOfflineVectorKeys('hello world', 12);
+    await repository.putRecords([
+      {
+        id: 'vector-learned',
+        source: 'learned',
+        question: 'hello world',
+        answer: 'hello world',
+        vectorKeys,
+        status: 'approved',
+      },
+      {
+        id: 'vector-custom',
+        source: 'custom',
+        question: 'hello world',
+        answer: 'hello world',
+        vectorKeys,
+        status: 'approved',
+      },
+      {
+        id: 'vector-pending',
+        source: 'learned',
+        question: 'hello world',
+        answer: 'hello world',
+        vectorKeys,
+        status: 'pending_review',
+      },
+    ]);
+
+    const results = await repository.searchVectors('hello world', {
+      limit: 10,
+      candidateLimit: 20,
+      minScore: 0.99,
+    });
+    assert.deepEqual(results.map((item: { record: Record<string, any> }) => item.record.id), [
+      'vector-custom',
+      'vector-learned',
+    ]);
+    assert.ok(results.every((item: { score: number }) => item.score >= 0.99));
+
+    const learnedOnly = await repository.searchVectors('hello world', {
+      source: 'learned',
+      limit: 10,
+      minScore: 0.99,
+    });
+    assert.deepEqual(learnedOnly.map((item: { record: Record<string, any> }) => item.record.id), [
+      'vector-learned',
+    ]);
+    assert.deepEqual(await repository.searchVectors('hello world', { minScore: 1.01 }), []);
+    assert.deepEqual(await repository.searchVectors('   '), []);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation vector search test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation lexical candidate search preserves exact, alias, token, source, and approval ranking', async () => {
   const databaseName = `demi-generation-search-candidates-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
