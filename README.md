@@ -54,10 +54,20 @@ npm run lint
 npm test
 npm run typecheck
 npm run build
+npm run test:ui:browser
+npm run test:indexeddb:browser
 npm run test:embedding:browser
 npm run benchmark:knowledge:browser
-npm run test:indexeddb:browser
 ```
+
+
+Kiểm thử giao diện Chromium chạy trên các kích thước 320, 375, 768 và 1.440
+pixel; xác minh không tràn ngang, ô nhập nằm trong màn hình, menu điện thoại
+đóng bằng phím Escape, hộp quản lý học tập và chuyển đổi giao diện tối/sáng.
+Workflow PR tự động chạy bài kiểm thử giao diện này. Workflow benchmark thủ
+công chạy thêm kiểm thử IndexedDB gốc, migration, restore và rollback; bài
+benchmark một triệu bản ghi và tải model embedding được tách riêng để tránh
+làm chậm mọi lần kiểm tra mã nguồn.
 
 `npm test` chạy các unit test `fake-indexeddb` độc lập và nhanh. Để kiểm tra
 IndexedDB của trình duyệt thật, cài Chromium một lần bằng
