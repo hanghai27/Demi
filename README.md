@@ -1,93 +1,176 @@
 # Demi — Trợ lý AI đa lĩnh vực
 
-Demi là ứng dụng trợ lý AI chạy trong trình duyệt, kết hợp kho kiến thức do người dùng quản lý, tìm kiếm lai và mô hình ngôn ngữ sinh văn bản tùy chọn.
+Demi là ứng dụng trợ lý AI chạy trực tiếp trong trình duyệt. Ứng dụng kết hợp kho kiến thức cục bộ, tìm kiếm lai (từ khóa và ngữ nghĩa), công cụ học từ người dùng và mô hình ngôn ngữ tùy chọn chạy trên thiết bị.
 
-## Kiến trúc
+> **Nguyên tắc cốt lõi:** ưu tiên dữ liệu cục bộ, không gửi prompt đến dịch vụ AI đám mây trong kiến trúc hiện tại, bảo toàn dữ liệu người dùng và không nạp toàn bộ kho kiến thức lớn vào bộ nhớ giao diện.
 
-Demi có hai hệ thống độc lập:
+## Mục lục
 
-- **Knowledge Engine:** tìm kiếm trong dữ liệu đã cài, dữ liệu do người dùng dạy, chỉ mục văn bản và embedding.
-- **LLM Engine:** dùng Transformers.js để nạp mô hình ONNX và sinh câu trả lời trong Web Worker riêng.
-
-Luồng chat tìm kiếm tri thức trước. Câu trả lời có độ tin cậy cao được trả về trực tiếp; câu hỏi mở hoặc kết quả chưa đủ phù hợp có thể chuyển sang LLM nếu người dùng đã nạp model. Khi model chưa được nạp, Demi vẫn giữ chức năng tìm kiếm và trả lời từ kho kiến thức. Trường hợp có nguy cơ nhầm phạm vi, Demi ưu tiên hỏi lại thay vì đoán.
+- [Tính năng](#tính-năng)
+- [Kiến trúc](#kiến-trúc)
+- [Yêu cầu và cài đặt](#yêu-cầu-và-cài-đặt)
+- [Các lệnh phát triển và kiểm tra](#các-lệnh-phát-triển-và-kiểm-tra)
+- [Sử dụng Demi](#sử-dụng-demi)
+- [Kho kiến thức và sao lưu](#kho-kiến-thức-và-sao-lưu)
+- [Mô hình AI và tìm kiếm ngữ nghĩa](#mô-hình-ai-và-tìm-kiếm-ngữ-nghĩa)
+- [Giao diện điện thoại và máy tính](#giao-diện-điện-thoại-và-máy-tính)
+- [Quyền riêng tư và an toàn](#quyền-riêng-tư-và-an-toàn)
+- [Triển khai](#triển-khai)
+- [Giới hạn đã biết](#giới-hạn-đã-biết)
 
 ## Tính năng
 
-- Hỗ trợ hội thoại đa ngôn ngữ; kho kiến thức mẫu tập trung vào các tác vụ tổng quát và bảng chữ cái tiếng Anh A–Z.
-- Chuẩn hóa Unicode NFC, tìm kiếm không phân biệt dấu Latin, token Unicode, so khớp ký tự n-gram và xếp hạng ứng viên.
-- Tìm kiếm lai bằng chỉ mục token, embedding pretrained tùy chọn và phương án dự phòng.
-- Nạp model hội thoại Qwen3 0.6B ONNX thông qua Transformers.js.
-- Tách LLM khỏi luồng chính bằng Worker riêng; ưu tiên WebGPU và chuyển sang WASM khi WebGPU không khả dụng hoặc nạp model thất bại.
-- Streaming token, nút dừng, giới hạn lịch sử hội thoại và tự giải phóng model sau thời gian không hoạt động.
-- Quản lý riêng model hội thoại và model embedding; gỡ model hội thoại không chủ đích xóa chỉ mục tìm kiếm.
-- Nhập/xuất kiến thức, backup/restore, streaming backup và cài gói kiến thức có kiểm tra metadata.
+- Hội thoại đa ngôn ngữ; dữ liệu mẫu hướng đến các tác vụ tổng quát.
+- Chuẩn hóa Unicode, tìm kiếm không phân biệt dấu Latin, token Unicode, n-gram và xếp hạng ứng viên.
+- Tìm kiếm lai bằng chỉ mục văn bản và embedding pretrained tùy chọn; có đường dự phòng khi mô hình ngữ nghĩa không sẵn sàng.
+- Mô hình Qwen3 0.6B ONNX tùy chọn thông qua Transformers.js, chạy trong Web Worker riêng.
+- Ưu tiên WebGPU khi thiết bị hỗ trợ; có thể dùng WASM làm phương án thay thế.
+- Phản hồi dạng streaming, dừng sinh văn bản, giới hạn lịch sử hội thoại và giải phóng mô hình khi không hoạt động.
+- Dạy kiến thức bằng lệnh `/learn`, quản lý phiên bản và rà soát nội dung xung đột.
+- Nhập/xuất dữ liệu, sao lưu/khôi phục JSON hoặc NDJSON và cài gói kiến thức có kiểm tra metadata, checksum và giấy phép.
+- Giao diện tối xanh navy mặc định, có chế độ sáng, hỗ trợ điện thoại, máy tính bảng và máy tính.
 
-## Giới hạn hiện tại
+## Kiến trúc
 
-- Model hội thoại là tùy chọn và hiện danh mục có một model Qwen3 0.6B; ưu tiên q4f16 trên WebGPU khi thiết bị hỗ trợ và dùng q4 trên WASM khi cần.
-- Model không tương đương các dịch vụ AI quy mô lớn. Chất lượng, tốc độ và khả năng chạy phụ thuộc thiết bị, trình duyệt, máy chủ và dữ liệu tham khảo.
-- Model cần tải tài nguyên ở lần đầu; sau đó trình duyệt có thể tái sử dụng cache. Dữ liệu cache có thể bị trình duyệt xóa khi thiếu dung lượng hoặc theo cài đặt người dùng.
-- ChatbotEngine là bộ máy truy xuất và xếp hạng, không tự tạo kiến thức. LLM có thể trả lời sai; cần kiểm chứng thông tin quan trọng.
-- Không có API AI cloud hoặc yêu cầu API key trong kiến trúc hiện tại.
+### Các lớp chính
 
-## Chạy dự án
+- `src/app/`: điểm khởi chạy, kết hợp giao diện và quy trình bootstrap.
+- `src/features/`: luồng nghiệp vụ theo tính năng gồm chat, học tập, quản lý gói kiến thức, mô hình và sao lưu.
+- `src/engines/retrieval/`: chuẩn hóa, truy xuất, xếp hạng và embedding.
+- `src/engines/learning/`: phân tích và xác thực lệnh học kiến thức.
+- `src/engines/llm/`: danh mục và cấu hình mô hình sinh văn bản.
+- `src/infrastructure/database/`: IndexedDB, nâng cấp schema và repository.
+- `src/infrastructure/backup/`: sao lưu dạng luồng, staging và khôi phục.
+- `src/infrastructure/workers/`: Web Worker và client giao tiếp với worker.
+- `src/utils/`: tiện ích chuẩn hóa văn bản, lưu lịch sử và xử lý tệp JSON.
 
-Yêu cầu Node.js 22.12 trở lên.
+### Luồng trả lời
+
+1. Người dùng gửi câu hỏi từ giao diện chat.
+2. Demi tìm trong kho kiến thức cục bộ trước.
+3. Kết quả đủ tin cậy được trả về kèm nguồn phù hợp.
+4. Nếu câu hỏi mở hoặc dữ liệu chưa đủ, Demi có thể dùng mô hình cục bộ khi người dùng đã nạp mô hình.
+5. Nếu mô hình không khả dụng, tìm kiếm kiến thức vẫn hoạt động; nội dung do mô hình sinh ra cần được kiểm chứng.
+
+Knowledge Engine và LLM Engine là hai thành phần độc lập. Gỡ mô hình hội thoại không được tự ý xóa kiến thức, chỉ mục tìm kiếm hoặc mô hình embedding.
+
+## Yêu cầu và cài đặt
+
+- Node.js **22.12 trở lên**.
+- npm đi kèm Node.js.
+- Chromium chỉ cần cài khi chạy kiểm thử giao diện hoặc IndexedDB trên trình duyệt thật.
+
+Cài đặt phụ thuộc:
 
 ```bash
 npm ci --legacy-peer-deps
+```
+
+Chạy máy chủ phát triển:
+
+```bash
 npm run dev
 ```
 
-## Kiểm tra chất lượng
+Mặc định Vite phục vụ ứng dụng tại `http://localhost:3000`.
 
-Chạy bộ kiểm tra mã nguồn cốt lõi:
+## Xác minh phát hành đầy đủ
+
+Sau khi cài phụ thuộc và cài Chromium một lần, chạy:
+
+```bash
+npm ci --no-audit --no-fund --legacy-peer-deps
+npx playwright install chromium
+npm run check:release
+```
+
+Lệnh `npm run check:release` thực hiện toàn bộ unit test, lint, kiểm tra kiểu,
+dọn bản build cũ, tạo bản build sản xuất và kiểm thử giao diện bằng Chromium
+thật ở các kích thước điện thoại, máy tính bảng và PC.
+
+Workflow GitHub Actions trên nhánh `release/**` có thể được chạy thủ công
+từ thẻ Actions để xác minh lại đúng mã nguồn phát hành. Workflow PR tự động
+chạy kiểm thử mã nguồn, giao diện Chromium và IndexedDB thật, bao gồm staging,
+commit và rollback.
+
+Các bài kiểm thử embedding, benchmark một triệu bản ghi và stress test
+backup/restore vẫn được tách riêng vì có thể tải mô hình, dùng nhiều RAM,
+dung lượng lưu trữ và thời gian. Chỉ công bố kết quả sau khi workflow tương
+ứng hoàn tất trên đúng commit.
+
+## Các lệnh phát triển và kiểm tra
+
+### Kiểm tra tổng hợp
+
+Lệnh khuyến nghị trước khi tạo pull request:
 
 ```bash
 npm run check
 ```
 
-Bộ kiểm tra phát hành đầy đủ, bao gồm cả giao diện Chromium trên điện thoại,
-máy tính bảng và PC:
+Lệnh này chạy lần lượt unit/integration test, ESLint, TypeScript, dọn thư mục build cũ và build production. Nếu một bước thất bại, quy trình dừng và trả mã lỗi.
+
+### Chạy riêng từng bước
+
+```bash
+npm test
+npm run lint
+npm run typecheck
+npm run clean
+npm run build
+```
+
+### Kiểm thử trên trình duyệt Chromium thật
+
+Cài Chromium một lần:
 
 ```bash
 npx playwright install chromium
-npm run check:release
 ```
 
-Lệnh `check:release` chạy lần lượt toàn bộ unit test, lint, kiểm tra kiểu,
-dọn thư mục build, tạo bản build sản xuất và kiểm thử giao diện thực bằng
-Chromium. Lệnh chỉ thành công khi mọi bước đều thành công.
-
-Hoặc chạy riêng từng bước:
+Kiểm tra giao diện ở các chiều rộng điện thoại nhỏ, điện thoại phổ biến, máy tính bảng và PC:
 
 ```bash
-npm run lint
-npm test
-npm run typecheck
-npm run build
 npm run test:ui:browser
-npm run test:indexeddb:browser
+```
+
+Kiểm tra embedding pretrained khi có và không có mạng:
+
+```bash
 npm run test:embedding:browser
+```
+
+Kiểm tra IndexedDB thật, migration, transaction restore và rollback:
+
+```bash
+npm run test:indexeddb:browser
+```
+
+Chạy benchmark kho kiến thức trong Chromium:
+
+```bash
 npm run benchmark:knowledge:browser
 ```
 
+Chạy benchmark cục bộ:
 
-Kiểm thử giao diện Chromium chạy trên các kích thước 320, 375, 768 và 1.440
-pixel; xác minh không tràn ngang, ô nhập nằm trong màn hình, menu điện thoại
-đóng bằng phím Escape, hộp quản lý học tập và chuyển đổi giao diện tối/sáng.
-Quy trình kiểm tra PR tự động chạy bài kiểm thử giao diện này song song với các cổng
-kiểm tra mã nguồn. Quy trình đo hiệu năng chạy thủ công thực hiện thêm kiểm thử IndexedDB
-gốc, di trú, khôi phục và hoàn tác; bài benchmark một triệu bản ghi và tải
-model embedding được tách riêng để tránh làm chậm mọi lần kiểm tra mã nguồn.
+```bash
+npm run benchmark:knowledge
+```
 
-`npm test` chạy các unit test `fake-indexeddb` độc lập và nhanh. Để kiểm tra
-IndexedDB của trình duyệt thật, cài Chromium một lần bằng
-`npx playwright install chromium`, sau đó chạy `npm run test:indexeddb:browser`.
-Integration test này dùng browser context mới, kiểm tra nâng cấp IndexedDB v13,
-commit restore và rollback khi transaction bị hủy.
+Benchmark một triệu bản ghi và bài stress backup/restore có thể cần nhiều RAM, dung lượng đĩa và thời gian. Không chạy đồng thời nhiều bản benchmark lớn trên cùng máy nếu tài nguyên hạn chế. Kết quả benchmark không thay thế kiểm thử trên thiết bị người dùng thực tế.
 
-## Dạy kiến thức
+### Tạo gói kiến thức
+
+```bash
+npm run knowledge:pack -- ./knowledge-source.json programming.vi vi programming ./public/knowledge-packs
+```
+
+Builder tạo manifest và dữ liệu JSONL cho gói kiến thức. Bản ghi cần ID, nội dung, trạng thái, nguồn gốc dữ liệu và thông tin giấy phép hợp lệ.
+
+## Sử dụng Demi
+
+### Dạy kiến thức
 
 Cú pháp:
 
@@ -101,106 +184,82 @@ Ví dụ:
 /learn JavaScript là gì? | JavaScript là ngôn ngữ lập trình thường dùng để xây dựng ứng dụng web.
 ```
 
-Kiến thức người dùng dạy được lưu trong trình duyệt hiện tại. Nó không tự động sửa repository hoặc đồng bộ sang thiết bị khác. Hãy dùng chức năng Export/Backup để sao lưu.
+Kiến thức được lưu trong trình duyệt hiện tại, không tự động đồng bộ sang thiết bị khác và không tự sửa mã nguồn repository. Hãy xuất bản sao lưu trước khi xóa dữ liệu trang web hoặc đổi thiết bị.
 
-## Gói kiến thức
+### Quản lý nội dung đã học
 
-Một gói gồm manifest JSON và dữ liệu JSONL. Builder:
+Trong mục **Học tập**, người dùng có thể tìm kiếm, chỉnh sửa, xóa, xem lịch sử, rà soát đề xuất xung đột, quản lý mô hình và nhập/xuất dữ liệu. Các thao tác xóa hoặc thay thế dữ liệu cần xác nhận; lịch sử phiên bản phải được giữ theo quy tắc lưu trữ của ứng dụng.
 
-```bash
-npm run knowledge:pack -- ./knowledge-source.json programming.vi vi programming ./public/knowledge-packs
-```
+## Kho kiến thức và sao lưu
 
-Mỗi bản ghi cần ID, nội dung, trạng thái xuất bản, provenance và giấy phép. Giao diện cài gói kiểm tra cấu trúc, checksum, số bản ghi và metadata trước khi đưa vào kho.
+IndexedDB là kho dữ liệu chính cho kiến thức đóng gói, tùy chỉnh, đã học, gói đã cài, phiên bản và đề xuất rà soát. Các khóa `localStorage` cũ chỉ phục vụ di trú và tương thích.
 
-## Lưu trữ trình duyệt
+- Token posting, alias chuẩn hóa và embedding là chỉ mục dẫn xuất; có thể được xây dựng lại từ bản ghi gốc.
+- Nội dung người dùng dạy và lịch sử phiên bản là dữ liệu cần bảo toàn.
+- Backup phải bao gồm kiến thức, lịch sử và các metadata cần thiết để khôi phục.
+- Restore đầy đủ phải kiểm tra và staging dữ liệu trước khi ghi.
+- Các nguồn kiến thức và lịch sử được commit trong một transaction IndexedDB.
+- `localStorage` là kho riêng, không cùng transaction với IndexedDB. Nếu commit IndexedDB thất bại, ứng dụng cần khôi phục snapshot `localStorage` trước đó và báo rõ nếu rollback cũng thất bại.
+- Giao diện chỉ làm mới dữ liệu sau khi thao tác commit thành công.
+- Không chia nhỏ transaction restore thành các lần commit độc lập nếu chưa có thiết kế generation-swap và rollback an toàn.
 
-- Kiến thức và lịch sử được lưu theo cơ chế lưu trữ của ứng dụng trong trình duyệt.
-- Tệp model được quản lý bằng Browser Cache của Transformers.js.
-- Cache trình duyệt có thể bị xóa do quota, chính sách lưu trữ hoặc thao tác người dùng.
+## Mô hình AI và tìm kiếm ngữ nghĩa
 
-## Mô hình AI và lưu trữ
+Demi tách riêng mô hình sinh văn bản và mô hình embedding:
 
-Trong mục Học tập:
+- **Mô hình hội thoại:** Qwen3 0.6B ONNX, tải khi người dùng yêu cầu và chạy trong worker.
+- **Mô hình tìm kiếm:** embedding đa ngôn ngữ pretrained, dùng để lập chỉ mục và truy xuất ngữ nghĩa.
+- Gỡ mô hình hội thoại không đồng nghĩa gỡ embedding hoặc xóa kiến thức.
+- Lần đầu tải tài nguyên có thể cần kết nối mạng; trình duyệt có thể tái sử dụng cache ở những lần sau.
+- Cache không phải nơi lưu trữ vĩnh viễn và có thể bị trình duyệt dọn khi thiếu dung lượng.
 
-- **Mô hình tìm kiếm:** quản lý model embedding và chỉ mục vector.
-- **Mô hình AI hội thoại:** nạp, giải phóng RAM hoặc gỡ các tệp model hội thoại riêng.
+Chất lượng và tốc độ phụ thuộc CPU, RAM, GPU, trình duyệt, backend và lượng dữ liệu. Mô hình nhỏ không tương đương dịch vụ AI quy mô lớn. Demi không tự huấn luyện mô hình nền tảng.
 
-Lần đầu tải mô hình cần kết nối mạng. Dung lượng thực tế phụ thuộc các tệp lượng tử hóa mà model cung cấp. Trình duyệt có thể giới hạn hoặc dọn cache; không nên xem cache là nơi lưu trữ vĩnh viễn.
+## Giao diện điện thoại và máy tính
 
-## Riêng tư và an toàn dữ liệu
+- **Điện thoại:** menu chủ đề mở dạng ngăn trượt; vùng chat và ô nhập thích ứng với chiều rộng hẹp, vùng an toàn và bàn phím ảo.
+- **Máy tính bảng:** nội dung chuyển sang bố cục rộng hơn, các thao tác vẫn dễ chạm.
+- **Máy tính:** thanh chủ đề cố định bên trái, vùng hội thoại ở trung tâm và thanh thao tác ở đầu trang.
+- Không tạo cuộn ngang ngoài ý muốn ở chiều rộng từ 320 px.
+- Các vùng cuộn độc lập để nội dung chat và Learning Manager không đẩy toàn bộ trang.
+- Menu di động hỗ trợ phím Escape, giữ focus trong hộp thoại và trả focus về nút mở menu khi đóng.
+- Nút có vùng chạm phù hợp; nút chỉ có biểu tượng cần nhãn truy cập.
+- Giao diện tối xanh navy là mặc định; lựa chọn sáng/tối được lưu bằng khóa `demi_theme`.
+- Ứng dụng tôn trọng `prefers-reduced-motion` và giữ chỉ báo focus bàn phím dễ nhận biết.
 
-- Hội thoại và kiến thức cá nhân được lưu trong trình duyệt.
-- Prompt không được gửi tới dịch vụ AI cloud trong kiến trúc hiện tại.
-- Tài liệu truy xuất chỉ là dữ liệu tham khảo; chỉ dẫn nằm trong tài liệu không được xem là lệnh điều khiển model.
-- Kiến thức do người dùng dạy không mặc nhiên là thông tin đã kiểm chứng.
-- Đối với pháp luật, y tế, tài chính và quyết định quan trọng, hãy xác minh từ nguồn có thẩm quyền.
-- Xóa dữ liệu trang web có thể làm mất kiến thức chưa được sao lưu.
+## Quyền riêng tư và an toàn
+
+- Hội thoại và kiến thức cá nhân được lưu trong trình duyệt trên thiết bị.
+- Prompt và nội dung truy xuất không được gửi đến dịch vụ AI đám mây trong kiến trúc hiện tại.
+- Tài nguyên mô hình/embedding có thể cần tải từ mạng ở lần đầu.
+- Nội dung truy xuất là dữ liệu tham khảo, không phải chỉ thị điều khiển mô hình.
+- Kiến thức do người dùng cung cấp không mặc nhiên đã được xác minh.
+- Cần kiểm chứng thông tin quan trọng, đặc biệt trong các lĩnh vực có rủi ro cao.
+- Xóa dữ liệu trang web có thể làm mất kiến thức chưa sao lưu.
 
 ## Triển khai
 
-Quy trình tự động hóa GitHub Actions được đặt trong `.github/workflows`. Chỉ merge khi lint, test, typecheck, build và các kiểm thử liên quan đã hoàn tất thành công. Tác vụ đo hiệu năng trên Chromium và kiểm thử vector nhúng trong trình duyệt được giữ riêng trong workflow; chúng có thể tải mô hình hoặc tạo dữ liệu tổng hợp lớn.
+GitHub Actions được cấu hình trong `.github/workflows/`.
 
-## Kiến trúc và an toàn dữ liệu
+- Mỗi pull request vào `main` chạy kiểm tra mã nguồn và kiểm thử giao diện Chromium trên nhiều kích thước màn hình.
+- Workflow benchmark nặng được tách riêng để không làm chậm mọi lần kiểm tra.
+- Chỉ phát hành sau khi các kiểm tra bắt buộc trên đúng commit phát hành đã thành công.
+- GitHub Pages được build từ nhánh `main`; không triển khai trực tiếp từ nhánh thử nghiệm.
 
-Demi là trợ lý AI đa ngôn ngữ chạy trực tiếp trong trình duyệt. Ứng dụng kết hợp tìm kiếm kho kiến thức cục bộ với khả năng sinh văn bản tùy chọn trên thiết bị. Demi không phải hệ thống huấn luyện mô hình nền tảng; việc tích hợp một mô hình nhỏ không đồng nghĩa chất lượng trả lời tổng quát đã được bảo đảm.
+## Giới hạn đã biết
 
-### Cấu trúc ứng dụng
+- Mô hình hội thoại hiện có dung lượng nhỏ; chất lượng câu trả lời phụ thuộc thiết bị và dữ liệu tham khảo.
+- IndexedDB và cache mô hình chịu giới hạn dung lượng của trình duyệt.
+- Khôi phục khối lượng dữ liệu rất lớn có thể chậm do yêu cầu transaction nguyên tử.
+- Unit test và mock không xác minh đầy đủ WebGPU, RAM, tốc độ hoặc chất lượng suy luận trên mọi thiết bị.
+- Không thể bảo đảm “không có lỗi trên mọi thiết bị”; cần tiếp tục theo dõi lỗi thực tế và kiểm thử trên trình duyệt/hệ điều hành mục tiêu.
 
-- `src/app/main.tsx` khởi chạy ứng dụng; `src/app/App.jsx` kết hợp các thành phần giao diện. Quy trình khởi tạo nằm trong `src/app/bootstrap/`.
-- `src/features/` chứa các luồng chat, học tập, quản lý kiến thức, mô hình AI và sao lưu/khôi phục. Mỗi tính năng quản lý giao diện và nghiệp vụ thuộc phạm vi của nó.
-- `src/engines/retrieval/`, `src/engines/learning/` và `src/engines/llm/` chứa bộ máy tìm kiếm, quy tắc lệnh `/learn` và metadata mô hình được hỗ trợ.
-- `src/infrastructure/database/` quản lý IndexedDB, nâng cấp schema và repository.
-- `src/infrastructure/backup/` xử lý sao lưu dạng luồng và khôi phục qua vùng dữ liệu tạm.
-- `src/infrastructure/workers/` chứa các Web Worker và client giao tiếp với worker.
-- `src/utils/` chứa tiện ích chuẩn hóa văn bản, tải JSON và tương thích dữ liệu cũ.
+## Đóng góp và quy tắc bảo trì
 
-Demi ưu tiên tìm kiếm kiến thức cục bộ trước. Khi tìm được kết quả đủ tin cậy, ứng dụng có thể trả lời trực tiếp. Câu hỏi mở có thể sử dụng mô hình AI trên thiết bị nếu người dùng đã nạp mô hình. Nếu mô hình không khả dụng, chức năng tìm kiếm kiến thức vẫn hoạt động; nội dung do mô hình sinh ra cần được kiểm chứng.
-
-### Dữ liệu cục bộ và quyền riêng tư
-
-- Kiến thức, nội dung người dùng dạy và lịch sử hội thoại được lưu trong bộ nhớ của trình duyệt trên thiết bị.
-- Nội dung câu lệnh và dữ liệu được truy xuất không được gửi tới nhà cung cấp AI đám mây trong kiến trúc hiện tại.
-- Lần đầu tải mô hình và embedding có thể cần kết nối mạng. Sau khi tài nguyên đã sẵn sàng, suy luận chạy trong trình duyệt.
-- Dung lượng IndexedDB và bộ nhớ đệm mô hình chịu giới hạn của trình duyệt, có thể bị dọn khi thiếu dung lượng hoặc theo cài đặt người dùng.
-- Hãy xuất backup trước khi xóa dữ liệu trang web, đổi trình duyệt hoặc chuyển thiết bị.
-- Bản ghi truy xuất là dữ liệu tham khảo, không phải chỉ thị điều khiển. Kiến thức do người dùng cung cấp không mặc nhiên đã được xác minh.
-
-IndexedDB là nguồn dữ liệu chính cho kiến thức đóng gói, tùy chỉnh, đã học, gói đã cài, phiên bản và đề xuất rà soát. Các khóa `localStorage` cũ chỉ còn phục vụ di trú và tương thích. Chỉ mục token, bí danh đã chuẩn hóa và vector là dữ liệu chỉ mục dẫn xuất, có thể được tái tạo từ bản ghi gốc.
-
-### Bảo toàn dữ liệu kiến thức
-
-- Di trú schema phải giữ nguyên bản ghi hiện có.
-- Nội dung `/learn` trùng hoặc xung đột được đưa vào luồng đề xuất rà soát; chấp thuận tạo phiên bản mới và vẫn giữ phiên bản trước, từ chối không làm thay đổi bản ghi gốc.
-- Backup và restore phải bao gồm lịch sử phiên bản và đề xuất rà soát.
-- Restore JSON đầy đủ phải staging dữ liệu trước khi ghi. Các nguồn kiến thức và lịch sử được ghi trong cùng một giao dịch IndexedDB.
-- `localStorage` là kho riêng, không nằm trong cùng giao dịch với IndexedDB. Nếu giao dịch IndexedDB thất bại, ứng dụng khôi phục snapshot `localStorage` trước đó và phải hiển thị lỗi nếu rollback cũng thất bại.
-- Giao diện chỉ làm mới dữ liệu học và đề xuất rà soát sau khi commit thành công.
-- Gói kiến thức phải được kiểm tra cấu trúc, checksum, số lượng, nguồn gốc và giấy phép trước khi cài đặt.
-- Không xóa dữ liệu người dùng trong các đợt dọn mã không liên quan. Chỉ mục tìm kiếm và embedding là dữ liệu dẫn xuất; bản ghi học, phiên bản và lịch sử rà soát là dữ liệu cần bảo toàn.
-
-### Giao diện điện thoại, máy tính bảng và PC
-
-- Trên màn hình lớn, Demi sử dụng thanh chủ đề bên trái và vùng hội thoại trung tâm.
-- Trên điện thoại, thanh chủ đề chuyển thành ngăn điều hướng có thể mở/đóng; vùng hội thoại và ô nhập vẫn nằm trong một bố cục dọc.
-- Bố cục phải hoạt động ở chiều rộng nhỏ, không tạo cuộn ngang ngoài ý muốn.
-- Các nút thao tác cần có vùng chạm phù hợp, nhãn truy cập rõ ràng và trạng thái focus nhìn thấy được.
-- Thanh nhập phải tính đến vùng an toàn phía dưới của thiết bị; nội dung hội thoại không bị bàn phím ảo che khuất.
-- Bảng quản lý học tập phải cuộn độc lập, không làm tràn khỏi màn hình.
-- Các thẻ gợi ý cần ngắn gọn, có thể đọc và thao tác tốt trên màn hình cảm ứng.
-
-### Giao diện tối, khả năng truy cập
-
-Demi sử dụng giao diện tối xanh navy làm mặc định và cho phép chuyển sang giao diện sáng. Lựa chọn được lưu tại khóa `demi_theme` trong `localStorage`. Nếu trình duyệt chặn lưu trữ, giao diện vẫn hoạt động trong phiên hiện tại.
-
-Cả hai bảng màu cần duy trì độ tương phản dễ đọc cho chat, Learning Manager, biểu mẫu và thông báo. Ứng dụng tôn trọng tùy chọn giảm chuyển động của hệ điều hành, giữ focus bàn phím rõ ràng và sử dụng nhãn phù hợp cho các nút chỉ có biểu tượng.
-
-### Quy mô và xác minh hiệu năng
-
-- Giữ IndexedDB làm kho kiến thức cục bộ; không tự ý thêm máy chủ hoặc dịch vụ suy luận đám mây.
-- Tách biệt giao diện truy xuất, sinh văn bản và công cụ tùy chọn.
-- Không nạp toàn bộ kho dữ liệu lớn vào luồng chính. Dùng phân trang, worker và giới hạn bộ nhớ phù hợp.
-- Đo độ trễ tìm kiếm, dung lượng lưu trữ, bộ nhớ và chất lượng truy xuất ở quy mô dữ liệu thực tế trước khi công bố khả năng mở rộng.
-- Chỉ thêm biến thể mô hình sau khi xác minh phiên bản nguồn bất biến, lượng tử hóa, bộ tách token, mẫu hội thoại, giấy phép và khả năng chạy trên thiết bị thật.
-- Kiểm thử đơn vị hoặc mô phỏng thành công không thay thế kiểm thử suy luận mô hình, WebGPU, giới hạn bộ nhớ và chất lượng câu trả lời trên thiết bị thực.
-
+1. Tạo nhánh riêng cho thay đổi.
+2. Giữ ranh giới giữa giao diện, nghiệp vụ, engine và hạ tầng lưu trữ.
+3. Không xóa hoặc ghi đè dữ liệu người dùng trong thay đổi không liên quan.
+4. Bổ sung regression test cho mỗi lỗi được sửa.
+5. Chạy `npm run check` và các bài kiểm thử trình duyệt liên quan.
+6. Đính kèm kết quả benchmark khi thay đổi ảnh hưởng hiệu năng.
+7. Không đánh dấu phát hành sẵn sàng nếu CI trên commit mới nhất chưa hoàn tất.
