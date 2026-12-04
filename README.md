@@ -199,6 +199,16 @@ make quick-start prompts representative rather than dominated by one subject.
 Do not imply that a model is currently loaded unless its runtime state confirms
 it.
 
+
+### Appearance and accessibility
+
+Demi starts with a dark navy appearance and offers a light-mode switch in the
+chat header. The selection is stored locally under `demi_theme`; if browser
+storage is unavailable, the selected appearance remains active for the current
+session. Keep both palettes readable across the chat, learning manager, forms,
+status messages and mobile navigation. Respect reduced-motion preferences and
+retain visible keyboard focus indicators.
+
 ### Scaling and verification
 
 Keep IndexedDB as the local knowledge store; do not introduce a backend or
