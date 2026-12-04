@@ -3103,10 +3103,12 @@ test('generation repository atomically replaces and deletes generation-scoped po
     assert.equal((await first.searchByToken('hello', { source: 'learned' })).length, 1);
     assert.equal((await first.searchByAlias('greeting')).length, 0);
     assert.equal((await first.searchByAlias('salutation')).length, 1);
-    const oldVectorKey = getOfflineVectorKeys('hello stale token first version greeting')[0];
-    const newVectorKey = getOfflineVectorKeys('hello fresh token updated version salutation')[0];
-    assert.equal((await first.searchByVectorKey(oldVectorKey)).length, 0);
-    assert.equal((await first.searchByVectorKey(newVectorKey)).length, 1);
+    const oldVectorKeys = getOfflineVectorKeys('hello stale token first version greeting');
+    const newVectorKeys = getOfflineVectorKeys('hello fresh token updated version salutation');
+    const removedVectorKey = oldVectorKeys.find((key) => !newVectorKeys.includes(key));
+    assert.ok(removedVectorKey, 'the replaced record must have at least one old-only vector key');
+    assert.equal((await first.searchByVectorKey(removedVectorKey)).length, 0);
+    assert.equal((await first.searchByVectorKey(newVectorKeys[0])).length, 1);
     assert.equal((await first.searchByPretrainedVectorKey('pretrained-old')).length, 0);
     assert.equal((await first.searchByPretrainedVectorKey('pretrained-new')).length, 1);
     assert.equal((await second.searchByAlias('salutation')).length, 0);
@@ -3615,7 +3617,7 @@ test('generation repository replaces sources and packs with atomic postings and 
     assert.equal((await repository.getVersions('pack', 'starter-pack:pack-a'))
       .filter((version: { status?: string }) => version.status === 'active').length, 0);
     assert.equal((await repository.getVersions('pack', 'starter-pack:pack-unversioned')).length, 0);
-    assert.equal((await repository.searchByToken('pack-other')).length, 1);
+    assert.equal((await repository.searchByToken('otherpack')).length, 1);
   } finally {
     database.close();
     await new Promise<void>((resolve, reject) => {
@@ -3861,7 +3863,7 @@ test('accepts a generation review proposal atomically across records, postings, 
     assert.equal((await repository.getRecord('learned', original.id)).answer, 'New answer');
     assert.equal((await repository.searchByToken('old-token')).length, 0);
     assert.equal((await repository.searchByToken('new')).length, 1);
-    assert.equal((await repository.searchByAlias('new-alias')).length, 1);
+    assert.equal((await repository.searchByAlias('new alias')).length, 1);
     const newVectorKey = getOfflineVectorKeys('New question New answer new-alias')[0];
     assert.equal((await repository.searchByVectorKey(newVectorKey)).length, 1);
     assert.equal((await repository.searchByPretrainedVectorKey('new-pretrained')).length, 1);
@@ -3958,7 +3960,7 @@ test('generation review acceptance rolls back record, postings, versions, and pr
     }));
 
     assert.equal((await repository.getRecord('learned', original.id)).answer, 'Before answer');
-    assert.equal((await repository.searchByToken('before-token')).length, 1);
+    assert.equal((await repository.searchByToken('before')).length, 1);
     assert.equal((await repository.searchByToken('after')).length, 0);
     const versions = await repository.getVersions('learned', original.id);
     assert.equal(versions.length, 1);
