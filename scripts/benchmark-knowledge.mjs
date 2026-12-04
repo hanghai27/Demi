@@ -596,6 +596,7 @@ try {
     // Exercise the generation adapter against Chromium's native IndexedDB,
     // independently from the production v13 database used by the restore test.
     const generationModule = await import('/src/infrastructure/database/generationIndexing.js');
+    const { getOfflineVectorKeys } = await import('/src/engines/retrieval/offlineEmbedding.js');
     const generationDatabaseName = 'demi-generation-native-browser-test';
     await new Promise((resolve, reject) => {
       const deletion = globalThis.indexedDB.deleteDatabase(generationDatabaseName);
@@ -626,43 +627,44 @@ try {
       await generationOne.putRecords([{
         id: 'native-record',
         source: 'learned',
-        question: 'Generation native update?',
+        question: 'Generation native obsolete update?',
         answer: 'Initial generation record.',
-        tokens: ['native', 'obsolete'],
-        normalizedAliases: ['initial-alias'],
-        vectorKeys: ['initial-vector'],
+        aliases: ['initial alias'],
         pretrainedVectorKeys: ['initial-pretrained'],
         status: 'approved',
       }]);
       await generationOne.putRecords([{
         id: 'native-record',
         source: 'learned',
-        question: 'Generation native update?',
+        question: 'Generation native current update?',
         answer: 'Updated generation record.',
-        tokens: ['native', 'current'],
-        normalizedAliases: ['updated-alias'],
-        vectorKeys: ['updated-vector'],
+        aliases: ['updated alias'],
         pretrainedVectorKeys: ['updated-pretrained'],
         status: 'approved',
       }]);
       await generationTwo.putRecords([{
         id: 'native-record',
         source: 'learned',
-        question: 'Isolated generation?',
+        question: 'Isolated generation native?',
         answer: 'Other generation record.',
-        tokens: ['native', 'isolated'],
         status: 'approved',
       }]);
 
+      const initialVectorKey = getOfflineVectorKeys(
+        'Generation native obsolete update? Initial generation record. initial alias'
+      )[0];
+      const updatedVectorKey = getOfflineVectorKeys(
+        'Generation native current update? Updated generation record. updated alias'
+      )[0];
       if ((await generationOne.searchByToken('obsolete')).length !== 0 ||
         (await generationOne.searchByToken('current')).length !== 1 ||
         (await generationOne.searchByToken('native', { source: 'learned' })).length !== 1 ||
         (await generationTwo.searchByToken('isolated')).length !== 1 ||
         (await generationTwo.searchByToken('current')).length !== 0 ||
-        (await generationOne.searchByAlias('initial-alias')).length !== 0 ||
-        (await generationOne.searchByAlias('updated-alias')).length !== 1 ||
-        (await generationOne.searchByVectorKey('initial-vector')).length !== 0 ||
-        (await generationOne.searchByVectorKey('updated-vector')).length !== 1 ||
+        (await generationOne.searchByAlias('initial alias')).length !== 0 ||
+        (await generationOne.searchByAlias('updated alias')).length !== 1 ||
+        (await generationOne.searchByVectorKey(initialVectorKey)).length !== 0 ||
+        (await generationOne.searchByVectorKey(updatedVectorKey)).length !== 1 ||
         (await generationOne.searchByPretrainedVectorKey('initial-pretrained')).length !== 0 ||
         (await generationOne.searchByPretrainedVectorKey('updated-pretrained')).length !== 1 ||
         (await generationTwo.searchByAlias('updated-alias')).length !== 0 ||
@@ -672,13 +674,13 @@ try {
       }
 
       await generationOne.putRecords([
-        { id: 'native-pending-a', source: 'learned', tokens: ['approval-filter'], status: 'pending_review' },
-        { id: 'native-pending-b', source: 'learned', tokens: ['approval-filter'], status: 'rejected' },
-        { id: 'native-approved-c', source: 'learned', tokens: ['approval-filter'], status: 'approved' },
-        { id: 'native-approved-d', source: 'learned', tokens: ['approval-filter'], status: 'approved' },
+        { id: 'native-pending-a', source: 'learned', question: 'approval filter pending a', answer: 'pending', status: 'pending_review' },
+        { id: 'native-pending-b', source: 'learned', question: 'approval filter pending b', answer: 'pending', status: 'rejected' },
+        { id: 'native-approved-c', source: 'learned', question: 'approval filter approved c', answer: 'approved', status: 'approved' },
+        { id: 'native-approved-d', source: 'learned', question: 'approval filter approved d', answer: 'approved', status: 'approved' },
       ]);
       const approvedAfterFilteredPostings = await generationOne.searchByToken(
-        'approval-filter',
+        'approval',
         { approvedOnly: true, limit: 1 }
       );
       if (approvedAfterFilteredPostings.length !== 1 ||
