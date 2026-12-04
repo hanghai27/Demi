@@ -422,16 +422,16 @@ export const GENERATION_ACTIVE_POINTER_KEY = 'knowledge:active-generation';
 function generationStoreRange(storeName, generationId) {
   switch (storeName) {
     case GENERATION_STORE_NAMES.records:
-      return IDBKeyRange.bound([generationId, '', ''], [generationId, '\\uffff', '\\uffff']);
+      return IDBKeyRange.bound([generationId, '', ''], [generationId, '\uffff', '\uffff']);
     case GENERATION_STORE_NAMES.tokens:
     case GENERATION_STORE_NAMES.aliases:
     case GENERATION_STORE_NAMES.vectors:
     case GENERATION_STORE_NAMES.pretrainedVectors:
-      return IDBKeyRange.bound([generationId, '', '', ''], [generationId, '\\uffff', '\\uffff', '\\uffff']);
+      return IDBKeyRange.bound([generationId, '', '', ''], [generationId, '\uffff', '\uffff', '\uffff']);
     case GENERATION_STORE_NAMES.versions:
-      return IDBKeyRange.bound([generationId, '', '', ''], [generationId, '\\uffff', '\\uffff', '\\uffff']);
+      return IDBKeyRange.bound([generationId, '', '', ''], [generationId, '\uffff', '\uffff', '\uffff']);
     case GENERATION_STORE_NAMES.reviews:
-      return IDBKeyRange.bound([generationId, ''], [generationId, '\\uffff']);
+      return IDBKeyRange.bound([generationId, ''], [generationId, '\uffff']);
     default:
       throw new Error('Unknown generation store: ' + storeName);
   }
@@ -557,7 +557,7 @@ export class GenerationLifecycleManager {
           versionsStore.index('generationSource').count([generationId, source])
         )),
         generationRequestResult(reviewsStore.index('generationStatus').count(
-          IDBKeyRange.bound([generationId, ''], [generationId, '\\uffff'])
+          IDBKeyRange.bound([generationId, ''], [generationId, '\uffff'])
         )),
       ]).then((counts) => {
         const actualSourceCounts = Object.fromEntries(sources.map((source, index) => [source, counts[index]]));
@@ -924,7 +924,7 @@ export class GenerationKnowledgeRepository {
           : [this.generationId, rarest.token, source, scanAfterId];
         const range = IDBKeyRange.bound(
           lower,
-          [this.generationId, rarest.token, source, '\\uffff'],
+          [this.generationId, rarest.token, source, '\uffff'],
           scanAfterId !== null,
           false,
         );
