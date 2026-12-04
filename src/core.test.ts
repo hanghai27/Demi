@@ -3815,16 +3815,16 @@ test('accepts a generation review proposal atomically across records, postings, 
     const original = {
       id: 'reviewed-entry',
       source: 'learned',
-      question: 'Old question',
+      question: 'Old token question',
       answer: 'Old answer',
-      tokens: ['old-token'],
-      normalizedAliases: ['old-alias'],
+      aliases: ['old-alias'],
       vectorKeys: ['old-vector'],
       pretrainedVectorKeys: ['old-pretrained'],
       status: 'approved',
     };
     await repository.putRecords([original]);
     const storedOriginal = await repository.getRecord('learned', original.id);
+    assert.equal((await repository.searchByToken('old')).length, 1);
     await repository.putVersions([{
       source: 'learned',
       recordId: original.id,
@@ -3861,7 +3861,7 @@ test('accepts a generation review proposal atomically across records, postings, 
       reviewedAt: '2026-01-03T00:00:00.000Z',
     });
     assert.equal((await repository.getRecord('learned', original.id)).answer, 'New answer');
-    assert.equal((await repository.searchByToken('old-token')).length, 0);
+    assert.equal((await repository.searchByToken('old')).length, 0);
     assert.equal((await repository.searchByToken('new')).length, 1);
     assert.equal((await repository.searchByAlias('new alias')).length, 1);
     const newVectorKey = getOfflineVectorKeys('New question New answer new-alias')[0];
@@ -3918,9 +3918,8 @@ test('generation review acceptance rolls back record, postings, versions, and pr
     const original = {
       id: 'rollback-entry',
       source: 'learned',
-      question: 'Before question',
+      question: 'Before token question',
       answer: 'Before answer',
-      tokens: ['before-token'],
       status: 'approved',
     };
     await repository.putRecords([original]);
