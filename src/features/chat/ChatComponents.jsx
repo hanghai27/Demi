@@ -258,8 +258,8 @@ function HeaderActionButton({
   variant = 'default',
 }) {
   const classes = variant === 'destructive'
-    ? 'inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:bg-slate-50 disabled:hover:text-slate-700 sm:w-auto sm:px-2.5 lg:px-3'
-    : 'inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-2.5 lg:px-3';
+    ? 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:bg-slate-50 disabled:hover:text-slate-700 sm:w-auto sm:px-2.5 lg:px-3'
+    : 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-2.5 lg:px-3';
 
   return (
     <button
