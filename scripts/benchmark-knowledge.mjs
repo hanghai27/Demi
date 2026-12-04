@@ -684,7 +684,7 @@ try {
         otherCurrent: (await generationTwo.searchByToken('current')).length,
         initialAlias: (await generationOne.searchByAlias('initial alias')).length,
         updatedAlias: (await generationOne.searchByAlias('updated alias')).length,
-        initialVector: (await generationOne.searchByVectorKey(initialVectorKey)).length,
+        initialVector: (await generationOne.searchByVectorKey(removedVectorKey)).length,
         updatedVector: (await generationOne.searchByVectorKey(updatedVectorKey)).length,
         initialPretrained: (await generationOne.searchByPretrainedVectorKey('initial-pretrained')).length,
         updatedPretrained: (await generationOne.searchByPretrainedVectorKey('updated-pretrained')).length,
