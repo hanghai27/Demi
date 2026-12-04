@@ -2319,6 +2319,106 @@ export class GenerationKnowledgeRepository {
     return { processed, total };
   }
 
+  // Compatibility surface matching the public knowledgeDatabase.js API.
+  // These aliases keep callers independent from the generation-specific method names.
+
+  async putKnowledgeRecords(records, options = {}) {
+    const source = options.source || 'pack';
+    return this.putRecords(records.map((record) => ({ ...record, source })));
+  }
+
+  async putKnowledgeRecord(record, { source = 'learned' } = {}) {
+    return this.putRecord(record, { source });
+  }
+
+  async getKnowledgeRecordsByIds(ids, { source = 'learned' } = {}) {
+    return this.getRecordsByIds(ids, { source });
+  }
+
+  async deleteKnowledgeRecord(id, { source = 'learned' } = {}) {
+    return this.deleteRecord(source, id);
+  }
+
+  async replaceKnowledgeSource(source, records) {
+    return this.replaceSource(source, records);
+  }
+
+  async replaceKnowledgePack(packId, records) {
+    return this.replacePack(packId, records);
+  }
+
+  async removeKnowledgePack(packId) {
+    return this.removePack(packId);
+  }
+
+  async getKnowledgeVersions(recordId, { source = 'learned' } = {}) {
+    return this.getVersions(source, recordId);
+  }
+
+  async getKnowledgeVersionPage(options = {}) {
+    return this.getVersionPage(options);
+  }
+
+  async getKnowledgeReviewPage(options = {}) {
+    return this.getReviewPage(options);
+  }
+
+  async getKnowledgeReviewProposals({ status = 'pending_review' } = {}) {
+    return this.getReviewProposals({ status });
+  }
+
+  async mergeKnowledgeHistory(history = {}) {
+    return this.mergeHistory(history);
+  }
+
+  async createKnowledgeReviewProposal(options = {}) {
+    return this.createReviewProposal(options);
+  }
+
+  async resolveKnowledgeReviewProposal(proposalId, decision) {
+    if (decision === 'accept') return this.acceptReviewProposal(proposalId);
+    if (decision === 'reject') {
+      await this.updateReviewStatus(proposalId, 'rejected');
+      return { status: 'rejected' };
+    }
+    throw new TypeError('Review decision must be accept or reject.');
+  }
+
+  async searchKnowledgeCandidates(query, options = {}) {
+    return this.searchCandidates(query, options);
+  }
+
+  async searchKnowledgeHybridCandidates(query, options = {}) {
+    return this.searchHybridCandidates(query, options);
+  }
+
+  async searchKnowledgeVectors(query, options = {}) {
+    return this.searchVectors(query, options);
+  }
+
+  async searchPretrainedKnowledgeVectors(query, options = {}) {
+    try {
+      const embedding = await import('../../engines/retrieval/pretrainedEmbedding.js');
+      const [queryVector] = await embedding.embedTextsPretrained([query]);
+      if (!queryVector) return null;
+      return await this.searchPretrainedVectors(queryVector, options);
+    } catch {
+      return null;
+    }
+  }
+
+  async getKnowledgePage(options = {}) {
+    return this.getPage(options);
+  }
+
+  async listKnowledgeRecords(options = {}) {
+    return this.listRecords(options);
+  }
+
+  async countKnowledgeRecords(source = null) {
+    return this.countRecords(source);
+  }
+
   async updateReviewStatus(proposalId, status, { reviewedAt = new Date().toISOString() } = {}) {
     requireNonEmptyString(proposalId, 'proposalId');
     if (!['accepted', 'rejected', 'stale'].includes(status)) {
