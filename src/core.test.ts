@@ -1062,11 +1062,11 @@ test('keeps previous knowledge versions when a record is updated or deleted', as
   assert.equal(updatedVersions.length, 2);
   assert.equal(updatedVersions[0].content.answer, 'Nội dung cũ.');
   assert.equal(updatedVersions[0].status, 'superseded');
-  assert.equal(updatedVersions[1].content.answer, 'Nội dung mới.');
   assert.ok(
-    Date.parse(updatedVersions[0].recordedAt) < Date.parse(updatedVersions[1].recordedAt),
-    'Các phiên bản phải giữ đúng thứ tự ghi, kể cả khi được tạo trong cùng một mili-giây.',
+    Date.parse(updatedVersions[1].recordedAt) > Date.parse(updatedVersions[0].recordedAt),
+    'Các phiên bản được ghi liên tiếp phải có thứ tự thời gian ổn định.'
   );
+  assert.equal(updatedVersions[1].content.answer, 'Nội dung mới.');
   assert.equal(updatedVersions[1].status, 'active');
 
   await deleteKnowledgeRecord('versioned-entry', { source: 'learned' });
