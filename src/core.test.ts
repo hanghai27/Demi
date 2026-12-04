@@ -779,6 +779,7 @@ test('streams backup in bounded checksummed chunks and atomically restores it', 
 test('rejects duplicate records in a checksummed streaming backup during staging', async () => {
   await putKnowledgeRecords([
     { id: 'active', question: 'Dữ liệu đang dùng', answer: 'Cần được giữ.' },
+    { id: 'active-2', question: 'Dữ liệu đang dùng thứ hai', answer: 'Cũng cần được giữ.' },
   ], { source: 'learned' });
   const lines = (await backupText()).split('\n').filter(Boolean)
     .map((line) => JSON.parse(line));
