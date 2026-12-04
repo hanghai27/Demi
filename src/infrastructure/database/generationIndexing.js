@@ -21,11 +21,11 @@ function requireNonEmptyString(value, field) {
   return value;
 }
 
-function uniqueStrings(values) {
+function uniqueStrings(values, maxItems = Infinity) {
   if (!Array.isArray(values)) return [];
   return [...new Set(values.filter((value) =>
     typeof value === 'string' && value.length > 0
-  ))];
+  ))].slice(0, maxItems);
 }
 
 /**
