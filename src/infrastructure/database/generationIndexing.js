@@ -440,14 +440,15 @@ export class GenerationKnowledgeRepository {
       if (!record || typeof record !== 'object' || Array.isArray(record)) {
         throw new TypeError('Every generation record must be an object.');
       }
-      const source = requireNonEmptyString(record.source, 'record.source');
-      const recordId = requireNonEmptyString(record.id, 'record.id');
+      const source = requireNonEmptyString(record.source || 'pack', 'record.source');
+      const normalized = normalizeGenerationRecord(record, source, record.id);
+      const recordId = normalized.id;
       const identity = JSON.stringify([source, recordId]);
       if (seen.has(identity)) {
         throw new Error(`Duplicate record identity in generation batch: ${source}/${recordId}.`);
       }
       seen.add(identity);
-      const canonical = { ...record, generationId: this.generationId };
+      const canonical = { ...normalized, generationId: this.generationId };
       return {
         canonical,
         recordKey: getGenerationRecordIndexKey({
@@ -1685,12 +1686,13 @@ export class GenerationKnowledgeRepository {
         }
 
         const acceptedRecord = {
-          ...proposed,
+          ...normalizeGenerationRecord({
+            ...proposed,
+            id: recordId,
+            status: 'approved',
+            updatedAt: reviewedAt,
+          }, source, recordId),
           generationId: this.generationId,
-          source,
-          id: recordId,
-          status: 'approved',
-          updatedAt: reviewedAt,
         };
         const versionsRequest = versionsStore.index('generationRecord')
           .getAll([this.generationId, source, recordId]);
