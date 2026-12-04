@@ -662,6 +662,21 @@ try {
         throw new Error('Native generation update or isolation invariant failed.');
       }
 
+      await generationOne.putRecords([
+        { id: 'native-pending-a', source: 'learned', tokens: ['approval-filter'], status: 'pending_review' },
+        { id: 'native-pending-b', source: 'learned', tokens: ['approval-filter'], status: 'rejected' },
+        { id: 'native-approved-c', source: 'learned', tokens: ['approval-filter'], status: 'approved' },
+        { id: 'native-approved-d', source: 'learned', tokens: ['approval-filter'], status: 'approved' },
+      ]);
+      const approvedAfterFilteredPostings = await generationOne.searchByToken(
+        'approval-filter',
+        { approvedOnly: true, limit: 1 }
+      );
+      if (approvedAfterFilteredPostings.length !== 1 ||
+        approvedAfterFilteredPostings[0].id !== 'native-approved-c') {
+        throw new Error('Native generation approvedOnly filtering was applied after the result limit.');
+      }
+
       await generationOne.deleteRecord('learned', 'native-record');
       if (await generationOne.getRecord('learned', 'native-record') !== null ||
         (await generationOne.searchByToken('native')).length !== 0 ||
