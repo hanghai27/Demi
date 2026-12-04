@@ -48,6 +48,22 @@ function runBrowserBenchmark(index, label) {
             report.backup?.restoredKnowledgeCount !== records) {
           throw new Error(`Benchmark ${label} did not verify all restored records.`);
         }
+        const requiredTimings = [
+          'writeBatched', 'count', 'firstPage', 'randomRead100',
+          'lexicalSearch', 'offlineVectorSearch', 'hybridSearch',
+        ];
+        for (const timing of requiredTimings) {
+          if (!Number.isFinite(report.timingsMs?.[timing])) {
+            throw new Error(`Benchmark ${label} is missing a valid ${timing} timing.`);
+          }
+        }
+        if (!Number.isFinite(report.recordsPerSecond) || report.recordsPerSecond <= 0) {
+          throw new Error(`Benchmark ${label} is missing a valid recordsPerSecond value.`);
+        }
+        if (includeBackupRestore &&
+            (!Number.isFinite(report.backup?.exportMs) || !Number.isFinite(report.backup?.restoreMs))) {
+          throw new Error(`Benchmark ${label} is missing export or restore timing data.`);
+        }
 
         const filename = `browser-knowledge-benchmark-${label}.json`;
         await writeFile(filename, JSON.stringify(report, null, 2));
