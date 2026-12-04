@@ -1473,7 +1473,7 @@ export class GenerationKnowledgeRepository {
           candidateLimit,
           minScore,
         })
-        : this.searchVectors(query, {
+        : this.searchKnowledgeVectors(query, {
           source,
           limit: vectorLimit,
           candidateLimit,
@@ -2454,11 +2454,15 @@ export class GenerationKnowledgeRepository {
   }
 
   async searchKnowledgeVectors(query, options = {}) {
+    const pretrained = await this.searchPretrainedKnowledgeVectors(query, options);
+    if (pretrained?.length) return pretrained;
     return this.searchVectors(query, options);
   }
 
   async searchPretrainedKnowledgeVectors(query, options = {}) {
     try {
+      const metadata = await this.getKnowledgeMetadata('pretrained-embedding-v1').catch(() => null);
+      if (!metadata?.ready) return null;
       const embedding = await import('../../engines/retrieval/pretrainedEmbedding.js');
       const [queryVector] = await embedding.embedTextsPretrained([query]);
       if (!queryVector) return null;
