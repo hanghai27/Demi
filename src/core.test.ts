@@ -3247,6 +3247,11 @@ test('generation repository pins counts and paginated reads to one generation sn
     assert.equal(await first.countRecords('learned'), 3);
     assert.equal(await first.countRecords('custom'), 1);
     assert.equal(await second.countRecords(), 1);
+    assert.deepEqual(
+      (await first.getRecordsByIds(['a'])).map((record: { id: string }) => record.id),
+      ['a'],
+      'generation ID lookup defaults to the legacy learned source',
+    );
 
     const page1 = await first.getPage({ source: 'learned', limit: 1 });
     assert.deepEqual(page1.records.map((record: { id: string }) => record.id), ['a']);
