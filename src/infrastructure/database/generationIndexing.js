@@ -210,6 +210,47 @@ function generationRequestResult(request) {
   });
 }
 
+
+const GENERATION_DERIVED_FIELDS = new Set([
+  'generationId',
+  'normalizedQuestion',
+  'normalizedAliases',
+  'tokens',
+  'sourceTokenIds',
+  'vectorKeys',
+  'pretrainedVector',
+  'pretrainedEmbedding',
+  'pretrainedEmbeddingVersion',
+  'pretrainedVectorKeys',
+  'updatedAt',
+]);
+
+function canonicalizeGenerationValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalizeGenerationValue);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.keys(value)
+    .filter((key) => !GENERATION_DERIVED_FIELDS.has(key))
+    .sort()
+    .map((key) => [key, canonicalizeGenerationValue(value[key])]));
+}
+
+function generationRecordSnapshot(record) {
+  return canonicalizeGenerationValue(record);
+}
+
+function generationVersionId() {
+  return globalThis.crypto?.randomUUID?.() ||
+    `generation-version-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function generationNextVersionTimestamp(versions, now) {
+  const latest = versions.reduce((value, version) => {
+    const timestamp = Date.parse(version.recordedAt || '');
+    return Number.isFinite(timestamp) ? Math.max(value, timestamp) : value;
+  }, 0);
+  return new Date(Math.max(Date.parse(now), latest + 1)).toISOString();
+}
+
 const GENERATION_POSTING_STORES = Object.freeze(
   Object.values(GENERATION_INDEX_STORES)
 );
@@ -537,6 +578,154 @@ export class GenerationKnowledgeRepository {
     return proposals.sort((left, right) =>
       String(left.createdAt || '').localeCompare(String(right.createdAt || ''))
     );
+  }
+
+
+  /**
+   * Accepts a review proposal as one atomic generation mutation.
+   * Canonical data, every derived posting, version history, and review status
+   * commit together. A proposal based on a changed/missing record is marked
+   * stale without changing the record or its indexes.
+   */
+  async acceptReviewProposal(proposalId, {
+    reviewedAt = new Date().toISOString(),
+  } = {}) {
+    requireNonEmptyString(proposalId, 'proposalId');
+    requireNonEmptyString(reviewedAt, 'reviewedAt');
+
+    const storeNames = [
+      GENERATION_STORE_NAMES.records,
+      ...GENERATION_POSTING_STORES,
+      GENERATION_STORE_NAMES.versions,
+      GENERATION_STORE_NAMES.reviews,
+    ];
+    const transaction = this.database.transaction(storeNames, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+    const reviewsStore = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
+    let resolution;
+
+    const proposalRequest = reviewsStore.get([this.generationId, proposalId]);
+    proposalRequest.onerror = () => transaction.abort();
+    proposalRequest.onsuccess = () => {
+      const proposal = proposalRequest.result;
+      if (!proposal || proposal.status !== 'pending_review') {
+        transaction.abort();
+        return;
+      }
+
+      const source = requireNonEmptyString(proposal.source, 'proposal.source');
+      const recordId = requireNonEmptyString(proposal.recordId, 'proposal.recordId');
+      const currentRequest = recordsStore.get([this.generationId, source, recordId]);
+      currentRequest.onerror = () => transaction.abort();
+      currentRequest.onsuccess = () => {
+        const current = currentRequest.result;
+        const originalSnapshot = generationRecordSnapshot(proposal.originalRecord);
+        if (!current ||
+          JSON.stringify(generationRecordSnapshot(current)) !== JSON.stringify(originalSnapshot)) {
+          reviewsStore.put({ ...proposal, status: 'stale', reviewedAt });
+          resolution = { status: 'stale' };
+          return;
+        }
+
+        const proposed = proposal.proposedRecord;
+        if (!proposed || typeof proposed !== 'object' || Array.isArray(proposed) ||
+          proposed.source !== undefined && proposed.source !== source ||
+          proposed.id !== undefined && proposed.id !== recordId) {
+          transaction.abort();
+          return;
+        }
+
+        const acceptedRecord = {
+          ...proposed,
+          generationId: this.generationId,
+          source,
+          id: recordId,
+          status: 'approved',
+          updatedAt: reviewedAt,
+        };
+        const versionsRequest = versionsStore.index('generationRecord')
+          .getAll([this.generationId, source, recordId]);
+        versionsRequest.onerror = () => transaction.abort();
+        versionsRequest.onsuccess = () => {
+          const versions = versionsRequest.result;
+          const currentSnapshot = generationRecordSnapshot(current);
+          const nextSnapshot = generationRecordSnapshot(acceptedRecord);
+          const currentSignature = JSON.stringify(currentSnapshot);
+          const nextSignature = JSON.stringify(nextSnapshot);
+          let baseVersion = versions.find((version) =>
+            version.versionId === proposal.basedOnVersionId &&
+            JSON.stringify(generationRecordSnapshot(version.content)) === currentSignature
+          ) || versions.find((version) =>
+            JSON.stringify(generationRecordSnapshot(version.content)) === currentSignature
+          );
+
+          if (!baseVersion) {
+            baseVersion = {
+              generationId: this.generationId,
+              source,
+              recordId,
+              versionId: generationVersionId(),
+              content: currentSnapshot,
+              createdAt: typeof current.createdAt === 'string' ? current.createdAt : reviewedAt,
+              recordedAt: generationNextVersionTimestamp(versions, reviewedAt),
+              status: 'superseded',
+            };
+            versionsStore.add(baseVersion);
+            versions.push(baseVersion);
+          }
+
+          for (const version of versions) {
+            if (version.status === 'active') {
+              versionsStore.put({ ...version, status: 'superseded' });
+            }
+          }
+
+          if (currentSignature !== nextSignature) {
+            versionsStore.add({
+              generationId: this.generationId,
+              source,
+              recordId,
+              versionId: generationVersionId(),
+              content: nextSnapshot,
+              createdAt: typeof acceptedRecord.createdAt === 'string'
+                ? acceptedRecord.createdAt
+                : reviewedAt,
+              recordedAt: generationNextVersionTimestamp(versions, reviewedAt),
+              status: 'active',
+              basedOnVersionId: baseVersion.versionId,
+            });
+          }
+
+          recordsStore.put(acceptedRecord);
+          const recordKey = getGenerationRecordIndexKey({
+            generationId: this.generationId,
+            source,
+            recordId,
+          });
+          for (const storeName of GENERATION_POSTING_STORES) {
+            const postingStore = transaction.objectStore(storeName);
+            const oldRows = postingStore.index('record')
+              .getAll(IDBKeyRange.only(recordKey));
+            oldRows.onerror = () => transaction.abort();
+            oldRows.onsuccess = () => {
+              for (const row of oldRows.result) postingStore.delete(row.key);
+              const rows = buildGenerationIndexRows(acceptedRecord, {
+                generationId: this.generationId,
+              })[storeName];
+              for (const row of rows) postingStore.put(row);
+            };
+          }
+
+          reviewsStore.put({ ...proposal, status: 'accepted', reviewedAt });
+          resolution = { status: 'accepted', record: acceptedRecord };
+        };
+      };
+    };
+
+    await completed;
+    return resolution;
   }
 
   async updateReviewStatus(proposalId, status, { reviewedAt = new Date().toISOString() } = {}) {
