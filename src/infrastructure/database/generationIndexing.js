@@ -30,7 +30,9 @@ function uniqueStrings(values) {
  * Builds deterministic rows for the generation-owned inverted stores.
  *
  * Compound array keys preserve arbitrary Unicode and delimiter characters
- * without lossy string concatenation or URI-encoding conventions.
+ * without lossy string concatenation or URI-encoding conventions. Each store
+ * also needs a non-unique `record` index on `recordKey` so updates can remove
+ * all old postings for one record without scanning the whole generation.
  */
 export function buildGenerationIndexRows(record, { generationId } = {}) {
   if (!record || typeof record !== 'object' || Array.isArray(record)) {
@@ -56,19 +58,20 @@ export function buildGenerationIndexRows(record, { generationId } = {}) {
       source,
       recordId,
       key: [generation, value, source, recordId],
+      recordKey: [generation, source, recordId],
     })),
   ]));
 }
 
 /**
- * Returns the exact compound-key prefix for deleting all derived rows of one
- * record from one generation. Callers must delete by this prefix inside the
- * same read-write transaction as canonical record replacement/deletion.
+ * Returns the exact key for the secondary `record` index used to delete all
+ * derived rows for one record. Each inverted store must create that index on
+ * `recordKey`; callers delete by IDBKeyRange.only(prefix) in the same
+ * read-write transaction as canonical record replacement/deletion.
  */
 export function getGenerationRecordIndexPrefix({ generationId, source, recordId } = {}) {
   return [
     requireNonEmptyString(generationId, 'generationId'),
-    '',
     requireNonEmptyString(source, 'source'),
     requireNonEmptyString(recordId, 'recordId'),
   ];
