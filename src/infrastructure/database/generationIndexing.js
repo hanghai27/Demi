@@ -350,10 +350,10 @@ async function calculateGenerationSnapshotChecksum(database, generationId, batch
     let afterKey = null;
     let pageIndex = 0;
     const upperKey = storeName === GENERATION_STORE_NAMES.records
-      ? [generationId, '\\uffff', '\\uffff']
+      ? [generationId, '\uffff', '\uffff']
       : (storeName === GENERATION_STORE_NAMES.reviews
-        ? [generationId, '\\uffff']
-        : [generationId, '\\uffff', '\\uffff', '\\uffff']);
+        ? [generationId, '\uffff']
+        : [generationId, '\uffff', '\uffff', '\uffff']);
 
     while (true) {
       const transaction = database.transaction(storeName, 'readonly');
@@ -694,7 +694,7 @@ export class GenerationLifecycleManager {
           versionsStore.index('generationSource').count([generationId, source])
         )),
         generationRequestResult(reviewsStore.index('generationStatus').count(
-          IDBKeyRange.bound([generationId, ''], [generationId, '\\uffff'])
+          IDBKeyRange.bound([generationId, ''], [generationId, '\uffff'])
         )),
       ]).then((counts) => {
         const actualSourceCounts = Object.fromEntries(
