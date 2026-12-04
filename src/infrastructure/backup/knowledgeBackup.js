@@ -68,7 +68,7 @@ async function* backupLines({ chunkSize = KNOWLEDGE_BACKUP_CHUNK_SIZE } = {}) {
   for (const source of SOURCES) {
     let afterId = null;
     while (true) {
-      const page = await getKnowledgePage({ source, afterId, limit: 1000 });
+      const page = await getKnowledgePage({ source, afterId, limit: 200 });
       for (const record of page.records) {
         batch.push(record);
         if (batch.length >= chunkSize) {
