@@ -21,7 +21,6 @@ import { createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowled
 import { getAllCustomKnowledge, getCustomKnowledgeCount, getCustomKnowledgePage, initializeCustomKnowledgeRepository, replaceAllCustomKnowledge, createLearnedKnowledgeReviewProposal, getAllLearnedKnowledge, getLearnedKnowledgeCount, getLearnedKnowledgePage, getLearnedKnowledgeVersions, getPendingLearnedKnowledgeReviews, initializeLearnedKnowledgeRepository, removeLearnedKnowledgeRecord, replaceAllLearnedKnowledge, resolveLearnedKnowledgeReview, saveLearnedKnowledgeRecord } from './infrastructure/database/repositories.js';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.js';
 import { createLegacyKnowledgeWriteTransaction } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
-import { createLegacyKnowledgeWriteTransaction } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
 import { initializeDemi } from './app/bootstrap/useDemiBootstrap.js';
 
 test('stops bootstrap immediately when its AbortSignal is already cancelled', async () => {
