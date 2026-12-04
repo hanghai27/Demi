@@ -455,13 +455,12 @@ export class GenerationKnowledgeRepository {
     const transaction = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
     const completed = generationTransactionResult(transaction);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.records);
-    const countRequest = source === null
-      ? store.count(IDBKeyRange.bound(
-        [this.generationId, '', ''],
-        [this.generationId, '\uffff', '\uffff'],
-      ))
-      : store.index('generationSource').count([this.generationId, source]);
-    const count = await generationRequestResult(countRequest);
+    const countIndex = store.index('generationSource');
+    const count = source === null
+      ? await Promise.all(['bundled', 'custom', 'learned', 'pack'].map((entrySource) =>
+        generationRequestResult(countIndex.count([this.generationId, entrySource]))
+      )).then((counts) => counts.reduce((total, value) => total + value, 0))
+      : await generationRequestResult(countIndex.count([this.generationId, source]));
     await completed;
     return count;
   }
