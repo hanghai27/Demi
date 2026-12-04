@@ -6,6 +6,13 @@ import reactHooks from 'eslint-plugin-react-hooks';
 const sourceFiles = [
   'src/**/*.{js,jsx}',
   'scripts/**/*.{js,mjs}',
+  {
+    files: ['src/features/learning/learningFeature.jsx'],
+    rules: {
+      // Some legacy imported records do not have a stable unique key.
+      '@eslint-react/no-array-index-key': 'off',
+    },
+  },
 ];
 
 export default [
