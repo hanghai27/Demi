@@ -214,29 +214,30 @@ try {
     let writeError = null;
     const batchSize = 1000;
 
+    const makeBenchmarkRecord = (id) => {
+      const topic = id % 100;
+      const subject = `chủ đề ${topic}`;
+      return {
+        id: `browser-bench-${String(id).padStart(8, '0')}`,
+        question: `Làm thế nào để xử lý ${subject} trong tình huống số ${id}?`,
+        answer:
+          `Hãy xác định mục tiêu của ${subject}, kiểm tra thông tin liên quan, ` +
+          `chọn phương án an toàn và ghi nhận kết quả cho tình huống số ${id}.`,
+        aliases: [
+          `hướng dẫn ${subject}`,
+          `cách giải quyết tình huống ${id}`,
+        ],
+        keywords: ['hướng dẫn', 'xử lý', `chủ đề ${topic}`, `tình huống ${id}`],
+        categoryId: `topic-${topic}`,
+        locale: 'vi',
+        trustLevel: 'curated',
+        status: 'approved',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      };
+    };
+
     for (let offset = 0; offset < total; offset += batchSize) {
       const size = Math.min(batchSize, total - offset);
-      const makeBenchmarkRecord = (id) => {
-        const topic = id % 100;
-        const subject = `chủ đề ${topic}`;
-        return {
-          id: `browser-bench-${String(id).padStart(8, '0')}`,
-          question: `Làm thế nào để xử lý ${subject} trong tình huống số ${id}?`,
-          answer:
-            `Hãy xác định mục tiêu của ${subject}, kiểm tra thông tin liên quan, ` +
-            `chọn phương án an toàn và ghi nhận kết quả cho tình huống số ${id}.`,
-          aliases: [
-            `hướng dẫn ${subject}`,
-            `cách giải quyết tình huống ${id}`,
-          ],
-          keywords: ['hướng dẫn', 'xử lý', `chủ đề ${topic}`, `tình huống ${id}`],
-          categoryId: `topic-${topic}`,
-          locale: 'vi',
-          trustLevel: 'curated',
-          status: 'approved',
-          updatedAt: '2026-01-01T00:00:00.000Z',
-        };
-      };
       const records = Array.from({ length: size }, (_, index) =>
         makeBenchmarkRecord(offset + index)
       );
