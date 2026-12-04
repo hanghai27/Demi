@@ -676,21 +676,32 @@ try {
       if (!removedVectorKey) {
         throw new Error('The replaced generation record must have at least one old-only vector key.');
       }
-      if ((await generationOne.searchByToken('obsolete')).length !== 0 ||
-        (await generationOne.searchByToken('current')).length !== 1 ||
-        (await generationOne.searchByToken('native', { source: 'learned' })).length !== 1 ||
-        (await generationTwo.searchByToken('isolated')).length !== 1 ||
-        (await generationTwo.searchByToken('current')).length !== 0 ||
-        (await generationOne.searchByAlias('initial alias')).length !== 0 ||
-        (await generationOne.searchByAlias('updated alias')).length !== 1 ||
-        (await generationOne.searchByVectorKey(removedVectorKey)).length !== 0 ||
-        (await generationOne.searchByVectorKey(updatedVectorKey)).length !== 1 ||
-        (await generationOne.searchByPretrainedVectorKey('initial-pretrained')).length !== 0 ||
-        (await generationOne.searchByPretrainedVectorKey('updated-pretrained')).length !== 1 ||
-        (await generationTwo.searchByAlias('updated-alias')).length !== 0 ||
-        (await generationTwo.searchByVectorKey('updated-vector')).length !== 0 ||
-        (await generationTwo.searchByPretrainedVectorKey('updated-pretrained')).length !== 0) {
-        throw new Error('Native generation update or lookup isolation invariant failed.');
+      const generationCheckResults = {
+        obsolete: (await generationOne.searchByToken('obsolete')).length,
+        current: (await generationOne.searchByToken('current')).length,
+        native: (await generationOne.searchByToken('native', { source: 'learned' })).length,
+        isolated: (await generationTwo.searchByToken('isolated')).length,
+        otherCurrent: (await generationTwo.searchByToken('current')).length,
+        initialAlias: (await generationOne.searchByAlias('initial alias')).length,
+        updatedAlias: (await generationOne.searchByAlias('updated alias')).length,
+        initialVector: (await generationOne.searchByVectorKey(initialVectorKey)).length,
+        updatedVector: (await generationOne.searchByVectorKey(updatedVectorKey)).length,
+        initialPretrained: (await generationOne.searchByPretrainedVectorKey('initial-pretrained')).length,
+        updatedPretrained: (await generationOne.searchByPretrainedVectorKey('updated-pretrained')).length,
+        otherAlias: (await generationTwo.searchByAlias('updated alias')).length,
+        otherVector: (await generationTwo.searchByVectorKey(updatedVectorKey)).length,
+        otherPretrained: (await generationTwo.searchByPretrainedVectorKey('updated-pretrained')).length,
+      };
+      const expectedGenerationChecks = {
+        obsolete: 0, current: 1, native: 1, isolated: 1, otherCurrent: 0,
+        initialAlias: 0, updatedAlias: 1, initialVector: 0, updatedVector: 1,
+        initialPretrained: 0, updatedPretrained: 1, otherAlias: 0,
+        otherVector: 0, otherPretrained: 0,
+      };
+      if (Object.entries(expectedGenerationChecks).some(([key, value]) =>
+        generationCheckResults[key] !== value
+      )) {
+        throw new Error(`Native generation update or lookup isolation invariant failed: ${JSON.stringify(generationCheckResults)}`);
       }
 
       await generationOne.putRecords([
