@@ -1,4 +1,4 @@
-import { normalizeText } from '../../utils/textNormalization.js';
+import { normalizeSearchText, normalizeText } from '../../utils/textNormalization.js';
 import {
   cosineSimilarity,
   embedTextOffline,
@@ -18,6 +18,98 @@ const INDEX_FIELDS = Object.freeze({
   vectorKeys: 'knowledgeVectorLookup',
   pretrainedVectorKeys: 'knowledgePretrainedVectorLookup',
 });
+
+function normalizeGenerationRecord(record, source, fallbackId) {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    throw new TypeError('Knowledge record must be an object.');
+  }
+  if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
+    throw new Error(`Invalid knowledge source: ${source}.`);
+  }
+
+  const rawId = typeof (record.id ?? fallbackId) === 'string'
+    ? (record.id ?? fallbackId).trim()
+    : '';
+  if (!rawId || rawId.length > 160) {
+    throw new Error('Knowledge record ID must contain 1–160 characters.');
+  }
+  const packId = source === 'pack' && typeof record.packId === 'string'
+    ? record.packId
+    : null;
+  const id = source === 'pack' && packId && !rawId.startsWith(`${packId}:`)
+    ? `${packId}:${rawId}`
+    : rawId;
+  const question = typeof record.question === 'string' && record.question.trim()
+    ? record.question.trim()
+    : (typeof record.title === 'string' && record.title.trim()
+      ? record.title.trim()
+      : (Array.isArray(record.keywords) ? record.keywords.join(' ').trim() : ''));
+  const answer = typeof record.answer === 'string'
+    ? record.answer.trim()
+    : (typeof record.content === 'string' ? record.content.trim() : '');
+  if (!question || question.length > 5000) {
+    throw new Error(`Knowledge record "${id}" requires a question up to 5,000 characters.`);
+  }
+  if (!answer || answer.length > 100000) {
+    throw new Error(`Knowledge record "${id}" requires an answer up to 100,000 characters.`);
+  }
+
+  const aliases = uniqueStrings([
+    ...(Array.isArray(record.aliases) ? record.aliases : []),
+    ...(Array.isArray(record.keywords) ? record.keywords : []),
+  ], 100);
+  const normalizedQuestion = normalizeText(question);
+  const normalizedAliases = uniqueStrings(
+    aliases.map(normalizeText).filter((value) => value && value !== normalizedQuestion),
+    100
+  );
+  const tokenText = [
+    question,
+    answer,
+    ...aliases,
+    record.title || '',
+    ...(Array.isArray(record.tags) ? record.tags : []),
+  ].join(' ');
+  const tokens = uniqueStrings([
+    ...normalizeText(tokenText).split(' '),
+    ...normalizeSearchText(tokenText).split(' '),
+  ].filter(Boolean), 160);
+
+  return {
+    ...record,
+    id,
+    source,
+    packId,
+    question,
+    answer,
+    aliases,
+    keywords: uniqueStrings(record.keywords || aliases, 100),
+    normalizedQuestion,
+    normalizedAliases,
+    tokens,
+    sourceTokenIds: tokens.map((token) =>
+      `${source}|${token}|${encodeURIComponent(id)}`
+    ),
+    vectorKeys: getOfflineVectorKeys([
+      question,
+      answer,
+      ...aliases,
+    ].join(' ')),
+    locale: typeof record.locale === 'string' ? record.locale : 'vi',
+    categoryId: typeof record.categoryId === 'string'
+      ? record.categoryId
+      : (typeof record.category === 'string' ? record.category : 'general'),
+    status: record.status === undefined || record.status === 'approved' || record.status === 'published'
+      ? 'approved'
+      : 'pending',
+    trustLevel: ['user_provided', 'curated', 'source_verified'].includes(record.trustLevel)
+      ? record.trustLevel
+      : 'user_provided',
+    updatedAt: typeof record.updatedAt === 'string'
+      ? record.updatedAt
+      : new Date().toISOString(),
+  };
+}
 
 function requireNonEmptyString(value, field) {
   if (typeof value !== 'string' || value.length === 0) {
@@ -399,8 +491,9 @@ export class GenerationKnowledgeRepository {
     if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
       throw new Error(`Invalid knowledge source: ${source}.`);
     }
-    const recordId = requireNonEmptyString(record.id, 'record.id');
-    const canonical = { ...record, generationId: this.generationId, source };
+    const normalized = normalizeGenerationRecord(record, source, record.id);
+    const recordId = normalized.id;
+    const canonical = { ...normalized, generationId: this.generationId, source };
     const recordKey = getGenerationRecordIndexKey({
       generationId: this.generationId,
       source,
@@ -620,10 +713,11 @@ export class GenerationKnowledgeRepository {
       if (!record || typeof record !== 'object' || Array.isArray(record)) {
         throw new TypeError('Every replacement record must be an object.');
       }
-      const recordId = requireNonEmptyString(record.id, 'record.id');
+      const normalized = normalizeGenerationRecord(record, source, record.id);
+      const recordId = normalized.id;
       if (seen.has(recordId)) throw new Error(`Duplicate record identity in replacement: ${recordId}.`);
       seen.add(recordId);
-      const canonical = { ...record, generationId: this.generationId, source };
+      const canonical = { ...normalized, generationId: this.generationId, source };
       return {
         canonical,
         postings: buildGenerationIndexRows(canonical, { generationId: this.generationId }),
@@ -1373,7 +1467,10 @@ export class GenerationKnowledgeRepository {
       throw new TypeError('proposedRecord.id does not match recordId.');
     }
 
-    const normalizedProposal = { ...proposedRecord, id: recordId, source };
+    const normalizedProposal = normalizeGenerationRecord({
+      ...proposedRecord,
+      id: recordId,
+    }, source, recordId);
     const storeNames = [
       GENERATION_STORE_NAMES.records,
       GENERATION_STORE_NAMES.versions,
