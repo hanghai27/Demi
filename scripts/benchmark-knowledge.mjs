@@ -658,8 +658,17 @@ try {
         (await generationOne.searchByToken('current')).length !== 1 ||
         (await generationOne.searchByToken('native', { source: 'learned' })).length !== 1 ||
         (await generationTwo.searchByToken('isolated')).length !== 1 ||
-        (await generationTwo.searchByToken('current')).length !== 0) {
-        throw new Error('Native generation update or isolation invariant failed.');
+        (await generationTwo.searchByToken('current')).length !== 0 ||
+        (await generationOne.searchByAlias('initial-alias')).length !== 0 ||
+        (await generationOne.searchByAlias('updated-alias')).length !== 1 ||
+        (await generationOne.searchByVectorKey('initial-vector')).length !== 0 ||
+        (await generationOne.searchByVectorKey('updated-vector')).length !== 1 ||
+        (await generationOne.searchByPretrainedVectorKey('initial-pretrained')).length !== 0 ||
+        (await generationOne.searchByPretrainedVectorKey('updated-pretrained')).length !== 1 ||
+        (await generationTwo.searchByAlias('updated-alias')).length !== 0 ||
+        (await generationTwo.searchByVectorKey('updated-vector')).length !== 0 ||
+        (await generationTwo.searchByPretrainedVectorKey('updated-pretrained')).length !== 0) {
+        throw new Error('Native generation update or lookup isolation invariant failed.');
       }
 
       await generationOne.putRecords([
