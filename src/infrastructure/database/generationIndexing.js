@@ -228,14 +228,15 @@ const GENERATION_DERIVED_FIELDS = new Set([
 function canonicalizeGenerationValue(value) {
   if (Array.isArray(value)) return value.map(canonicalizeGenerationValue);
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.keys(value)
-    .filter((key) => !GENERATION_DERIVED_FIELDS.has(key))
-    .sort()
+  return Object.fromEntries(Object.keys(value).sort()
     .map((key) => [key, canonicalizeGenerationValue(value[key])]));
 }
 
 function generationRecordSnapshot(record) {
-  return canonicalizeGenerationValue(record);
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return record;
+  const snapshot = Object.fromEntries(Object.entries(record)
+    .filter(([key]) => !GENERATION_DERIVED_FIELDS.has(key)));
+  return canonicalizeGenerationValue(snapshot);
 }
 
 function generationVersionId() {
