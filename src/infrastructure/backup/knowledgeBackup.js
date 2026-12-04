@@ -481,6 +481,41 @@ export async function stageKnowledgeRecordsRestore({
   }
 }
 
+async function deleteStagedRestoreRows(database, restoreId, batchSize = 1000) {
+  let deleted = 0;
+  while (true) {
+    const transaction = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readwrite');
+    const done = transactionResult(transaction);
+    const request = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE)
+      .index('restoreId').openCursor(IDBKeyRange.only(restoreId));
+    let deletedInTransaction = 0;
+    let hasMore = false;
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      if (deletedInTransaction >= batchSize) {
+        hasMore = true;
+        return;
+      }
+      cursor.delete();
+      deletedInTransaction += 1;
+      cursor.continue();
+    };
+    await done;
+    deleted += deletedInTransaction;
+    if (!hasMore) break;
+  }
+  return deleted;
+}
+
+async function cleanupCommittedRestore(database, restoreId) {
+  await deleteStagedRestoreRows(database, restoreId);
+  const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
+  const done = transactionResult(transaction);
+  transaction.objectStore(KNOWLEDGE_METADATA_STORE).delete('restore:cleanup:' + restoreId);
+  await done;
+}
+
 export async function discardStagedKnowledgeRestore(restoreId) {
   if (typeof restoreId !== 'string' || !restoreId.startsWith('restore-')) return false;
   const database = await openKnowledgeDatabase();
@@ -567,12 +602,19 @@ export async function commitStagedKnowledgeRestore(restoreId, {
         cursorRequest.onsuccess = () => {
           const cursor = cursorRequest.result;
           if (!cursor) {
+            const completedAt = new Date().toISOString();
             metadata.put({
               key: 'restore:last-success',
-              value: { restoreId, records: journal.records, completedAt: new Date().toISOString() },
-              updatedAt: new Date().toISOString(),
+              value: { restoreId, records: journal.records, completedAt },
+              updatedAt: completedAt,
             });
-            metadata.delete(`restore:${restoreId}`);
+            // Persist cleanup intent so a crash after activation cannot orphan staging rows.
+            metadata.put({
+              key: 'restore:cleanup:' + restoreId,
+              value: { restoreId, state: 'cleanup', completedAt },
+              updatedAt: completedAt,
+            });
+            metadata.delete('restore:' + restoreId);
             return;
           }
           const stagedRecord = cursor.value.record;
@@ -582,7 +624,6 @@ export async function commitStagedKnowledgeRestore(restoreId, {
             const request = versions.get(key);
             request.onsuccess = () => {
               if (!request.result) versions.add(version);
-              cursor.delete();
               cursor.continue();
             };
           } else if (stagedRecord.backupType === 'knowledge-review') {
@@ -590,7 +631,6 @@ export async function commitStagedKnowledgeRestore(restoreId, {
             const request = reviews.get(proposal.proposalId);
             request.onsuccess = () => {
               if (!request.result) reviews.add(proposal);
-              cursor.delete();
               cursor.continue();
             };
           } else {
@@ -599,12 +639,18 @@ export async function commitStagedKnowledgeRestore(restoreId, {
               return;
             }
             knowledge.put(stagedRecord);
-            cursor.delete();
             cursor.continue();
           }
         };
         cursorRequest.onerror = abortTransaction;
       };
+      const replacesEverySource = SOURCES.every((source) => replaceSources.includes(source));
+      if (replacesEverySource) {
+        // A single clear request avoids a million cursor-delete operations on full restore.
+        knowledge.clear();
+        restoreStagedRecords();
+        return;
+      }
       const clearSource = (sourceIndex) => {
         if (sourceIndex >= replaceSources.length) {
           restoreStagedRecords();
@@ -628,8 +674,11 @@ export async function commitStagedKnowledgeRestore(restoreId, {
   };
   journalRequest.onerror = abortTransaction;
 
-  // IndexedDB makes the clear+insert transaction atomic; a failed commit rejects here.
+  // Keep the visible clear+insert swap atomic. Staging cleanup is not part of activation.
   await done;
+  void cleanupCommittedRestore(database, restoreId).catch(() => {
+    // The durable cleanup marker is retried by cleanupIncompleteKnowledgeRestores.
+  });
   return { restoreId, committed: true };
 }
 
@@ -660,23 +709,21 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
       Date.parse(value.startedAt || '') < cutoff)
     .map((value) => value.restoreId)
     .filter(Boolean));
-  if (!staleIds.size) return 0;
+  const cleanupIds = new Set(all
+    .map((entry) => entry.value)
+    .filter((value) => value?.state === 'cleanup')
+    .map((value) => value.restoreId)
+    .filter(Boolean));
 
-  const transaction = database.transaction(
-    [KNOWLEDGE_RESTORE_STAGING_STORE, KNOWLEDGE_METADATA_STORE],
-    'readwrite'
-  );
-  const done = transactionResult(transaction);
-  const staging = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
-  const request = staging.openCursor();
-  request.onsuccess = () => {
-    const cursor = request.result;
-    if (!cursor) return;
-    if (staleIds.has(cursor.value.restoreId)) cursor.delete();
-    cursor.continue();
-  };
-  const metadata = transaction.objectStore(KNOWLEDGE_METADATA_STORE);
-  for (const restoreId of staleIds) metadata.delete(`restore:${restoreId}`);
-  await done;
-  return staleIds.size;
+  for (const restoreId of staleIds) {
+    await deleteStagedRestoreRows(database, restoreId);
+    const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
+    const done = transactionResult(transaction);
+    transaction.objectStore(KNOWLEDGE_METADATA_STORE).delete('restore:' + restoreId);
+    await done;
+  }
+  for (const restoreId of cleanupIds) {
+    await cleanupCommittedRestore(database, restoreId);
+  }
+  return staleIds.size + cleanupIds.size;
 }
