@@ -686,6 +686,43 @@ try {
         throw new Error('Native generation approvedOnly filtering was applied after the result limit.');
       }
 
+      const nativeVersion = {
+        source: 'learned',
+        recordId: 'native-record',
+        versionId: 'native-v1',
+        content: { id: 'native-record', answer: 'historical' },
+        recordedAt: '2026-01-01T00:00:00.000Z',
+        status: 'superseded',
+      };
+      const nativeProposal = {
+        proposalId: 'native-review-1',
+        source: 'learned',
+        recordId: 'native-record',
+        originalRecord: { id: 'native-record', answer: 'current' },
+        proposedRecord: { id: 'native-record', answer: 'proposed' },
+        basedOnVersionId: 'native-v1',
+        status: 'pending_review',
+        createdAt: '2026-01-02T00:00:00.000Z',
+      };
+      await generationOne.putVersions([nativeVersion]);
+      await generationOne.putReviewProposals([nativeProposal]);
+      if ((await generationOne.getVersions('learned', 'native-record')).length !== 1 ||
+        (await generationTwo.getVersions('learned', 'native-record')).length !== 0 ||
+        (await generationOne.getReviewProposals({ status: 'pending_review' })).length !== 1 ||
+        (await generationTwo.getReviewProposals()).length !== 0) {
+        throw new Error('Native generation history or review isolation failed.');
+      }
+      const rejectedProposal = await generationOne.updateReviewStatus(
+        'native-review-1',
+        'rejected',
+        { reviewedAt: '2026-01-03T00:00:00.000Z' }
+      );
+      if (rejectedProposal.status !== 'rejected' ||
+        (await generationOne.getReviewProposals({ status: 'pending_review' })).length !== 0 ||
+        (await generationOne.getReviewProposals({ status: 'rejected' })).length !== 1) {
+        throw new Error('Native generation review status transition failed.');
+      }
+
       await generationOne.deleteRecord('learned', 'native-record');
       if (await generationOne.getRecord('learned', 'native-record') !== null ||
         (await generationOne.searchByToken('native')).length !== 0 ||
