@@ -1,0 +1,135 @@
+import { spawn } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
+
+const records = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '1000000', 10);
+const repetitions = Number.parseInt(process.env.DEMI_BENCHMARK_REPETITIONS || '3', 10);
+const includeBackupRestore = process.env.DEMI_BENCHMARK_BACKUP === '1';
+const warmups = 1;
+
+if (!Number.isSafeInteger(records) || records < 1) {
+  throw new RangeError('DEMI_BENCHMARK_RECORDS must be a positive safe integer.');
+}
+if (!Number.isSafeInteger(repetitions) || repetitions < 3 || repetitions > 10) {
+  throw new RangeError('DEMI_BENCHMARK_REPETITIONS must be between 3 and 10.');
+}
+
+function runBrowserBenchmark(index, label) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ['scripts/benchmark-knowledge.mjs', '--browser'],
+      {
+        stdio: 'inherit',
+        env: {
+          ...process.env,
+          DEMI_BENCHMARK_RECORDS: String(records),
+          DEMI_BENCHMARK_BACKUP: includeBackupRestore ? '1' : '0',
+        },
+      }
+    );
+
+    child.once('error', reject);
+    child.once('close', async (code, signal) => {
+      if (code !== 0) {
+        reject(new Error(`Browser benchmark ${label} failed (code=${code}, signal=${signal ?? 'none'}).`));
+        return;
+      }
+
+      try {
+        const raw = await readFile('browser-knowledge-benchmark.json', 'utf8');
+        const report = JSON.parse(raw);
+        if (report.recordsRequested !== records ||
+            report.recordsWritten !== records ||
+            report.recordsCounted !== records ||
+            report.completed !== true) {
+          throw new Error(`Benchmark ${label} did not complete the requested ${records} records.`);
+        }
+        if (includeBackupRestore &&
+            report.backup?.restoredKnowledgeCount !== records) {
+          throw new Error(`Benchmark ${label} did not verify all restored records.`);
+        }
+
+        const filename = `browser-knowledge-benchmark-${label}.json`;
+        await writeFile(filename, JSON.stringify(report, null, 2));
+        resolve({ index, label, filename, report });
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
+}
+
+function percentile(values, fraction) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.max(0, Math.ceil(sorted.length * fraction) - 1)];
+}
+
+function summarize(samples, selector) {
+  const values = samples.map(selector).filter(Number.isFinite);
+  if (values.length !== samples.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2
+    ? sorted[middle]
+    : (sorted[middle - 1] + sorted[middle]) / 2;
+  return {
+    samples: values,
+    median: Number(median.toFixed(2)),
+    p95: Number(percentile(values, 0.95).toFixed(2)),
+    min: Number(sorted[0].toFixed(2)),
+    max: Number(sorted.at(-1).toFixed(2)),
+  };
+}
+
+const completed = [];
+for (let index = 1; index <= warmups; index += 1) {
+  const result = await runBrowserBenchmark(index, `warmup-${index}`);
+  completed.push(result);
+  process.stdout.write(`Completed warm-up ${index}/${warmups}.\\n`);
+}
+
+const samples = [];
+for (let index = 1; index <= repetitions; index += 1) {
+  const result = await runBrowserBenchmark(index, `sample-${index}`);
+  samples.push(result);
+  process.stdout.write(`Completed measured run ${index}/${repetitions}.\\n`);
+}
+
+const metric = (selector) => summarize(samples, selector);
+const summary = {
+  benchmark: 'chromium-indexeddb-repeat-series',
+  syntheticDataOnly: true,
+  records,
+  backupRestoreIncluded: includeBackupRestore,
+  warmupRuns: warmups,
+  measuredRuns: repetitions,
+  aggregation: 'median and nearest-rank p95 across measured runs; warm-up excluded',
+  environment: {
+    node: process.version,
+    userAgent: samples[0]?.report.userAgent ?? null,
+  },
+  metricsMs: {
+    batchedWrite: metric((item) => item.report.timingsMs?.writeBatched),
+    count: metric((item) => item.report.timingsMs?.count),
+    firstPage: metric((item) => item.report.timingsMs?.firstPage),
+    randomRead100: metric((item) => item.report.timingsMs?.randomRead100),
+    lexicalSearch: metric((item) => item.report.timingsMs?.lexicalSearch),
+    offlineVectorSearch: metric((item) => item.report.timingsMs?.offlineVectorSearch),
+    hybridSearch: metric((item) => item.report.timingsMs?.hybridSearch),
+    backupExport: metric((item) => item.report.backup?.exportMs),
+    restore: metric((item) => item.report.backup?.restoreMs),
+  },
+  recordsPerSecond: metric((item) => item.report.recordsPerSecond),
+  runs: [
+    ...completed.map(({ label, filename }) => ({ label, filename, measured: false })),
+    ...samples.map(({ label, filename }) => ({ label, filename, measured: true })),
+  ],
+  completedAt: new Date().toISOString(),
+};
+
+if (includeBackupRestore && !summary.metricsMs.restore) {
+  throw new Error('Restore timings are missing; refusing to publish an incomplete baseline.');
+}
+
+await writeFile('browser-knowledge-benchmark-series.json', JSON.stringify(summary, null, 2));
+process.stdout.write(`${JSON.stringify(summary, null, 2)}\\n`);
