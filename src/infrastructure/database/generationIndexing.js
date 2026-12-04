@@ -345,6 +345,10 @@ export class GenerationKnowledgeRepository {
     return true;
   }
 
+  /**
+   * @param {string} token
+   * @param {{ source?: string, approvedOnly?: boolean, limit?: number }} options
+   */
   async searchByToken(token, { source, approvedOnly = false, limit = 200 } = {}) {
     requireNonEmptyString(token, 'token');
     if (source !== undefined) requireNonEmptyString(source, 'source');
