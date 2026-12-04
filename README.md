@@ -75,6 +75,12 @@ npm run dev
 
 Mặc định Vite phục vụ ứng dụng tại `http://localhost:3000`.
 
+Xem thử bản build production sau khi chạy `npm run build`:
+
+```bash
+npm run preview
+```
+
 ## Xác minh phát hành đầy đủ
 
 Sau khi cài phụ thuộc và cài Chromium một lần, chạy:
