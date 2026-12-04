@@ -296,14 +296,34 @@ try {
       await backupModule.commitStagedKnowledgeRestore(staged.restoreId);
       const commitMs = performance.now() - commitStart;
       const restoreMs = performance.now() - restoreStart;
+      const verifyStart = performance.now();
+      const restoredKnowledgeCount = await db.countKnowledgeRecords('learned');
+      const sampleIds = Array.from({ length: Math.min(100, total) }, (_, index) => {
+        const id = (index * 7919) % total;
+        return { id, key: `browser-bench-${String(id).padStart(8, '0')}` };
+      });
+      const restoredSamples = await db.getKnowledgeRecordsByIds(
+        sampleIds.map((sample) => sample.key),
+        { source: 'learned' }
+      );
+      const restoredSampleIntegrity = restoredSamples.length === sampleIds.length &&
+        restoredSamples.every((record, index) =>
+          record.id === sampleIds[index].key &&
+          record.question === `Q${sampleIds[index].id}` &&
+          record.answer === `A${sampleIds[index].id}`
+        );
+      const restoreVerificationMs = performance.now() - verifyStart;
       backup = {
         exportMs: Number(exportMs.toFixed(2)),
         exportBytes: bytes,
         stageMs: Number(stageMs.toFixed(2)),
         commitMs: Number(commitMs.toFixed(2)),
         restoreMs: Number(restoreMs.toFixed(2)),
+        restoreVerificationMs: Number(restoreVerificationMs.toFixed(2)),
         restoredRecords: staged.records,
-        restoredKnowledgeCount: await db.countKnowledgeRecords('learned'),
+        restoredKnowledgeCount,
+        restoredSampleRecords: restoredSamples.length,
+        restoredSampleIntegrity,
         rootChecksum: staged.rootChecksum,
       };
     }
