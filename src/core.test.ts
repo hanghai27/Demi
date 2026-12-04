@@ -3124,7 +3124,7 @@ test('generation repository atomically replaces and deletes generation-scoped po
     ]);
     assert.deepEqual(
       (await first.searchByToken('approval-filter', { approvedOnly: true, limit: 1 }))
-        .map((record: { id: string }) => record.id),
+        .map((record: Record<string, any>) => record.id),
       ['c-approved'],
       'approvedOnly must apply before the result limit, not after truncating postings',
     );
@@ -3213,7 +3213,7 @@ test('generation lexical candidate search preserves exact, alias, token, source,
     ]);
 
     const candidates = await repository.searchCandidates('HELLO WORLD');
-    assert.deepEqual(candidates.map((record: { id: string; source: string }) =>
+    assert.deepEqual(candidates.map((record: Record<string, any>) =>
       `${record.source}:${record.id}`
     ), [
       'learned:same-id',
@@ -3222,7 +3222,7 @@ test('generation lexical candidate search preserves exact, alias, token, source,
     ]);
     assert.deepEqual(
       (await repository.searchCandidates('hello world', { source: 'custom' }))
-        .map((record: { source: string; id: string }) => `${record.source}:${record.id}`),
+        .map((record: Record<string, any>) => `${record.source}:${record.id}`),
       ['custom:same-id'],
     );
     assert.deepEqual(
