@@ -391,8 +391,8 @@ select:focus-visible,
   }
 
   main > header > div:last-child > button {
-    height: 2.5rem;
-    width: 2.5rem;
+    height: 2.75rem;
+    width: 2.75rem;
   }
 
   .chat-scroll {
