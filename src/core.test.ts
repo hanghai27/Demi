@@ -1171,7 +1171,10 @@ test('upgrades an existing version-one index without losing knowledge', async ()
   });
 
   const database = await openKnowledgeDatabase();
-  assert.equal(database.version, 13);
+  assert.equal(database.version, 14);
+  for (const storeName of Object.values(GENERATION_STORE_NAMES)) {
+    assert.equal(database.objectStoreNames.contains(storeName), true, `missing ${storeName}`);
+  }
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
     .indexNames.contains('normalizedQuestionSource'), true);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
@@ -3071,67 +3074,6 @@ test('rejects an incompatible pre-existing generation store instead of silently 
   });
 });
 
-
-test('schema v14 adds generation stores without changing existing v13 knowledge', async () => {
-  const databaseName = `demi-schema-v14-${Date.now()}-${Math.random()}`;
-  const legacyRequest = indexedDB.open(databaseName, 13);
-  legacyRequest.onupgradeneeded = () => {
-    const database = legacyRequest.result;
-    database.createObjectStore(KNOWLEDGE_STORE, { keyPath: ['source', 'id'] });
-    database.createObjectStore('metadata', { keyPath: 'key' });
-    database.createObjectStore('knowledgeVersions', { keyPath: ['source', 'recordId', 'versionId'] });
-    database.createObjectStore('knowledgeReviews', { keyPath: 'proposalId' });
-    database.createObjectStore('restoreStaging', { keyPath: ['restoreId', 'source', 'id'] });
-  };
-  const legacyDatabase = await requestResult(legacyRequest);
-  const legacyWrite = legacyDatabase.transaction(KNOWLEDGE_STORE, 'readwrite');
-  legacyWrite.objectStore(KNOWLEDGE_STORE).put({
-    id: 'legacy-record',
-    source: 'learned',
-    question: 'Bản ghi v13 còn nguyên?',
-    answer: 'Dữ liệu phải được giữ nguyên.',
-  });
-  await transactionResult(legacyWrite);
-  legacyDatabase.close();
-
-  const upgradeRequest = indexedDB.open(databaseName, 14);
-  upgradeRequest.onupgradeneeded = () => {
-    upgradeKnowledgeDatabase({
-      database: upgradeRequest.result,
-      transaction: upgradeRequest.transaction,
-      oldVersion: 13,
-      stores: {
-        knowledge: KNOWLEDGE_STORE,
-        metadata: 'metadata',
-        restoreStaging: 'restoreStaging',
-        versions: 'knowledgeVersions',
-        reviews: 'knowledgeReviews',
-      },
-      buildKnowledgeSearchFields: () => ({}),
-      createKnowledgeVersion: () => ({}),
-    });
-  };
-  const upgraded = await requestResult(upgradeRequest);
-  try {
-    assert.equal(upgraded.version, 14);
-    assert.equal(upgraded.objectStoreNames.contains(KNOWLEDGE_STORE), true);
-    for (const storeName of Object.values(GENERATION_STORE_NAMES)) {
-      assert.equal(upgraded.objectStoreNames.contains(storeName), true, `missing ${storeName}`);
-    }
-    const read = upgraded.transaction(KNOWLEDGE_STORE, 'readonly');
-    const record = await requestResult(read.objectStore(KNOWLEDGE_STORE).get(['learned', 'legacy-record']));
-    await transactionResult(read);
-    assert.equal(record.answer, 'Dữ liệu phải được giữ nguyên.');
-  } finally {
-    upgraded.close();
-    await new Promise((resolve, reject) => {
-      const deletion = indexedDB.deleteDatabase(databaseName);
-      deletion.onsuccess = resolve;
-      deletion.onerror = () => reject(deletion.error);
-      deletion.onblocked = () => reject(new Error('Schema v14 test database deletion was blocked.'));
-    });
-  }
-});
 
 test('generation lifecycle activates, rolls back, and deletes only inactive generations', async () => {
   const databaseName = `demi-generation-lifecycle-${Date.now()}-${Math.random()}`;
