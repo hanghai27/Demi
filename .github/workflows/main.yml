@@ -79,8 +79,6 @@ jobs:
         run: npm run test:indexeddb:browser
       - name: Kiểm thử embedding pretrained và chế độ ngoại tuyến
         run: npm run test:embedding:browser
-      - name: Kiểm thử IndexedDB thật, khôi phục và rollback
-        run: npm run test:indexeddb:browser
 
   build:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
