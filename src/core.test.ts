@@ -3552,15 +3552,15 @@ test('generation repository replaces sources and packs with atomic postings and 
   try {
     const repository = new GenerationKnowledgeRepository(database, 'replacement-g1');
     await repository.putRecords([
-      { id: 'source-a', source: 'learned', answer: 'old A', tokens: ['source-old-a'], status: 'approved' },
-      { id: 'source-b', source: 'learned', answer: 'old B', tokens: ['source-old-b'], status: 'approved' },
-      { id: 'pack-a', source: 'pack', packId: 'starter-pack', answer: 'old pack A', tokens: ['pack-old-a'], status: 'approved' },
-      { id: 'pack-b', source: 'pack', packId: 'starter-pack', answer: 'old pack B', tokens: ['pack-old-b'], status: 'approved' },
-      { id: 'pack-other', source: 'pack', packId: 'other-pack', answer: 'other pack', tokens: ['pack-other'], status: 'approved' },
+      { id: 'source-a', source: 'learned', question: 'oldalpha source', answer: 'old A', status: 'approved' },
+      { id: 'source-b', source: 'learned', question: 'oldbeta source', answer: 'old B', status: 'approved' },
+      { id: 'pack-a', source: 'pack', packId: 'starter-pack', question: 'oldpackalpha', answer: 'old pack A', status: 'approved' },
+      { id: 'pack-b', source: 'pack', packId: 'starter-pack', question: 'oldpackbeta', answer: 'old pack B', status: 'approved' },
+      { id: 'pack-other', source: 'pack', packId: 'other-pack', question: 'otherpack', answer: 'other pack', status: 'approved' },
     ]);
     await repository.putVersions([
-      ...['source-a', 'source-b', 'pack-a', 'pack-b'].map((recordId) => ({
-        source: recordId.startsWith('pack-') ? 'pack' : 'learned',
+      ...['source-a', 'source-b', 'starter-pack:pack-a', 'starter-pack:pack-b'].map((recordId) => ({
+        source: recordId.startsWith('starter-pack:') ? 'pack' : 'learned',
         recordId,
         versionId: `active-${recordId}`,
         content: { id: recordId, answer: 'old' },
@@ -3577,7 +3577,7 @@ test('generation repository replaces sources and packs with atomic postings and 
     assert.deepEqual(sourceResult, { written: 2 });
     assert.equal(await repository.getRecord('learned', 'source-b'), null);
     assert.equal((await repository.getRecord('learned', 'source-a')).answer, 'new A');
-    assert.equal((await repository.searchByToken('source-old-a')).length, 0);
+    assert.equal((await repository.searchByToken('oldalpha')).length, 0);
     assert.equal((await repository.searchByToken('updated', { source: 'learned' }))
       .some((record: Record<string, any>) => record.id === 'source-a'), true);
     assert.equal((await repository.getVersions('learned', 'source-a'))
@@ -3590,21 +3590,21 @@ test('generation repository replaces sources and packs with atomic postings and 
       { id: 'pack-c', question: 'Pack C new', answer: 'new pack C', status: 'approved' },
     ]);
     assert.deepEqual(packResult, { packId: 'starter-pack', written: 2 });
-    assert.equal(await repository.getRecord('pack', 'pack-b'), null);
+    assert.equal(await repository.getRecord('pack', 'starter-pack:pack-b'), null);
     assert.equal(await repository.getRecord('pack', 'starter-pack:pack-a') !== null, true);
-    assert.equal((await repository.searchByToken('pack-old-a')).length, 0);
+    assert.equal((await repository.searchByToken('oldpackalpha')).length, 0);
     assert.equal((await repository.searchByToken('updated', { source: 'pack' }))
       .some((record: Record<string, any>) => record.id === 'starter-pack:pack-a'), true);
-    assert.equal((await repository.searchByToken('pack-other')).length, 1);
-    assert.equal((await repository.getVersions('pack', 'pack-b'))
-      .find((version: { versionId?: string }) => version.versionId === 'active-pack-b')?.status, 'superseded');
+    assert.equal((await repository.searchByToken('otherpack')).length, 1);
+    assert.equal((await repository.getVersions('pack', 'starter-pack:pack-b'))
+      .find((version: { versionId?: string }) => version.versionId === 'active-starter-pack:pack-b')?.status, 'superseded');
 
     await repository.putRecords([{
       id: 'pack-unversioned',
       source: 'pack',
       packId: 'starter-pack',
+      question: 'unversioned pack entry',
       answer: 'No history yet',
-      tokens: ['pack-unversioned'],
       status: 'approved',
     }]);
     assert.equal(await repository.removePack('starter-pack'), true);
@@ -3614,7 +3614,7 @@ test('generation repository replaces sources and packs with atomic postings and 
       .some((record: Record<string, any>) => record.id === 'starter-pack:pack-a'), false);
     assert.equal((await repository.getVersions('pack', 'starter-pack:pack-a'))
       .filter((version: { status?: string }) => version.status === 'active').length, 0);
-    assert.equal((await repository.getVersions('pack', 'pack-unversioned')).length, 0);
+    assert.equal((await repository.getVersions('pack', 'starter-pack:pack-unversioned')).length, 0);
     assert.equal((await repository.searchByToken('pack-other')).length, 1);
   } finally {
     database.close();
