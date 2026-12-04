@@ -884,6 +884,7 @@ export class GenerationKnowledgeRepository {
     afterId = null,
     limit = 50,
     approvedOnly = true,
+    query = '',
   } = {}) {
     if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
       throw new Error(`Invalid knowledge source: ${source}.`);
@@ -891,6 +892,87 @@ export class GenerationKnowledgeRepository {
     if (afterId !== null) requireNonEmptyString(afterId, 'afterId');
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
       throw new RangeError('limit must be between 1 and 200.');
+    }
+
+    const normalizedQuery = normalizeText(query);
+    if (normalizedQuery) {
+      const queryTokens = uniqueStrings(normalizedQuery.split(' ').filter(Boolean), 12);
+      if (!queryTokens.length) {
+        return { records: [], nextCursor: null, hasMore: false, limit, generationId: this.generationId };
+      }
+      const countTransaction = this.database.transaction(GENERATION_STORE_NAMES.tokens, 'readonly');
+      const countDone = generationTransactionResult(countTransaction);
+      const tokenIndex = countTransaction.objectStore(GENERATION_STORE_NAMES.tokens)
+        .index('generationValueSource');
+      const counts = await Promise.all(queryTokens.map(async (token) => ({
+        token,
+        count: await generationRequestResult(tokenIndex.count([this.generationId, token, source])),
+      })));
+      await countDone;
+      const rarest = counts.filter((item) => item.count > 0)
+        .sort((left, right) => left.count - right.count || left.token.localeCompare(right.token))[0];
+      if (!rarest) {
+        return { records: [], nextCursor: null, hasMore: false, limit, generationId: this.generationId };
+      }
+
+      const records = [];
+      let scanAfterId = afterId;
+      const candidateBatchSize = 256;
+      while (records.length <= limit) {
+        const lower = scanAfterId === null
+          ? [this.generationId, rarest.token, source, '']
+          : [this.generationId, rarest.token, source, scanAfterId];
+        const range = IDBKeyRange.bound(
+          lower,
+          [this.generationId, rarest.token, source, '\\uffff'],
+          scanAfterId !== null,
+          false,
+        );
+        const transaction = this.database.transaction([
+          GENERATION_STORE_NAMES.records,
+          GENERATION_STORE_NAMES.tokens,
+        ], 'readonly');
+        const completed = generationTransactionResult(transaction);
+        const postings = await generationRequestResult(
+          transaction.objectStore(GENERATION_STORE_NAMES.tokens)
+            .index('generationValueSource').getAll(range, candidateBatchSize)
+        );
+        const recordStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+        const candidates = await Promise.all(postings.map((posting) =>
+          generationRequestResult(recordStore.get([
+            this.generationId,
+            source,
+            posting.recordId,
+          ]))
+        ));
+        await completed;
+        if (!postings.length) break;
+        scanAfterId = postings[postings.length - 1].recordId;
+        for (const record of candidates) {
+          if (!record || (approvedOnly && record.status !== 'approved')) continue;
+          const searchable = [
+            record.question,
+            record.answer,
+            ...(record.keywords || []),
+            ...(record.aliases || []),
+          ].join(' ');
+          if (normalizeText(searchable).includes(normalizedQuery) ||
+            normalizeSearchText(searchable).includes(normalizeSearchText(query))) {
+            records.push(record);
+            if (records.length > limit) break;
+          }
+        }
+        if (postings.length < candidateBatchSize) break;
+      }
+      const hasMore = records.length > limit;
+      const pageRecords = hasMore ? records.slice(0, limit) : records;
+      return {
+        records: pageRecords,
+        nextCursor: hasMore ? pageRecords.at(-1)?.id ?? null : null,
+        hasMore,
+        limit,
+        generationId: this.generationId,
+      };
     }
 
     const transaction = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
@@ -971,6 +1053,7 @@ export class GenerationKnowledgeRepository {
     offset = 0,
     limit = 50,
     approvedOnly = true,
+    query = '',
   } = {}) {
     if (!Number.isInteger(offset) || offset < 0) {
       throw new RangeError('offset must be a non-negative integer.');
@@ -988,6 +1071,7 @@ export class GenerationKnowledgeRepository {
         afterId,
         limit: 200,
         approvedOnly,
+        query,
       });
       for (const record of page.records) {
         if (matched >= offset && records.length < limit) records.push(record);
