@@ -330,7 +330,9 @@ function guardGenerationWritable(transaction, generationId) {
   const request = transaction.objectStore(GENERATION_STORE_NAMES.manifests).get(generationId);
   request.onerror = () => transaction.abort();
   request.onsuccess = () => {
-    if (request.result?.state === 'ready') transaction.abort();
+    // Only a staging generation may be mutated. Ready, active and retained
+    // manifests are verified snapshots and must remain immutable.
+    if (request.result?.state !== 'building') transaction.abort();
   };
 }
 
@@ -789,6 +791,9 @@ export class GenerationKnowledgeRepository {
 
   async setKnowledgeMetadata(key, value) {
     requireNonEmptyString(key, 'metadata key');
+    if (key === GENERATION_ACTIVE_POINTER_KEY) {
+      throw new Error('The active generation pointer is reserved for GenerationLifecycleManager.');
+    }
     const transaction = this.database.transaction(this.metadataStore, 'readwrite');
     const completed = generationTransactionResult(transaction);
     transaction.objectStore(this.metadataStore).put({
