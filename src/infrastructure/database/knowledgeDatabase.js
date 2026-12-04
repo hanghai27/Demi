@@ -1,9 +1,11 @@
 import { normalizeSearchText, normalizeText } from '../../utils/textNormalization.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from '../../engines/retrieval/offlineEmbedding.js';
 import { createGenerationStores } from './generationIndexing.js';
+import { createLegacyKnowledgeWriteTransaction } from './legacyKnowledgeWriteBarrier.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-const KNOWLEDGE_DB_VERSION = 14;
+// Bump the IndexedDB epoch so pre-barrier tabs close and cannot reopen with v14 writers.
+const KNOWLEDGE_DB_VERSION = 15;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
@@ -25,8 +27,8 @@ export function requestResult(request) {
 export function transactionResult(transaction) {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error || new Error('IndexedDB transaction aborted.'));
-    transaction.onerror = () => reject(transaction.error || new Error('IndexedDB transaction failed.'));
+    transaction.onabort = () => reject(transaction.__legacyWriteBarrierError || transaction.error || new Error('IndexedDB transaction aborted.'));
+    transaction.onerror = () => reject(transaction.__legacyWriteBarrierError || transaction.error || new Error('IndexedDB transaction failed.'));
   });
 }
 
@@ -474,7 +476,7 @@ export async function putKnowledgeRecords(records, {
   for (let offset = 0; offset < normalized.length; offset += batchSize) {
     const batch = normalized.slice(offset, offset + batchSize);
     if (pretrainedMetadata?.ready) await addCachedPretrainedEmbeddings(batch, pretrainedMetadata);
-    const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+    const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
     const completed = transactionResult(transaction);
     const store = transaction.objectStore(KNOWLEDGE_STORE);
     for (const record of batch) store.put(record);
@@ -544,10 +546,7 @@ export async function putKnowledgeRecord(record, { source = 'learned' } = {}) {
   const normalized = normalizeKnowledgeRecord(record, source);
   await addCachedPretrainedEmbeddings([normalized]);
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -677,10 +676,7 @@ export async function mergeKnowledgeHistory({ versions = [], reviews = [] } = {}
     throw new TypeError('Lịch sử kiến thức trong backup không hợp lệ.');
   }
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE]);
   const completed = transactionResult(transaction);
   const versionStore = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
   const reviewStore = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE);
@@ -729,10 +725,7 @@ export async function createKnowledgeReviewProposal({
   }
   const proposed = normalizeKnowledgeRecord({ ...proposedRecord, id: recordId }, source);
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE]);
   const completed = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -810,10 +803,7 @@ export async function resolveKnowledgeReviewProposal(proposalId, decision) {
   }
 
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE]);
   const completed = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -877,10 +867,7 @@ export async function deleteKnowledgeRecord(id, { source = 'learned' } = {}) {
   }
 
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
   const completed = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -918,10 +905,7 @@ export async function replaceKnowledgeSource(source, records) {
   }
   await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -977,10 +961,7 @@ export async function replaceKnowledgePack(packId, records) {
 
   await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -1023,10 +1004,7 @@ export async function replaceKnowledgePack(packId, records) {
 export async function removeKnowledgePack(packId) {
   if (typeof packId !== 'string' || !packId.trim()) return false;
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -1333,7 +1311,7 @@ export async function rebuildPretrainedEmbeddingIndex({
     ].join(' ')));
     if (!vectors) throw new Error('Mô hình embedding chưa được cài đặt trong bộ nhớ cache của trình duyệt.');
 
-    const write = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+    const write = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
     const writeDone = transactionResult(write);
     const store = write.objectStore(KNOWLEDGE_STORE);
     for (let index = 0; index < records.length; index += 1) {
@@ -1375,7 +1353,7 @@ export async function clearPretrainedEmbeddingIndex({
     await completed;
     if (!records.length) break;
 
-    const write = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+    const write = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
     const writeDone = transactionResult(write);
     const store = write.objectStore(KNOWLEDGE_STORE);
     for (const record of records) {
