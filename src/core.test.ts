@@ -3227,7 +3227,7 @@ test('generation lexical candidate search preserves exact, alias, token, source,
     );
     assert.deepEqual(
       (await repository.searchCandidates('hello world', { maxCandidates: 1 }))
-        .map((record: { id: string }) => record.id),
+        .map((record: Record<string, any>) => record.id),
       ['same-id'],
     );
     assert.deepEqual(await repository.searchCandidates('   '), []);
