@@ -306,18 +306,18 @@ export default function LearningManager({
 
   return (
     <section
-      className="fixed inset-0 z-[60] flex items-stretch justify-end bg-slate-950/50"
+      className="demi-learning-overlay fixed inset-0 z-[60] flex items-stretch justify-end bg-slate-950/50"
       role="dialog"
       aria-modal="true"
       aria-label="Quản lý kiến thức học được"
     >
-      <div className="flex h-full w-full max-w-2xl flex-col overflow-hidden bg-slate-50 shadow-2xl">
-        <header className="flex shrink-0 items-center justify-between border-b bg-white px-4 py-3 sm:px-5 sm:py-4">
+      <div className="demi-learning-panel flex h-full w-full max-w-2xl flex-col overflow-hidden bg-[var(--surface-raised)] shadow-2xl">
+        <header className="flex shrink-0 items-center justify-between border-b bg-[var(--surface-panel)] px-4 py-3 sm:px-5 sm:py-4">
           <div>
             <h2 className="font-display text-lg font-bold text-[#0B2545]">
               Quản lý học tập
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-[var(--text-muted)]">
               Dữ liệu lưu cục bộ trên trình duyệt
             </p>
           </div>
@@ -325,7 +325,7 @@ export default function LearningManager({
             type="button"
             onClick={onCancelExport}
             aria-label="Đóng"
-            className="rounded-lg p-2 hover:bg-slate-100"
+            className="rounded-lg p-2 hover:bg-[var(--surface)]"
           >
             <X size={18} />
           </button>
@@ -333,7 +333,7 @@ export default function LearningManager({
 
         <nav
           aria-label="Các mục quản lý học tập"
-          className="flex gap-1 overflow-x-auto border-b bg-white p-2 [scrollbar-width:none] sm:gap-2 sm:p-3 [&::-webkit-scrollbar]:hidden"
+          className="flex gap-1 overflow-x-auto border-b bg-[var(--surface-panel)] p-2 [scrollbar-width:none] sm:gap-2 sm:p-3 [&::-webkit-scrollbar]:hidden"
         >
           {TABS.map(({ id, label, Icon }) => (
             <button
@@ -347,13 +347,13 @@ export default function LearningManager({
               className={
                 'flex min-h-11 min-w-[4.5rem] shrink-0 flex-1 items-center justify-center gap-1 rounded-lg px-2 py-2 text-xs font-semibold sm:gap-2 sm:px-3 sm:text-sm ' +
                 (tab === id
-                  ? 'bg-blue-50 text-blue-800'
-                  : 'text-slate-600 hover:bg-slate-100')
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)]')
               }
             >
               <Icon size={16} className="shrink-0" />
               {label}
-              <span className="shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] sm:px-2 sm:text-xs">
+              <span className="shrink-0 rounded-full bg-[var(--surface)] px-1.5 text-[10px] sm:px-2 sm:text-xs">
                 {id === 'knowledge'
                   ? (learnedTotal ?? learned.length)
                   : id === 'review'
@@ -369,23 +369,23 @@ export default function LearningManager({
         <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-5">
           {tab === 'knowledge' && (
             <>
-              <section className="mb-4 rounded-xl border border-violet-200 bg-violet-50 p-3" aria-label="Quản lý mô hình AI sinh văn bản">
+              <section className="mb-4 rounded-xl border border-[var(--accent-alt-border)] bg-[var(--accent-alt-soft)] p-3" aria-label="Quản lý mô hình AI sinh văn bản">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <h3 className="text-sm font-semibold text-slate-800">Mô hình AI hội thoại</h3>
-                    <p className="mt-1 text-xs text-slate-600">{LLM_MODEL_CATALOG[0].label} · sinh câu trả lời · WebGPU hoặc WASM</p>
-                    <p className="mt-1 text-[11px] text-slate-500">{LLM_MODEL_CATALOG[0].description} Model chỉ được nạp khi bạn yêu cầu. Gỡ model không xóa kho kiến thức hay mô hình tìm kiếm.</p>
+                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">Mô hình AI hội thoại</h3>
+                    <p className="mt-1 text-xs text-[var(--text-secondary)]">{LLM_MODEL_CATALOG[0].label} · sinh câu trả lời · WebGPU hoặc WASM</p>
+                    <p className="mt-1 text-[11px] text-[var(--text-muted)]">{LLM_MODEL_CATALOG[0].description} Model chỉ được nạp khi bạn yêu cầu. Gỡ model không xóa kho kiến thức hay mô hình tìm kiếm.</p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {llmState.status === 'loaded' || llmState.status === 'generating' ? (
-                      <button type="button" onClick={onUnloadLLM} disabled={llmState.status === 'generating'} className="rounded-lg border border-violet-300 bg-white px-3 py-2 text-xs font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50">Giải phóng RAM</button>
+                      <button type="button" onClick={onUnloadLLM} disabled={llmState.status === 'generating'} className="rounded-lg border border-[var(--accent-alt-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--accent-alt)] hover:bg-violet-100 disabled:opacity-50">Giải phóng RAM</button>
                     ) : (
-                      <button type="button" onClick={onLoadLLM} disabled={!onLoadLLM || ['loading', 'removing'].includes(llmState.status)} className="rounded-lg bg-violet-700 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50">{llmState.status === 'loading' ? 'Đang nạp…' : 'Nạp mô hình AI'}</button>
+                      <button type="button" onClick={onLoadLLM} disabled={!onLoadLLM || ['loading', 'removing'].includes(llmState.status)} className="rounded-lg bg-[var(--accent-alt)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-alt-strong)] disabled:cursor-not-allowed disabled:opacity-50">{llmState.status === 'loading' ? 'Đang nạp…' : 'Nạp mô hình AI'}</button>
                     )}
-                    <button type="button" onClick={() => { if (window.confirm('Gỡ cache Qwen3-0.6B cũ cùng mô hình hội thoại hiện tại? Mô hình tìm kiếm và kho kiến thức sẽ được giữ nguyên.')) onRemoveLLM?.(); }} disabled={!onRemoveLLM || ['loading', 'generating', 'removing'].includes(llmState.status)} className="rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50">Gỡ model + cache Qwen3 cũ</button>
+                    <button type="button" onClick={() => { if (window.confirm('Gỡ cache Qwen3-0.6B cũ cùng mô hình hội thoại hiện tại? Mô hình tìm kiếm và kho kiến thức sẽ được giữ nguyên.')) onRemoveLLM?.(); }} disabled={!onRemoveLLM || ['loading', 'generating', 'removing'].includes(llmState.status)} className="rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-50">Gỡ model + cache Qwen3 cũ</button>
                   </div>
                 </div>
-                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
                   <span>Trạng thái: {({ 'not-loaded': 'Chưa nạp', loading: 'Đang nạp', loaded: 'Sẵn sàng', generating: 'Đang trả lời', removing: 'Đang gỡ', error: 'Có lỗi' })[llmState.status] || llmState.status}</span>
                   {llmState.device && <span>Backend: {llmState.device === 'webgpu' ? 'WebGPU' : 'WASM'}</span>}
                   {llmState.dtype && <span>Định dạng: {llmState.dtype}</span>}
@@ -393,20 +393,20 @@ export default function LearningManager({
                 </div>
                 {llmState.progress && (
                   <div className="mt-3">
-                    <div className="mb-1 flex justify-between text-xs text-slate-600">
+                    <div className="mb-1 flex justify-between text-xs text-[var(--text-secondary)]">
                       <span>{llmState.progress.status || 'Đang xử lý model'}</span>
                       <span>{Number.isFinite(llmState.progress.progress) ? Math.round(llmState.progress.progress) + '%' : '…'}</span>
                     </div>
-                    {Number.isFinite(llmState.progress.progress) && <div className="h-2 overflow-hidden rounded-full bg-violet-100"><div className="h-full rounded-full bg-violet-700" style={{ width: Math.max(0, Math.min(100, llmState.progress.progress)) + '%' }} /></div>}
+                    {Number.isFinite(llmState.progress.progress) && <div className="h-2 overflow-hidden rounded-full bg-violet-100"><div className="h-full rounded-full bg-[var(--accent-alt)]" style={{ width: Math.max(0, Math.min(100, llmState.progress.progress)) + '%' }} /></div>}
                   </div>
                 )}
-                {llmState.error && <p role="alert" className="mt-2 text-xs text-red-700">{llmState.error}</p>}
+                {llmState.error && <p role="alert" className="mt-2 text-xs text-[var(--danger)]">{llmState.error}</p>}
               </section>
-              <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-3">
+              <div className="mb-4 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <h3 className="text-sm font-semibold text-slate-800">Mô hình tìm kiếm ngữ nghĩa</h3>
-                    <p className="mt-1 text-xs text-slate-600">
+                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">Mô hình tìm kiếm ngữ nghĩa</h3>
+                    <p className="mt-1 text-xs text-[var(--text-secondary)]">
                       Granite Multilingual R2 · ONNX INT8 · 384 chiều · tải khoảng 98 MB
                     </p>
                   </div>
@@ -415,7 +415,7 @@ export default function LearningManager({
                       type="button"
                       onClick={onInstallEmbeddingModel}
                       disabled={!onInstallEmbeddingModel || ['downloading', 'indexing', 'removing'].includes(embeddingState.status)}
-                      className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-strong)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {embeddingState.status === 'ready'
                         ? 'Cập nhật / lập lại chỉ mục'
@@ -432,7 +432,7 @@ export default function LearningManager({
                         type="button"
                         onClick={removeEmbeddingModel}
                         disabled={!onRemoveEmbeddingModel}
-                        className="flex items-center gap-1 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="flex items-center gap-1 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Trash2 size={14} />
                         Gỡ mô hình
@@ -442,32 +442,32 @@ export default function LearningManager({
                 </div>
                 {embeddingState.progress?.stage === 'download' && Number.isFinite(embeddingState.progress.progress) && (
                   <div className="mt-3">
-                    <div className="mb-1 flex justify-between text-xs text-slate-600">
+                    <div className="mb-1 flex justify-between text-xs text-[var(--text-secondary)]">
                       <span>Đang tải tài nguyên mô hình</span>
                       <span>{Math.round(embeddingState.progress.progress)}%</span>
                     </div>
-                    <div className="h-2 overflow-hidden rounded-full bg-blue-100">
-                      <div className="h-full rounded-full bg-blue-700" style={{ width: Math.max(0, Math.min(100, embeddingState.progress.progress)) + '%' }} />
+                    <div className="h-2 overflow-hidden rounded-full bg-[var(--accent-soft)]">
+                      <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: Math.max(0, Math.min(100, embeddingState.progress.progress)) + '%' }} />
                     </div>
                   </div>
                 )}
                 {embeddingState.progress?.stage === 'index' && (
-                  <p className="mt-2 text-xs text-slate-600">
+                  <p className="mt-2 text-xs text-[var(--text-secondary)]">
                     Đã lập chỉ mục {embeddingState.progress.processed.toLocaleString('vi-VN')} / {embeddingState.progress.total.toLocaleString('vi-VN')} bản ghi
                   </p>
                 )}
                 {embeddingState.progress?.stage === 'remove-index' && (
-                  <p className="mt-2 text-xs text-slate-600">
+                  <p className="mt-2 text-xs text-[var(--text-secondary)]">
                     Đang gỡ chỉ mục {embeddingState.progress.processed.toLocaleString('vi-VN')} / {embeddingState.progress.total.toLocaleString('vi-VN')} bản ghi
                   </p>
                 )}
                 {embeddingState.status === 'ready' && (
-                  <p className="mt-2 text-xs text-emerald-700">
+                  <p className="mt-2 text-xs text-[var(--success)]">
                     Đã lưu mô hình trong cache trình duyệt và lập chỉ mục vector pretrained.
                   </p>
                 )}
                 {embeddingState.error && (
-                  <p role="alert" className="mt-2 text-xs text-red-700">{embeddingState.error}</p>
+                  <p role="alert" className="mt-2 text-xs text-[var(--danger)]">{embeddingState.error}</p>
                 )}
               </div>
 
@@ -478,8 +478,8 @@ export default function LearningManager({
                 <StatCard label="Tổng lượt học" value={learningCount} />
               </div>
 
-              <label className="mb-3 flex items-center gap-2 rounded-xl border bg-white px-3">
-                <Search size={16} className="text-slate-400" />
+              <label className="mb-3 flex items-center gap-2 rounded-xl border bg-[var(--surface-panel)] px-3">
+                <Search size={16} className="text-[var(--text-muted)]" />
                 <input
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
@@ -489,7 +489,7 @@ export default function LearningManager({
                 />
               </label>
 
-              {pageError && <p role="alert" className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">{pageError}</p>}
+              {pageError && <p role="alert" className="mb-3 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-sm text-[var(--danger)]">{pageError}</p>}
               {pageLoading && filtered.length === 0 ? (
                 <EmptyState>Đang tải kiến thức...</EmptyState>
               ) : filtered.length === 0 ? (
@@ -499,17 +499,17 @@ export default function LearningManager({
                   {filtered.map((item) => (
                     <article
                       key={item.id}
-                      className="rounded-xl border bg-white p-4"
+                      className="rounded-xl border bg-[var(--surface-panel)] p-4"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <h3 className="font-semibold text-slate-900">
+                          <h3 className="font-semibold text-[var(--text-primary)]">
                             {item.question}
                           </h3>
-                          <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">
+                          <p className="mt-2 whitespace-pre-wrap text-sm text-[var(--text-secondary)]">
                             {item.answer}
                           </p>
-                          <p className="mt-2 break-words text-[11px] text-slate-400">
+                          <p className="mt-2 break-words text-[11px] text-[var(--text-muted)]">
                             {(item.keywords || []).join(' · ')} · {item.status || 'approved'}{item.source === 'user_learning' ? ' · Người dùng dạy' : ''}
                           </p>
                         </div>
@@ -520,7 +520,7 @@ export default function LearningManager({
                             onClick={() => startEdit(item)}
                             title="Sửa"
                             aria-label={`Sửa: ${item.question}`}
-                            className="rounded-lg p-2 text-blue-700 hover:bg-blue-50"
+                            className="rounded-lg p-2 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
                           >
                             <Pencil size={16} />
                           </button>
@@ -529,7 +529,7 @@ export default function LearningManager({
                             onClick={() => deleteItem(item.id)}
                             title="Xóa"
                             aria-label={`Xóa: ${item.question}`}
-                            className="rounded-lg p-2 text-rose-700 hover:bg-rose-50"
+                            className="rounded-lg p-2 text-[var(--danger)] hover:bg-[var(--danger-soft)]"
                           >
                             <Trash2 size={16} />
                           </button>
@@ -570,7 +570,7 @@ export default function LearningManager({
                             <button
                               type="button"
                               onClick={saveEdit}
-                              className="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white"
+                              className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-semibold text-white"
                             >
                               Lưu thay đổi
                             </button>
@@ -582,7 +582,7 @@ export default function LearningManager({
                           type="button"
                           onClick={() => toggleVersions(item.id)}
                           disabled={!onLoadVersions || versionLoading[item.id]}
-                          className="rounded-lg border px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-50"
+                          className="rounded-lg border px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] disabled:opacity-50"
                         >
                           {versionLoading[item.id]
                             ? 'Đang tải phiên bản…'
@@ -590,19 +590,19 @@ export default function LearningManager({
                               ? 'Ẩn lịch sử phiên bản'
                               : 'Lịch sử phiên bản'}
                         </button>
-                        {versionErrors[item.id] && <p role="alert" className="mt-2 text-xs text-red-700">{versionErrors[item.id]}</p>}
+                        {versionErrors[item.id] && <p role="alert" className="mt-2 text-xs text-[var(--danger)]">{versionErrors[item.id]}</p>}
                         {versionRecords[item.id] && (
                           <ol className="mt-3 space-y-2">
                             {versionRecords[item.id].map((version) => (
-                              <li key={version.versionId} className="rounded-lg bg-slate-50 p-3">
+                              <li key={version.versionId} className="rounded-lg bg-[var(--surface-raised)] p-3">
                                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                                  <span className="font-semibold text-slate-700">
+                                  <span className="font-semibold text-[var(--text-secondary)]">
                                     {version.status === 'active' ? 'Phiên bản hiện hành' : 'Phiên bản cũ'}
                                   </span>
-                                  <time className="text-slate-500">{formatDate(version.createdAt)}</time>
+                                  <time className="text-[var(--text-muted)]">{formatDate(version.createdAt)}</time>
                                 </div>
                                 <p className="mt-2 text-sm font-medium">{version.content.question}</p>
-                                <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{version.content.answer}</p>
+                                <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--text-secondary)]">{version.content.answer}</p>
                                 {version.status !== 'active' && onRestoreVersion && (
                                   <button
                                     type="button"
@@ -615,7 +615,7 @@ export default function LearningManager({
                                         }
                                       }
                                     }}
-                                    className="mt-2 rounded-lg border px-3 py-1.5 text-xs font-semibold text-blue-700"
+                                    className="mt-2 rounded-lg border px-3 py-1.5 text-xs font-semibold text-[var(--accent)]"
                                   >
                                     Khôi phục phiên bản này
                                   </button>
@@ -631,7 +631,7 @@ export default function LearningManager({
               )}
               {onLoadPage && pageHasMore && (
                 <div className="mt-4 flex justify-center">
-                  <button type="button" onClick={loadMore} disabled={pageLoading} className="rounded-lg border bg-white px-4 py-2 text-sm font-semibold text-slate-700 disabled:opacity-50">
+                  <button type="button" onClick={loadMore} disabled={pageLoading} className="rounded-lg border bg-[var(--surface-panel)] px-4 py-2 text-sm font-semibold text-[var(--text-secondary)] disabled:opacity-50">
                     {pageLoading ? 'Đang tải...' : 'Tải thêm kiến thức'}
                   </button>
                 </div>
@@ -646,14 +646,14 @@ export default function LearningManager({
                   <Download size={16} />
                   Export JSON
                 </button>
-                <button type="button" onClick={onExportBackup} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-800">Export Backup</button>
-                <button type="button" onClick={onImportBackup} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 px-4 py-2.5 text-sm font-semibold text-blue-800">Import Backup</button>
+                <button type="button" onClick={onExportBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--accent)]">Export Backup</button>
+                <button type="button" onClick={onImportBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-border)] px-4 py-2.5 text-sm font-semibold text-[var(--accent)]">Import Backup</button>
                 <button type="button" onClick={onExportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800">Export Streaming</button>
                 <button type="button" onClick={onImportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 px-4 py-2.5 text-sm font-semibold text-emerald-800">Import Streaming</button>
                 <button
                   type="button"
                   onClick={clearAll}
-                  className="inline-flex items-center gap-2 rounded-lg border border-rose-200 px-4 py-2.5 text-sm font-semibold text-rose-700"
+                  className="inline-flex items-center gap-2 rounded-lg border border-[var(--danger-border)] px-4 py-2.5 text-sm font-semibold text-[var(--danger)]"
                 >
                   <Trash2 size={16} />
                   Xóa toàn bộ
@@ -665,38 +665,38 @@ export default function LearningManager({
           {tab === 'review' && (
             <div className="space-y-3">
               {reviewProposals.length ? reviewProposals.map((proposal) => (
-                <article key={proposal.proposalId} className="rounded-xl border bg-white p-4">
+                <article key={proposal.proposalId} className="rounded-xl border bg-[var(--surface-panel)] p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="font-semibold text-slate-900">Đề xuất cập nhật knowledge</h3>
-                    <span className="text-xs text-slate-500">{formatDate(proposal.createdAt)}</span>
+                    <h3 className="font-semibold text-[var(--text-primary)]">Đề xuất cập nhật knowledge</h3>
+                    <span className="text-xs text-[var(--text-muted)]">{formatDate(proposal.createdAt)}</span>
                   </div>
-                  <p className="mt-1 text-xs text-slate-500">
+                  <p className="mt-1 text-xs text-[var(--text-muted)]">
                     Mức tương đồng: {Number.isFinite(proposal.similarity) ? Math.round(proposal.similarity * 100) + '%' : 'chưa xác định'}
                   </p>
                   <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                    <section className="rounded-lg bg-slate-50 p-3">
-                      <h4 className="text-xs font-bold uppercase text-slate-500">Đang lưu</h4>
+                    <section className="rounded-lg bg-[var(--surface-raised)] p-3">
+                      <h4 className="text-xs font-bold uppercase text-[var(--text-muted)]">Đang lưu</h4>
                       <p className="mt-2 text-sm font-semibold">{proposal.originalRecord.question}</p>
-                      <p className="mt-1 whitespace-pre-wrap text-sm text-slate-600">{proposal.originalRecord.answer}</p>
+                      <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--text-secondary)]">{proposal.originalRecord.answer}</p>
                     </section>
-                    <section className="rounded-lg border border-amber-200 bg-amber-50 p-3">
-                      <h4 className="text-xs font-bold uppercase text-amber-800">Đề xuất</h4>
+                    <section className="rounded-lg border border-[var(--warning-border)] bg-[var(--warning-soft)] p-3">
+                      <h4 className="text-xs font-bold uppercase text-[var(--warning)]">Đề xuất</h4>
                       <p className="mt-2 text-sm font-semibold">{proposal.proposedRecord.question}</p>
-                      <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700">{proposal.proposedRecord.answer}</p>
+                      <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--text-secondary)]">{proposal.proposedRecord.answer}</p>
                     </section>
                   </div>
                   <div className="mt-3 flex justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => onResolveReview?.(proposal.proposalId, 'reject')}
-                      className="rounded-lg border px-3 py-2 text-xs font-semibold text-slate-700"
+                      className="rounded-lg border px-3 py-2 text-xs font-semibold text-[var(--text-secondary)]"
                     >
                       Từ chối
                     </button>
                     <button
                       type="button"
                       onClick={() => onResolveReview?.(proposal.proposalId, 'accept')}
-                      className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white"
                     >
                       <Check size={14} />
                       Chấp thuận phiên bản mới
@@ -713,10 +713,10 @@ export default function LearningManager({
                 unknown.map((item) => (
                   <article
                     key={getLegacyItemKey(item, 'unknown')}
-                    className="rounded-xl border bg-white p-4"
+                    className="rounded-xl border bg-[var(--surface-panel)] p-4"
                   >
-                    <p className="font-medium text-slate-800">{item.question}</p>
-                    <p className="mt-1 text-xs text-slate-400">
+                    <p className="font-medium text-[var(--text-primary)]">{item.question}</p>
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">
                       {formatDate(item.createdAt)}
                     </p>
                   </article>
@@ -738,7 +738,7 @@ export default function LearningManager({
                         onClearHistory?.();
                       }
                     }}
-                    className="inline-flex items-center gap-2 rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                    className="inline-flex items-center gap-2 rounded-lg border border-[var(--danger-border)] px-3 py-2 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)]"
                   >
                     <Trash2 size={14} />
                     Xóa toàn bộ lịch sử
@@ -749,10 +749,10 @@ export default function LearningManager({
                 history.map((item, index) => (
                   <article
                     key={getLegacyItemKey(item, 'history')}
-                    className="rounded-xl border bg-white p-4"
+                    className="rounded-xl border bg-[var(--surface-panel)] p-4"
                   >
                     <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-blue-800">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-[var(--accent)]">
                         <Clock3 size={14} />
                         {historyActionLabel(item.action)}
                       </div>
@@ -764,16 +764,16 @@ export default function LearningManager({
                             onDeleteHistoryEntry?.(index);
                           }
                         }}
-                        className="rounded-lg p-1.5 text-rose-700 hover:bg-rose-50"
+                        className="rounded-lg p-1.5 text-[var(--danger)] hover:bg-[var(--danger-soft)]"
                         title="Xóa mục lịch sử"
                       >
                         <Trash2 size={15} />
                       </button>
                     </div>
-                    <p className="mt-1 text-sm text-slate-800">
+                    <p className="mt-1 text-sm text-[var(--text-primary)]">
                       {item.question || item.id || 'Thay đổi dữ liệu'}
                     </p>
-                    <p className="mt-1 text-xs text-slate-400">
+                    <p className="mt-1 text-xs text-[var(--text-muted)]">
                       {formatDate(item.at)}
                     </p>
                     {item.before && (
@@ -784,7 +784,7 @@ export default function LearningManager({
                             onRestore(item.before);
                           }
                         }}
-                        className="mt-2 inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold text-blue-700"
+                        className="mt-2 inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold text-[var(--accent)]"
                       >
                         <RotateCcw size={13} />
                         Khôi phục trước thay đổi
@@ -1203,8 +1203,8 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
 
 function StatCard({ label, value }) {
   return (
-    <div className="rounded-xl border bg-white p-3">
-      <p className="text-xs text-slate-500">{label}</p>
+    <div className="rounded-xl border bg-[var(--surface-panel)] p-3">
+      <p className="text-xs text-[var(--text-muted)]">{label}</p>
       <strong className="text-2xl text-[#0B2545]">{value}</strong>
     </div>
   );
@@ -1212,7 +1212,7 @@ function StatCard({ label, value }) {
 
 function EmptyState({ children }) {
   return (
-    <p className="py-10 text-center text-sm text-slate-500">{children}</p>
+    <p className="py-10 text-center text-sm text-[var(--text-muted)]">{children}</p>
   );
 }
 
@@ -1220,21 +1220,21 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
   return (
     <section
       aria-label="Giải quyết xung đột Export"
-      className="mt-5 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4"
+      className="mt-5 rounded-2xl border-2 border-[var(--warning-border)] bg-[var(--warning-soft)] p-4"
     >
       <h3 className="font-bold text-amber-950">
         Kiểm tra xung đột trước khi Export
       </h3>
-      <p className="mt-1 text-xs text-amber-900">
+      <p className="mt-1 text-xs text-[var(--warning)]">
         Chọn cách xử lý cho từng trường hợp. Không có câu trả lời khác nhau nào
         bị ghi đè tự động.
       </p>
 
       <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
         {EXPORT_STAT_LABELS.map(([label, key]) => (
-          <div key={key} className="rounded-lg bg-white p-2">
-            <span className="block text-slate-500">{label}</span>
-            <strong className="text-base text-slate-900">
+          <div key={key} className="rounded-lg bg-[var(--surface-panel)] p-2">
+            <span className="block text-[var(--text-muted)]">{label}</span>
+            <strong className="text-base text-[var(--text-primary)]">
               {review.stats[key] ?? 0}
             </strong>
           </div>
@@ -1245,18 +1245,18 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
         {review.conflicts.map((conflict, conflictIndex) => (
           <div
             key={conflict.entry?.id || `${conflict.entry?.question || 'conflict'}-${conflict.reason || 'unknown'}`}
-            className="rounded-xl border bg-white p-3"
+            className="rounded-xl border bg-[var(--surface-panel)] p-3"
           >
-            <p className="text-xs font-semibold text-slate-500">
+            <p className="text-xs font-semibold text-[var(--text-muted)]">
               {conflict.reason}
             </p>
             <p className="mt-2 text-sm font-semibold">
               {conflict.entry?.question || '(Câu hỏi rỗng)'}
             </p>
-            <p className="mt-1 text-xs text-slate-600">
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
               Đã có: {conflict.existing?.answer || '(Không có bản ghi hiện tại)'}
             </p>
-            <p className="mt-1 text-xs text-slate-600">
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
               Đã học: {conflict.entry?.answer || '(Trống)'}
             </p>
             <label className="mt-3 block">

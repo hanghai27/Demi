@@ -352,7 +352,7 @@ export default function App() {
   ]);
 
   return (
-    <div data-theme={theme} className="flex h-dvh min-h-0 min-w-0 overflow-hidden bg-slate-100 text-slate-900">
+    <div data-theme={theme} className="demi-shell flex h-dvh min-h-0 min-w-0 overflow-hidden bg-[var(--surface)] text-[var(--text-primary)]">
       <ChatSidebar
         onSelectQuestion={handleSendMessage}
         onNewChat={handleClearHistory}
