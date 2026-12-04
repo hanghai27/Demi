@@ -33,27 +33,45 @@ function throwIfAborted(signal) {
  */
 async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
   throwIfAborted(signal);
+
+  const stepController = new AbortController();
+  const { signal: stepSignal } = stepController;
+  let timer;
+  let rejectAbort;
+  const abortPromise = new Promise((_, reject) => {
+    rejectAbort = reject;
+  });
+  const abortFromParent = () => {
+    stepController.abort();
+    rejectAbort(createAbortError());
+  };
+
+  signal?.addEventListener('abort', abortFromParent, { once: true });
   onProgress({ name, label, status: 'running' });
 
-  let timer;
   const operationPromise = Promise.resolve().then(() => {
-    throwIfAborted(signal);
-    return operation(signal);
+    throwIfAborted(stepSignal);
+    return operation(stepSignal);
+  });
+
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(`Quá thời gian khi thực hiện bước: ${label}.`);
+      error.name = 'TimeoutError';
+      reject(error);
+      // Hủy signal của bước để các đoạn code sau await không tiếp tục ghi dữ liệu.
+      stepController.abort();
+    }, timeoutMs);
   });
 
   try {
     const result = await Promise.race([
       operationPromise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          const error = new Error(`Quá thời gian khi thực hiện bước: ${label}.`);
-          error.name = 'TimeoutError';
-          reject(error);
-        }, timeoutMs);
-      }),
+      timeoutPromise,
+      abortPromise,
     ]);
 
-    throwIfAborted(signal);
+    throwIfAborted(stepSignal);
     onProgress({ name, label, status: 'complete' });
     return result;
   } catch (error) {
@@ -65,6 +83,7 @@ async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
     throw error;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', abortFromParent);
   }
 }
 
