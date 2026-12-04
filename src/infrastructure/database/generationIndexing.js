@@ -635,14 +635,27 @@ export class GenerationLifecycleManager {
     const lifecycle = this;
     let manifest = await lifecycle.getManifest(generationId);
     if (manifest && ['ready', 'active', 'retained'].includes(manifest.state)) {
-      if (activate && manifest.state !== 'active') await lifecycle.activateGeneration(generationId);
-      return { generationId, state: manifest.state, resumed: Boolean(checkpointRecord) };
+      let completedState = manifest.state;
+      if (activate && completedState === 'ready') {
+        await lifecycle.activateGeneration(generationId);
+        completedState = 'active';
+      }
+      if (checkpointRecord) {
+        const cleanup = this.database.transaction(this.metadataStore, 'readwrite');
+        const cleanupDone = generationTransactionResult(cleanup);
+        cleanup.objectStore(this.metadataStore).delete(checkpointKey);
+        await cleanupDone;
+      }
+      return { generationId, state: completedState, resumed: Boolean(checkpointRecord) };
     }
     if (!manifest) {
       await lifecycle.createGeneration({
         generationId,
         reason: 'legacy-v13-migration',
       });
+      // A checkpoint without its generation cannot prove that copied rows
+      // still exist. Restart from the first legacy key rather than skipping data.
+      checkpointRecord = null;
     } else if (!['building', 'validating'].includes(manifest.state)) {
       throw new Error('Generation is not resumable from state: ' + manifest.state);
     }
