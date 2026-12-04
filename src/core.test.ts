@@ -3381,6 +3381,11 @@ test('legacy v13 knowledge migration resumes from a durable batch checkpoint', a
     for (const review of legacyReviews) seed.objectStore('knowledgeReviews').put(review);
     await seedDone;
 
+    await assert.rejects(
+      lifecycle.migrateLegacyKnowledgeSnapshot({ generationId }),
+      /writers must be quiesced/i,
+    );
+
     let interrupted = false;
     await assert.rejects(
       lifecycle.migrateLegacyKnowledgeSnapshot({
