@@ -111,6 +111,48 @@ export function ChatSidebar({
     onCloseMobile();
     onNewChat();
   };
+  const mobileDialogRef = useRef(null);
+
+  useEffect(() => {
+    if (!mobileOpen) return undefined;
+
+    const previousFocus = document.activeElement;
+    const dialog = mobileDialogRef.current;
+    dialog?.querySelector('button')?.focus();
+
+    const handleDialogKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCloseMobile();
+        return;
+      }
+      if (event.key !== 'Tab' || !dialog) return;
+
+      const focusable = [...dialog.querySelectorAll(
+        'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )];
+      if (!focusable.length) return;
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleDialogKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleDialogKeyDown);
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
+  }, [mobileOpen, onCloseMobile]);
+
   const sidebarContent = (
     <div className="flex h-full flex-col bg-[#0B2545] text-slate-100">
       <div className="border-b border-white/10 p-4">
@@ -154,8 +196,19 @@ export function ChatSidebar({
       <aside aria-label="Thanh điều hướng trợ lý AI" className="hidden w-72 shrink-0 lg:block xl:w-80">{sidebarContent}</aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Menu gợi ý câu hỏi">
-          <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs" onClick={onCloseMobile} />
-          <div className="relative z-10 w-72 max-w-[82vw] shadow-2xl">{sidebarContent}</div>
+          <button
+            type="button"
+            aria-label="Đóng menu chủ đề"
+            tabIndex={-1}
+            className="fixed inset-0 cursor-default bg-slate-950/65 backdrop-blur-sm"
+            onClick={onCloseMobile}
+          />
+          <div
+            ref={mobileDialogRef}
+            className="relative z-10 h-full w-80 max-w-[86vw] shadow-2xl"
+          >
+            {sidebarContent}
+          </div>
         </div>
       )}
     </>
