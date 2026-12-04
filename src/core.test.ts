@@ -3344,13 +3344,18 @@ test('generation repository atomically replaces and deletes generation-scoped po
 test('generation hybrid search merges lexical and vector candidates without duplicates', async () => {
   const databaseName = `demi-generation-hybrid-search-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
-  request.onupgradeneeded = () => createGenerationStores({
-    database: request.result,
-    transaction: request.transaction,
-  });
+  request.onupgradeneeded = () => {
+    request.result.createObjectStore('metadata', { keyPath: 'key' });
+    createGenerationStores({
+      database: request.result,
+      transaction: request.transaction,
+    });
+  };
   const database = await requestResult(request);
   try {
     const repository = new GenerationKnowledgeRepository(database, 'hybrid-search-g1');
+    await repository.setKnowledgeMetadata('pretrained-embedding-v1', { ready: false });
+    assert.equal(await repository.searchPretrainedKnowledgeVectors('hello world'), null);
     await repository.putRecords([
       {
         id: 'hybrid-one',
@@ -3360,6 +3365,11 @@ test('generation hybrid search merges lexical and vector candidates without dupl
         status: 'approved',
       },
     ]);
+    const vectorCandidates = await repository.searchKnowledgeVectors('hello world');
+    assert.deepEqual(
+      vectorCandidates.map((item: { record: Record<string, any> }) => item.record.id),
+      ['hybrid-one'],
+    );
     const candidates = await repository.searchHybridCandidates('hello world');
     assert.deepEqual(candidates.map((record: Record<string, any>) => record.id), ['hybrid-one']);
     assert.deepEqual(
