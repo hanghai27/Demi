@@ -74,7 +74,7 @@ export function ChatInput({
             type="button"
             onClick={onStopGenerating}
             aria-label="Dừng phản hồi"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--surface-raised)] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-800 sm:px-5"
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--surface-raised)] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:px-5"
           >
             <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
             <span className="hidden sm:inline">Dừng</span>
@@ -84,7 +84,7 @@ export function ChatInput({
             type="submit"
             disabled={!canSubmit}
             aria-label="Gửi tin nhắn"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--accent-strong)] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-[var(--text-muted)] sm:px-5"
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--accent-strong)] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:bg-[var(--surface-hover)] disabled:text-[var(--text-muted)] sm:px-5"
           >
             <span className="hidden sm:inline">Gửi</span>
             <Send className="h-4 w-4" aria-hidden="true" />
@@ -151,7 +151,7 @@ export function ChatSidebar({
   }, [mobileOpen, onCloseMobile]);
 
   const sidebarContent = (
-    <div className="demi-sidebar-content flex h-full flex-col bg-[var(--surface-raised)] text-slate-100">
+    <div className="demi-sidebar-content flex h-full flex-col bg-[var(--surface-raised)] text-[var(--text-primary)]">
       <div className="border-b border-white/10 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -160,10 +160,10 @@ export function ChatSidebar({
             </span>
             <div>
               <div className="font-display text-base font-bold tracking-tight text-white">Demi AI</div>
-              <div className="text-[11px] text-slate-300">Trợ lý AI đa lĩnh vực</div>
+              <div className="text-[11px] text-[var(--text-secondary)]">Trợ lý AI đa lĩnh vực</div>
             </div>
           </div>
-          <button type="button" onClick={onCloseMobile} aria-label="Đóng thanh bên" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition-colors hover:bg-[var(--surface-panel)]/10 hover:text-white lg:hidden">
+          <button type="button" onClick={onCloseMobile} aria-label="Đóng thanh bên" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-panel)]/10 hover:text-[var(--text-primary)] lg:hidden">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -176,11 +176,11 @@ export function ChatSidebar({
         <p className="px-2 text-xs font-semibold text-[var(--text-muted)]">Chủ đề gợi ý</p>
         <div className="mt-2.5 space-y-1.5">
           {suggestedQuestions.map((item) => (
-            <button key={item.id} type="button" disabled={disabled} onClick={() => handlePickQuestion(item.question)} className="group flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-[var(--surface-panel)]/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 disabled:cursor-not-allowed disabled:opacity-50">
-              <MessageSquarePlus className="mt-0.5 h-4 w-4 shrink-0 text-amber-400/80 transition-colors group-hover:text-amber-300" aria-hidden="true" />
+            <button key={item.id} type="button" disabled={disabled} onClick={() => handlePickQuestion(item.question)} className="group flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-[var(--surface-panel)]/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--warning)] disabled:cursor-not-allowed disabled:opacity-50">
+              <MessageSquarePlus className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning)]/80 transition-colors group-hover:text-[var(--warning)]" aria-hidden="true" />
               <div className="min-w-0">
                 <div className="text-[11px] font-medium text-[var(--text-muted)]">{item.topic}</div>
-                <div className="mt-0.5 text-sm leading-snug font-medium text-slate-100 group-hover:text-white">{item.question}</div>
+                <div className="mt-0.5 text-sm leading-snug font-medium text-[var(--text-primary)] group-hover:text-[var(--text-primary)]">{item.question}</div>
               </div>
             </button>
           ))}
@@ -227,7 +227,7 @@ export function MessageBubble({ message, onTeachQuestion }) {
 
   return (
     <div data-sender={message.sender} data-streaming={message.isStreaming ? 'true' : 'false'} className={`flex items-end gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
-      {!isUser && <div aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-raised)] text-amber-400 shadow-xs"><ShieldCheck className="h-4 w-4" /></div>}
+      {!isUser && <div aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-raised)] text-[var(--warning)] shadow-xs"><ShieldCheck className="h-4 w-4" /></div>}
       <div className={`flex min-w-0 max-w-[84%] flex-col sm:max-w-[76%] ${isUser ? 'items-end' : 'items-start'}`}>
         <div className={`demi-message-bubble break-words rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line shadow-xs ${isUser ? 'demi-message-user rounded-br-sm bg-[var(--accent-strong)] text-white' : 'demi-message-assistant rounded-bl-sm border border-[var(--border)] bg-[var(--surface-panel)] text-[var(--text-primary)]'}`}>
           <span>{message.text}</span>
@@ -393,7 +393,7 @@ export default function ChatWindow({
           <button
             type="button"
             onClick={onRetryDataLoad}
-            className="rounded border border-amber-400 px-2 py-1 font-semibold hover:bg-[var(--warning-soft)]"
+            className="rounded border border-[var(--warning-border)] px-2 py-1 font-semibold hover:bg-[var(--warning-soft)]"
           >
             Thử lại
           </button>
@@ -419,7 +419,7 @@ export default function ChatWindow({
           <div className="demi-welcome mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center py-6 text-center sm:py-8">
             <div
               aria-hidden="true"
-              className="demi-orb flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--surface-raised)] text-amber-400 shadow-lg shadow-slate-900/10"
+              className="demi-orb flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--surface-raised)] text-[var(--warning)] shadow-lg shadow-slate-900/10"
             >
               <ShieldCheck className="h-7 w-7" />
             </div>
@@ -477,7 +477,7 @@ export default function ChatWindow({
               >
                 <div
                   aria-hidden="true"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-raised)] text-amber-400 shadow-xs"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-raised)] text-[var(--warning)] shadow-xs"
                 >
                   <ShieldCheck className="h-4 w-4" />
                 </div>
