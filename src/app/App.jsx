@@ -12,6 +12,22 @@ import { createChatController } from '../features/chat/chatRuntime.js';
 import { useLearningManagement } from '../features/learning/learningFeature.jsx';
 
 export default function App() {
+  const [theme, setTheme] = useState(() => {
+    try {
+      return window.localStorage.getItem('demi_theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  const handleToggleTheme = useCallback(() => {
+    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+    setTheme(nextTheme);
+    try {
+      window.localStorage.setItem('demi_theme', nextTheme);
+    } catch {
+      // Theme vẫn hoạt động trong phiên hiện tại nếu storage bị chặn.
+    }
+  }, [theme]);
   const [knowledgeSnapshot, setKnowledgeSnapshot] = useState(() => {
     return { data: demiKnowledgeData, signature: JSON.stringify(demiKnowledgeData) };
   });
@@ -21,6 +37,8 @@ export default function App() {
   const [showLearningManager, setShowLearningManager] = useState(false);
   const [exportReview, setExportReview] = useState(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const closeMobileSidebar = useCallback(() => setMobileSidebarOpen(false), []);
+  const openMobileSidebar = useCallback(() => setMobileSidebarOpen(true), []);
 
   const knowledgeImportInputRef = useRef(null);
   const backupImportInputRef = useRef(null);
@@ -334,14 +352,14 @@ export default function App() {
   ]);
 
   return (
-    <div className="flex h-dvh min-h-0 min-w-0 overflow-hidden bg-slate-100 text-slate-900">
+    <div data-theme={theme} className="flex h-dvh min-h-0 min-w-0 overflow-hidden bg-slate-100 text-slate-900">
       <ChatSidebar
         onSelectQuestion={handleSendMessage}
         onNewChat={handleClearHistory}
         suggestedQuestions={knowledgeData.suggestedQuestions}
         disabled={isTyping || isStreaming || isDataLoading}
         mobileOpen={mobileSidebarOpen}
-        onCloseMobile={() => setMobileSidebarOpen(false)}
+        onCloseMobile={closeMobileSidebar}
       />
 
       <ChatWindow
@@ -356,7 +374,7 @@ export default function App() {
         onInputDraftChange={setInputDraft}
         onStopGenerating={stopStreamingCleanly}
         onClearHistory={handleClearHistory}
-        onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+        onOpenMobileSidebar={openMobileSidebar}
         onImportKnowledge={handleImportButtonClick}
         onImportKnowledgePack={handleKnowledgePackImportButtonClick}
         onExportKnowledge={handleExportButtonClick}
@@ -367,6 +385,8 @@ export default function App() {
         dataLoadError={dataLoadError}
         dataLoadingStatus={bootstrapProgress?.label}
         onRetryDataLoad={retryBootstrap}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
       />
       {showLearningManager && <LearningManager {...learningManagerProps} />}
       <input ref={backupImportInputRef} type="file" accept=".json,application/json" aria-label="Nhập backup Demi" className="hidden" onChange={handleBackupImport} />

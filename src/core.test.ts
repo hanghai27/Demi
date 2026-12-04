@@ -18,6 +18,60 @@ import { installKnowledgePack, parseKnowledgePackJsonl, sha256Hex } from './feat
 import { createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, commitStagedKnowledgeRestore, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores } from './infrastructure/backup/knowledgeBackup.js';
 import { getAllCustomKnowledge, getCustomKnowledgeCount, getCustomKnowledgePage, initializeCustomKnowledgeRepository, replaceAllCustomKnowledge, createLearnedKnowledgeReviewProposal, getAllLearnedKnowledge, getLearnedKnowledgeCount, getLearnedKnowledgePage, getLearnedKnowledgeVersions, getPendingLearnedKnowledgeReviews, initializeLearnedKnowledgeRepository, removeLearnedKnowledgeRecord, replaceAllLearnedKnowledge, resolveLearnedKnowledgeReview, saveLearnedKnowledgeRecord } from './infrastructure/database/repositories.js';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.js';
+import { initializeDemi } from './app/bootstrap/useDemiBootstrap.js';
+
+test('stops bootstrap immediately when its AbortSignal is already cancelled', async () => {
+  const controller = new AbortController();
+  controller.abort();
+
+  await assert.rejects(
+    initializeDemi({
+      knowledgeData: { qaData: [] },
+      baseDataSignature: 'test-signature',
+      searchClient: {
+        search: async () => ({ result: null }),
+        searchDetailed: async () => ({ result: null }),
+        installEmbeddingModel: async () => undefined,
+        removeEmbeddingModel: async () => undefined,
+        installPack: async () => undefined,
+        dispose: () => {},
+      },
+      signal: controller.signal,
+    }),
+    (error: Error) => error.name === 'AbortError',
+  );
+});
+
+test('stops the active bootstrap step when its AbortSignal fires during progress', async () => {
+  const controller = new AbortController();
+  const progress: Array<{ name: string, label: string, status: string }> = [];
+
+  await assert.rejects(
+    initializeDemi({
+      knowledgeData: { qaData: [] },
+      baseDataSignature: 'test-signature',
+      searchClient: {
+        search: async () => ({ result: null }),
+        searchDetailed: async () => ({ result: null }),
+        installEmbeddingModel: async () => undefined,
+        removeEmbeddingModel: async () => undefined,
+        installPack: async () => undefined,
+        dispose: () => {},
+      },
+      signal: controller.signal,
+      onProgress: (step) => {
+        progress.push(step);
+        if (step.name === 'environment' && step.status === 'running') {
+          controller.abort();
+        }
+      },
+    }),
+    (error: Error) => error.name === 'AbortError',
+  );
+
+  assert.equal(progress.some((step) => step.status === 'complete'), false);
+  assert.equal(progress.at(-1)?.status, 'cancelled');
+});
 
 describe("build-knowledge-pack.test.mjs", () => {
 const validRecord = {
@@ -1022,6 +1076,10 @@ test('keeps previous knowledge versions when a record is updated or deleted', as
   assert.equal(updatedVersions.length, 2);
   assert.equal(updatedVersions[0].content.answer, 'Nội dung cũ.');
   assert.equal(updatedVersions[0].status, 'superseded');
+  assert.ok(
+    Date.parse(updatedVersions[1].recordedAt) > Date.parse(updatedVersions[0].recordedAt),
+    'Các phiên bản được ghi liên tiếp phải có thứ tự thời gian ổn định.'
+  );
   assert.equal(updatedVersions[1].content.answer, 'Nội dung mới.');
   assert.equal(updatedVersions[1].status, 'active');
 

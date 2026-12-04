@@ -66,6 +66,47 @@ describe('chat learning interactions', () => {
 });
 
 
+describe('mobile navigation accessibility', () => {
+  it('opens the topic drawer and closes it with Escape', () => {
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+      configurable: true,
+      value: vi.fn(),
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'Mở danh sách chủ đề gợi ý' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Menu gợi ý câu hỏi' });
+    expect(dialog).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Đóng thanh bên' })).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Menu gợi ý câu hỏi' })).toBeNull();
+  });
+});
+
+describe('application appearance', () => {
+  it('starts in dark mode and persists the selected light mode', () => {
+    window.localStorage.removeItem('demi_theme');
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+      configurable: true,
+      value: vi.fn(),
+    });
+
+    const { container } = render(<App />);
+    const appRoot = container.querySelector('[data-theme]');
+    expect(appRoot?.getAttribute('data-theme')).toBe('dark');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chuyển sang chế độ sáng' }));
+    expect(appRoot?.getAttribute('data-theme')).toBe('light');
+    expect(window.localStorage.getItem('demi_theme')).toBe('light');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chuyển sang chế độ tối' }));
+    expect(appRoot?.getAttribute('data-theme')).toBe('dark');
+    expect(window.localStorage.getItem('demi_theme')).toBe('dark');
+  });
+});
+
 describe('offline application startup', () => {
   it('uses general bundled knowledge without making a network request', () => {
     const fetchMock = vi.fn();
@@ -97,6 +138,66 @@ describe('learning manager interactions', () => {
     keywords: ['ngôn ngữ', 'học tập'],
     status: 'approved',
   }];
+
+  it('shows a loading state immediately and renders the requested knowledge page', async () => {
+    const onLoadPage = vi.fn().mockResolvedValue({
+      records: [{
+        id: 'page-record-1',
+        question: 'Kiến thức được tải theo trang?',
+        answer: 'Đây là kết quả từ IndexedDB.',
+        keywords: ['phân trang'],
+        status: 'approved',
+      }],
+      nextCursor: null,
+      hasMore: false,
+    });
+
+    render(
+      <LearningManager
+        learned={[]}
+        unknown={[]}
+        history={[]}
+        onLoadPage={onLoadPage}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Đang tải kiến thức...')).toBeTruthy();
+    expect(await screen.findByText('Kiến thức được tải theo trang?')).toBeTruthy();
+    expect(onLoadPage).toHaveBeenCalledWith({
+      query: '',
+      limit: 50,
+      afterId: null,
+    });
+  });
+
+  it('shows a recoverable error when a knowledge page cannot be loaded', async () => {
+    const onLoadPage = vi.fn().mockRejectedValue(new Error('IndexedDB tạm thời không khả dụng.'));
+    render(
+      <LearningManager
+        learned={[]}
+        unknown={[]}
+        history={[]}
+        onLoadPage={onLoadPage}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onClearAll={vi.fn()}
+        onExport={vi.fn()}
+        onResolveExport={vi.fn()}
+        onCancelExport={vi.fn()}
+        onRestore={vi.fn()}
+      />
+    );
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('IndexedDB tạm thời không khả dụng.');
+  });
 
   it('removes the embedding model only after confirmation', () => {
     const onRemoveEmbeddingModel = vi.fn();

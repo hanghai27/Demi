@@ -53,6 +53,8 @@ const TABS = [
   { id: 'history', label: 'Lịch sử', Icon: Clock3 },
 ];
 
+const EMPTY_PAGE_RECORDS = [];
+
 const EXPORT_STAT_LABELS = [
   ['Gốc', 'original'],
   ['Đã học', 'learned'],
@@ -127,58 +129,100 @@ export default function LearningManager({
   const [editing, setEditing] = useState(null);
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
-  const [pageRecords, setPageRecords] = useState([]);
-  const [pageCursor, setPageCursor] = useState(null);
-  const [pageHasMore, setPageHasMore] = useState(false);
-  const [pageLoading, setPageLoading] = useState(false);
-  const [pageError, setPageError] = useState('');
+  const [pageState, setPageState] = useState({
+    query: null,
+    records: [],
+    nextCursor: null,
+    hasMore: false,
+    loading: false,
+    error: '',
+  });
+  const pageRequestRef = useRef(0);
+  const legacyItemKeysRef = useRef(new WeakMap());
+  const legacyItemKeySequenceRef = useRef(0);
+  const getLegacyItemKey = (item, prefix) => {
+    if (!item || typeof item !== 'object') return `${prefix}-${String(item)}`;
+    let key = legacyItemKeysRef.current.get(item);
+    if (!key) {
+      key = `${prefix}-${++legacyItemKeySequenceRef.current}`;
+      legacyItemKeysRef.current.set(item, key);
+    }
+    return key;
+  };
   const [versionRecords, setVersionRecords] = useState({});
   const [versionLoading, setVersionLoading] = useState({});
   const [versionErrors, setVersionErrors] = useState({});
-  const pageRequestRef = useRef(0);
   const PAGE_SIZE = 50;
+
+  const pageStateMatchesQuery = pageState.query === query;
+  const pageRecords = pageStateMatchesQuery ? pageState.records : EMPTY_PAGE_RECORDS;
+  const pageCursor = pageStateMatchesQuery ? pageState.nextCursor : null;
+  const pageHasMore = pageStateMatchesQuery && pageState.hasMore;
+  const pageLoading = Boolean(onLoadPage) &&
+    (!pageStateMatchesQuery || pageState.loading);
+  const pageError = pageStateMatchesQuery ? pageState.error : '';
 
   useEffect(() => {
     if (!onLoadPage) return undefined;
     const requestId = ++pageRequestRef.current;
-    setPageLoading(true);
-    setPageError('');
+
     onLoadPage({ query, limit: PAGE_SIZE, afterId: null })
       .then((page) => {
         if (pageRequestRef.current !== requestId) return;
-        setPageRecords(page.records || []);
-        setPageCursor(page.nextCursor || null);
-        setPageHasMore(Boolean(page.hasMore));
+        setPageState({
+          query,
+          records: page.records || [],
+          nextCursor: page.nextCursor || null,
+          hasMore: Boolean(page.hasMore),
+          loading: false,
+          error: '',
+        });
       })
       .catch((error) => {
-        if (pageRequestRef.current === requestId) {
-          setPageError(error instanceof Error ? error.message : 'Không tải được kiến thức.');
-        }
-      })
-      .finally(() => {
-        if (pageRequestRef.current === requestId) setPageLoading(false);
+        if (pageRequestRef.current !== requestId) return;
+        setPageState({
+          query,
+          records: [],
+          nextCursor: null,
+          hasMore: false,
+          loading: false,
+          error: error instanceof Error ? error.message : 'Không tải được kiến thức.',
+        });
       });
+
     return () => { pageRequestRef.current += 1; };
   }, [query, onLoadPage]);
 
   const loadMore = async () => {
     if (!onLoadPage || !pageHasMore || pageLoading || !pageCursor) return;
     const requestId = pageRequestRef.current;
-    setPageLoading(true);
-    setPageError('');
+    setPageState((current) => current.query === query
+      ? { ...current, loading: true, error: '' }
+      : current);
     try {
       const page = await onLoadPage({ query, limit: PAGE_SIZE, afterId: pageCursor });
       if (pageRequestRef.current !== requestId) return;
-      setPageRecords((current) => {
-        const knownIds = new Set(current.map((item) => item.id));
-        return [...current, ...(page.records || []).filter((item) => !knownIds.has(item.id))];
+      setPageState((current) => {
+        if (current.query !== query) return current;
+        const knownIds = new Set(current.records.map((item) => item.id));
+        return {
+          ...current,
+          records: [...current.records, ...(page.records || []).filter((item) => !knownIds.has(item.id))],
+          nextCursor: page.nextCursor || null,
+          hasMore: Boolean(page.hasMore),
+          loading: false,
+          error: '',
+        };
       });
-      setPageCursor(page.nextCursor || null);
-      setPageHasMore(Boolean(page.hasMore));
     } catch (error) {
-      setPageError(error instanceof Error ? error.message : 'Không tải thêm được kiến thức.');
-    } finally {
-      if (pageRequestRef.current === requestId) setPageLoading(false);
+      if (pageRequestRef.current !== requestId) return;
+      setPageState((current) => current.query === query
+        ? {
+          ...current,
+          loading: false,
+          error: error instanceof Error ? error.message : 'Không tải thêm được kiến thức.',
+        }
+        : current);
     }
   };
 
@@ -289,7 +333,7 @@ export default function LearningManager({
 
         <nav
           aria-label="Các mục quản lý học tập"
-          className="grid grid-cols-4 gap-1 border-b bg-white p-2 sm:gap-2 sm:p-3"
+          className="flex gap-1 overflow-x-auto border-b bg-white p-2 [scrollbar-width:none] sm:gap-2 sm:p-3 [&::-webkit-scrollbar]:hidden"
         >
           {TABS.map(({ id, label, Icon }) => (
             <button
@@ -301,7 +345,7 @@ export default function LearningManager({
                 setEditing(null);
               }}
               className={
-                'flex min-w-0 items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs font-semibold sm:gap-2 sm:px-2 sm:text-sm ' +
+                'flex min-h-11 min-w-[4.5rem] shrink-0 flex-1 items-center justify-center gap-1 rounded-lg px-2 py-2 text-xs font-semibold sm:gap-2 sm:px-3 sm:text-sm ' +
                 (tab === id
                   ? 'bg-blue-50 text-blue-800'
                   : 'text-slate-600 hover:bg-slate-100')
@@ -666,9 +710,9 @@ export default function LearningManager({
           {tab === 'unknown' && (
             <div className="space-y-3">
               {unknown.length ? (
-                unknown.map((item, index) => (
+                unknown.map((item) => (
                   <article
-                    key={`${item.question}-${index}`}
+                    key={getLegacyItemKey(item, 'unknown')}
                     className="rounded-xl border bg-white p-4"
                   >
                     <p className="font-medium text-slate-800">{item.question}</p>
@@ -704,7 +748,7 @@ export default function LearningManager({
               {history.length ? (
                 history.map((item, index) => (
                   <article
-                    key={`${item.at || item.id || 'history'}-${index}`}
+                    key={getLegacyItemKey(item, 'history')}
                     className="rounded-xl border bg-white p-4"
                   >
                     <div className="flex items-center justify-between gap-3">
@@ -1198,9 +1242,9 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
       </div>
 
       <div className="mt-3 space-y-3">
-        {review.conflicts.map((conflict, index) => (
+        {review.conflicts.map((conflict, conflictIndex) => (
           <div
-            key={`${conflict.entry?.id || 'conflict'}-${index}`}
+            key={conflict.entry?.id || `${conflict.entry?.question || 'conflict'}-${conflict.reason || 'unknown'}`}
             className="rounded-xl border bg-white p-3"
           >
             <p className="text-xs font-semibold text-slate-500">
@@ -1216,9 +1260,9 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
               Đã học: {conflict.entry?.answer || '(Trống)'}
             </p>
             <label className="mt-3 block">
-              <span className="sr-only">Cách xử lý xung đột {index + 1}</span>
+              <span className="sr-only">Cách xử lý xung đột {conflictIndex + 1}</span>
               <select
-                data-conflict-index={index}
+                data-conflict-index={conflictIndex}
                 defaultValue=""
                 className="w-full rounded-lg border px-3 py-2 text-sm"
               >

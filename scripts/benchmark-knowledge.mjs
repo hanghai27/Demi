@@ -256,7 +256,7 @@ try {
     const randomRead = await db.getKnowledgeRecordsByIds(ids, { source: 'learned' });
     const randomReadMs = performance.now() - readStart;
 
-    const query = 'Q00424242';
+    const query = 'Q424242';
     const lexicalStart = performance.now();
     const lexicalResults = count
       ? await db.searchKnowledgeCandidates(query, { maxCandidates: 100 })

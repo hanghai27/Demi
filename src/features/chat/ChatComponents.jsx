@@ -6,12 +6,14 @@ import {
   Copy,
   Download,
   Menu,
+  Moon,
   MessageSquarePlus,
   PackageOpen,
   Plus,
   Send,
   ShieldCheck,
   Sparkles,
+  Sun,
   Square,
   Trash2,
   Upload,
@@ -72,7 +74,7 @@ export function ChatInput({
             type="button"
             onClick={onStopGenerating}
             aria-label="Dừng phản hồi"
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full bg-slate-800 px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-800 sm:px-5"
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-slate-800 px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-800 sm:px-5"
           >
             <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
             <span className="hidden sm:inline">Dừng</span>
@@ -82,7 +84,7 @@ export function ChatInput({
             type="submit"
             disabled={!canSubmit}
             aria-label="Gửi tin nhắn"
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#1652A8] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#0B2545] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 sm:px-5"
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#1652A8] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#0B2545] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-500 sm:px-5"
           >
             <span className="hidden sm:inline">Gửi</span>
             <Send className="h-4 w-4" aria-hidden="true" />
@@ -109,6 +111,45 @@ export function ChatSidebar({
     onCloseMobile();
     onNewChat();
   };
+  const mobileDialogRef = useRef(null);
+
+  useEffect(() => {
+    if (!mobileOpen) return undefined;
+    const previousFocus = document.activeElement;
+    const dialog = mobileDialogRef.current;
+    dialog?.querySelector('button')?.focus();
+
+    const handleDialogKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCloseMobile();
+        return;
+      }
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusable = [...dialog.querySelectorAll(
+        'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )];
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleDialogKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleDialogKeyDown);
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
+  }, [mobileOpen, onCloseMobile]);
+
   const sidebarContent = (
     <div className="flex h-full flex-col bg-[#0B2545] text-slate-100">
       <div className="border-b border-white/10 p-4">
@@ -152,8 +193,19 @@ export function ChatSidebar({
       <aside aria-label="Thanh điều hướng trợ lý AI" className="hidden w-72 shrink-0 lg:block xl:w-80">{sidebarContent}</aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Menu gợi ý câu hỏi">
-          <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs" onClick={onCloseMobile} />
-          <div className="relative z-10 w-72 max-w-[82vw] shadow-2xl">{sidebarContent}</div>
+          <button
+            type="button"
+            aria-label="Đóng menu chủ đề"
+            tabIndex={-1}
+            className="fixed inset-0 cursor-default bg-slate-950/65 backdrop-blur-sm"
+            onClick={onCloseMobile}
+          />
+          <div
+            ref={mobileDialogRef}
+            className="relative z-10 h-full w-80 max-w-[86vw] shadow-2xl"
+          >
+            {sidebarContent}
+          </div>
         </div>
       )}
     </>
@@ -206,8 +258,8 @@ function HeaderActionButton({
   variant = 'default',
 }) {
   const classes = variant === 'destructive'
-    ? 'inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:bg-slate-50 disabled:hover:text-slate-700 sm:w-auto sm:px-2.5 lg:px-3'
-    : 'inline-flex h-10 w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-2.5 lg:px-3';
+    ? 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-slate-200 disabled:hover:bg-slate-50 disabled:hover:text-slate-700 sm:w-auto sm:px-2.5 lg:px-3'
+    : 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 transition-colors hover:border-[#1652A8] hover:bg-blue-50 hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-2.5 lg:px-3';
 
   return (
     <button
@@ -244,6 +296,8 @@ export default function ChatWindow({
   dataLoadError,
   dataLoadingStatus,
   onRetryDataLoad,
+  theme = 'dark',
+  onToggleTheme,
 }) {
   const scrollContainerRef = useRef(null);
 
@@ -270,7 +324,7 @@ export default function ChatWindow({
             type="button"
             onClick={onOpenMobileSidebar}
             aria-label="Mở danh sách chủ đề gợi ý"
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] lg:hidden"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-700 transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] lg:hidden"
           >
             <Menu className="h-4 w-4" />
           </button>
@@ -281,6 +335,12 @@ export default function ChatWindow({
         </div>
 
         <div className="flex w-full shrink-0 items-center justify-between gap-1 sm:w-auto sm:justify-end sm:gap-1.5">
+          <HeaderActionButton
+            ariaLabel={theme === 'dark' ? 'Chuyển sang chế độ sáng' : 'Chuyển sang chế độ tối'}
+            icon={theme === 'dark' ? Sun : Moon}
+            label={theme === 'dark' ? 'Sáng' : 'Tối'}
+            onClick={onToggleTheme}
+          />
           <HeaderActionButton
             ariaLabel="Import dữ liệu JSON"
             icon={Upload}
