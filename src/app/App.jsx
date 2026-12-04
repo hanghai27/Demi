@@ -20,16 +20,14 @@ export default function App() {
     }
   });
   const handleToggleTheme = useCallback(() => {
-    setTheme((currentTheme) => {
-      const nextTheme = currentTheme === 'dark' ? 'light' : 'dark';
-      try {
-        window.localStorage.setItem('demi_theme', nextTheme);
-      } catch {
-        // Theme vẫn hoạt động trong phiên hiện tại nếu storage bị chặn.
-      }
-      return nextTheme;
-    });
-  }, []);
+    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+    setTheme(nextTheme);
+    try {
+      window.localStorage.setItem('demi_theme', nextTheme);
+    } catch {
+      // Theme vẫn hoạt động trong phiên hiện tại nếu storage bị chặn.
+    }
+  }, [theme]);
   const [knowledgeSnapshot, setKnowledgeSnapshot] = useState(() => {
     return { data: demiKnowledgeData, signature: JSON.stringify(demiKnowledgeData) };
   });
