@@ -85,14 +85,14 @@ const completed = [];
 for (let index = 1; index <= warmups; index += 1) {
   const result = await runBrowserBenchmark(index, `warmup-${index}`);
   completed.push(result);
-  process.stdout.write(`Completed warm-up ${index}/${warmups}.\\n`);
+  process.stdout.write(`Completed warm-up ${index}/${warmups}.\n`);
 }
 
 const samples = [];
 for (let index = 1; index <= repetitions; index += 1) {
   const result = await runBrowserBenchmark(index, `sample-${index}`);
   samples.push(result);
-  process.stdout.write(`Completed measured run ${index}/${repetitions}.\\n`);
+  process.stdout.write(`Completed measured run ${index}/${repetitions}.\n`);
 }
 
 const metric = (selector) => summarize(samples, selector);
@@ -132,4 +132,4 @@ if (includeBackupRestore && !summary.metricsMs.restore) {
 }
 
 await writeFile('browser-knowledge-benchmark-series.json', JSON.stringify(summary, null, 2));
-process.stdout.write(`${JSON.stringify(summary, null, 2)}\\n`);
+process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
