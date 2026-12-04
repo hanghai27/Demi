@@ -1051,7 +1051,7 @@ export class GenerationKnowledgeRepository {
     return count;
   }
 
-  /** @param {{ source?: string, offset?: number, limit?: number, approvedOnly?: boolean }} [options] */
+  /** @param {{ source?: string, offset?: number, limit?: number, approvedOnly?: boolean, query?: string }} [options] */
   async listRecords({
     source = 'learned',
     offset = 0,
