@@ -187,3 +187,43 @@ restore transaction unchanged. The next code change should introduce the adapter
 parity tests behind the existing v13 path; it must not switch production callers to
 generation storage until those tests and the Chromium baseline are available.
 
+### IndexedDB index constraint discovered during implementation planning
+
+A compound key path cannot be combined with `multiEntry: true` in IndexedDB.
+Therefore the shorthand proposal to prepend `generationId` to the existing
+multi-entry indexes (`normalizedAliases`, `tokens`, `sourceTokenIds`,
+`vectorKeys`, and `pretrainedVectorKeys`) is not directly implementable as written.
+Do not attempt to create indexes such as
+`createIndex(name, ['generationId', 'tokens'], { multiEntry: true })`; browsers
+reject that schema.
+
+Use one of these explicit designs for each multi-entry query family, and benchmark
+the selected one before finalizing schema v14:
+
+1. **Dedicated inverted stores (preferred for large datasets):** create generation-
+   scoped rows with scalar compound keys such as
+   `[generationId, token, source, recordId]`,
+   `[generationId, alias, source, recordId]`,
+   `[generationId, vectorKey, source, recordId]`, and
+   `[generationId, pretrainedVectorKey, source, recordId]`.
+   Populate/delete these rows in the same read-write transaction as their parent
+   knowledge record. Add indexes only where a different access order is measured
+   to be necessary. This avoids scanning every record in a generation for token
+   matching, at the cost of additional write amplification and storage.
+2. **Generation-prefixed scalar values:** store scalar encoded lookup keys in
+   separate arrays/fields and use multiEntry indexes on those scalar values. This
+   must use an unambiguous, versioned encoding and prove correct range/prefix
+   behavior for arbitrary Unicode and delimiter characters. Do not concatenate
+   unescaped user text into compound-key strings.
+3. **Generation scan fallback:** use a generation-scoped source/category/pack index
+   and filter token/alias/vector candidates in memory only as a measured fallback.
+   This is not acceptable for million-record search unless browser benchmarks show
+   bounded latency and memory.
+
+The schema review must enumerate every query currently backed by each multi-entry
+index and map it to its replacement. Acceptance tests must include duplicate tokens,
+multiple aliases, overlapping vector keys, generation isolation, and record update
+cleanup (old inverted rows removed, new rows inserted atomically). The baseline and
+candidate benchmark must include index build time, additional storage, write
+throughput, and search p95 so the index design is evaluated end-to-end.
+
