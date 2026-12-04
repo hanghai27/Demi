@@ -3195,6 +3195,14 @@ test('generation offline vector search ranks indexed candidates and applies sour
         vectorKeys,
         status: 'pending_review',
       },
+      {
+        id: 'vector-low-score',
+        source: 'learned',
+        question: 'goodbye moon',
+        answer: 'different topic',
+        vectorKeys,
+        status: 'approved',
+      },
     ]);
 
     const results = await repository.searchVectors('hello world', {
@@ -3216,7 +3224,10 @@ test('generation offline vector search ranks indexed candidates and applies sour
     assert.deepEqual(learnedOnly.map((item: { record: Record<string, any> }) => item.record.id), [
       'vector-learned',
     ]);
-    assert.deepEqual(await repository.searchVectors('hello world', { minScore: 1.01 }), []);
+    await assert.rejects(
+      repository.searchVectors('hello world', { minScore: 1.01 }),
+      /parameters/i,
+    );
     assert.deepEqual(await repository.searchVectors('   '), []);
   } finally {
     database.close();
