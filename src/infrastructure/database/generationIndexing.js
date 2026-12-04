@@ -476,6 +476,7 @@ export class GenerationLifecycleManager {
     return manifest || null;
   }
 
+  /** @param {{ generationId: string, parentGenerationId?: string | null, reason?: string, createdAt?: string }} options */
   async createGeneration({
     generationId,
     parentGenerationId = null,
@@ -506,6 +507,7 @@ export class GenerationLifecycleManager {
     return manifest;
   }
 
+  /** @param {{ expectedRecordCount: number, expectedVersionCount: number, expectedReviewCount: number, sourceCounts?: Record<string, number>, checksum: string, validatedAt?: string }} validation */
   async markGenerationReady(generationId, {
     expectedRecordCount,
     expectedVersionCount,
@@ -593,6 +595,7 @@ export class GenerationLifecycleManager {
     return readyManifest;
   }
 
+  /** @param {{ activatedAt?: string }} [options] */
   async activateGeneration(generationId, { activatedAt = new Date().toISOString() } = {}) {
     requireNonEmptyString(generationId, 'generationId');
     if (!Number.isFinite(Date.parse(activatedAt))) throw new TypeError('activatedAt must be a valid date string.');
@@ -636,6 +639,7 @@ export class GenerationLifecycleManager {
     return pointer;
   }
 
+  /** @param {{ rolledBackAt?: string }} [options] */
   async rollbackGeneration(generationId, { rolledBackAt = new Date().toISOString() } = {}) {
     requireNonEmptyString(generationId, 'generationId');
     if (!Number.isFinite(Date.parse(rolledBackAt))) throw new TypeError('rolledBackAt must be a valid date string.');
