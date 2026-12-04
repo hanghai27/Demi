@@ -3198,6 +3198,142 @@ test('generation repository isolates version history and review proposals by gen
 });
 
 
+
+test('accepts a generation review proposal atomically across records, postings, versions, and review status', async () => {
+  const databaseName = `demi-generation-review-accept-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'review-accept-g1');
+    const original = {
+      id: 'reviewed-entry',
+      source: 'learned',
+      question: 'Old question',
+      answer: 'Old answer',
+      tokens: ['old-token'],
+      normalizedAliases: ['old-alias'],
+      vectorKeys: ['old-vector'],
+      pretrainedVectorKeys: ['old-pretrained'],
+      status: 'approved',
+    };
+    await repository.putRecords([original]);
+    await repository.putVersions([{
+      source: 'learned',
+      recordId: original.id,
+      versionId: 'review-base-v1',
+      content: {
+        id: original.id,
+        source: 'learned',
+        question: original.question,
+        answer: original.answer,
+        status: 'approved',
+      },
+      recordedAt: '2026-01-01T00:00:00.000Z',
+      status: 'active',
+    }]);
+    await repository.putReviewProposals([{
+      proposalId: 'review-accept-1',
+      source: 'learned',
+      recordId: original.id,
+      originalRecord: original,
+      proposedRecord: {
+        id: original.id,
+        source: 'learned',
+        question: 'New question',
+        answer: 'New answer',
+        tokens: ['new-token'],
+        normalizedAliases: ['new-alias'],
+        vectorKeys: ['new-vector'],
+        pretrainedVectorKeys: ['new-pretrained'],
+      },
+      basedOnVersionId: 'review-base-v1',
+      status: 'pending_review',
+      createdAt: '2026-01-02T00:00:00.000Z',
+    }]);
+
+    const result = await repository.acceptReviewProposal('review-accept-1', {
+      reviewedAt: '2026-01-03T00:00:00.000Z',
+    });
+    assert.equal(result.status, 'accepted');
+    assert.equal(result.record.answer, 'New answer');
+    assert.equal((await repository.getRecord('learned', original.id)).answer, 'New answer');
+    assert.equal((await repository.searchByToken('old-token')).length, 0);
+    assert.equal((await repository.searchByToken('new-token')).length, 1);
+    assert.equal((await repository.searchByAlias('new-alias')).length, 1);
+    assert.equal((await repository.searchByVectorKey('new-vector')).length, 1);
+    assert.equal((await repository.searchByPretrainedVectorKey('new-pretrained')).length, 1);
+    assert.equal((await repository.getReviewProposals({ status: 'accepted' })).length, 1);
+    const versions = await repository.getVersions('learned', original.id);
+    assert.equal(versions.some((version) => version.versionId === 'review-base-v1' && version.status === 'superseded'), true);
+    assert.equal(versions.some((version) => version.status === 'active' && version.content.answer === 'New answer'), true);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation review acceptance test database deletion was blocked.'));
+    });
+  }
+});
+
+test('marks a changed generation review proposal stale without mutating its record or postings', async () => {
+  const databaseName = `demi-generation-review-stale-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'review-stale-g1');
+    const original = {
+      id: 'stale-entry',
+      source: 'learned',
+      question: 'Original question',
+      answer: 'Original answer',
+      tokens: ['original-token'],
+      status: 'approved',
+    };
+    await repository.putRecords([original]);
+    await repository.putRecords([{
+      ...original,
+      answer: 'Concurrent update',
+      tokens: ['concurrent-token'],
+    }]);
+    await repository.putReviewProposals([{
+      proposalId: 'review-stale-1',
+      source: 'learned',
+      recordId: original.id,
+      originalRecord: original,
+      proposedRecord: { ...original, answer: 'Proposed answer', tokens: ['proposed-token'] },
+      status: 'pending_review',
+    }]);
+
+    const result = await repository.acceptReviewProposal('review-stale-1', {
+      reviewedAt: '2026-01-03T00:00:00.000Z',
+    });
+    assert.deepEqual(result, { status: 'stale' });
+    assert.equal((await repository.getRecord('learned', original.id)).answer, 'Concurrent update');
+    assert.equal((await repository.searchByToken('concurrent-token')).length, 1);
+    assert.equal((await repository.searchByToken('proposed-token')).length, 0);
+    assert.equal((await repository.getReviewProposals({ status: 'stale' })).length, 1);
+    assert.equal((await repository.getVersions('learned', original.id)).length, 0);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation stale review test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation repository rejects duplicate identities within one write batch', async () => {
   const databaseName = `demi-generation-duplicates-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
