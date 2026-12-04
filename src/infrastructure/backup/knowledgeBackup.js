@@ -343,6 +343,17 @@ export async function stageKnowledgeRestore(file, { batchSize = 250 } = {}) {
       staged = [];
     }
 
+    const stagedCountTransaction = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readonly');
+    const stagedCountDone = transactionResult(stagedCountTransaction);
+    const stagedCount = await requestResult(
+      stagedCountTransaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE).index('restoreId')
+        .count(IDBKeyRange.only(restoreId))
+    );
+    await stagedCountDone;
+    if (stagedCount !== totalRecords) {
+      throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.');
+    }
+
     const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
     const done = transactionResult(transaction);
     transaction.objectStore(KNOWLEDGE_METADATA_STORE).put({
