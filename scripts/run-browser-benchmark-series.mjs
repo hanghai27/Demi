@@ -13,11 +13,29 @@ if (!Number.isSafeInteger(repetitions) || repetitions < 3 || repetitions > 10) {
   throw new RangeError('DEMI_BENCHMARK_REPETITIONS must be between 3 and 10.');
 }
 
-async function runBrowserBenchmark(index, label) {
-  // Never allow a previous run's report to satisfy this run's validation.
-  await unlink('browser-knowledge-benchmark.json').catch((error) => {
+async function removeReportIfPresent(filename) {
+  await unlink(filename).catch((error) => {
     if (error.code !== 'ENOENT') throw error;
   });
+}
+
+async function clearPreviousSeriesReports() {
+  const reports = [
+    'browser-knowledge-benchmark.json',
+    'browser-knowledge-benchmark-series.json',
+    ...Array.from({ length: warmups }, (_, index) =>
+      `browser-knowledge-benchmark-warmup-${index + 1}.json`
+    ),
+    ...Array.from({ length: repetitions }, (_, index) =>
+      `browser-knowledge-benchmark-sample-${index + 1}.json`
+    ),
+  ];
+  await Promise.all(reports.map(removeReportIfPresent));
+}
+
+async function runBrowserBenchmark(index, label) {
+  // A failed series must never leave artifacts that look like current results.
+  await removeReportIfPresent('browser-knowledge-benchmark.json');
 
   return new Promise((resolve, reject) => {
     const child = spawn(
@@ -106,6 +124,8 @@ function summarize(samples, selector) {
     max: Number(sorted.at(-1).toFixed(2)),
   };
 }
+
+await clearPreviousSeriesReports();
 
 const completed = [];
 for (let index = 1; index <= warmups; index += 1) {
