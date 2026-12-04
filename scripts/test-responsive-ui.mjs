@@ -102,7 +102,7 @@ try {
       );
 
       await page.getByRole('button', { name: 'Mở danh sách chủ đề gợi ý' }).click();
-      await page.getByRole('button', { name: 'Đóng menu chủ đề' }).click();
+      await mobileDialog.getByRole('button', { name: 'Đóng thanh bên' }).click();
       await mobileDialog.waitFor({ state: 'detached' });
     } else {
       await page.getByRole('complementary', { name: 'Thanh điều hướng trợ lý AI' }).waitFor({ state: 'visible' });
