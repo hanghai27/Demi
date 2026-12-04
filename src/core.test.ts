@@ -3351,6 +3351,62 @@ test('generation repository isolates version history and review proposals by gen
 
 
 
+test('generation repository creates review proposals against the current record version', async () => {
+  const databaseName = `demi-generation-review-create-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'review-create-g1');
+    const current = {
+      id: 'review-source',
+      source: 'learned',
+      question: 'Current question',
+      answer: 'Current answer',
+      tokens: ['current-token'],
+      status: 'approved',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await repository.putRecords([current]);
+    const proposal = await repository.createReviewProposal({
+      recordId: current.id,
+      proposedRecord: {
+        question: 'Suggested question',
+        answer: 'Suggested answer',
+        tokens: ['suggested-token'],
+      },
+      similarity: Number.NaN,
+    });
+    assert.equal(proposal.source, 'learned');
+    assert.equal(proposal.recordId, current.id);
+    assert.equal(proposal.originalRecord.answer, current.answer);
+    assert.equal(proposal.proposedRecord.id, current.id);
+    assert.equal(proposal.proposedRecord.source, 'learned');
+    assert.equal(proposal.similarity, null);
+    assert.equal(proposal.status, 'pending_review');
+    assert.ok(proposal.basedOnVersionId);
+    assert.equal((await repository.getVersions('learned', current.id)).length, 1);
+    assert.equal((await repository.getReviewProposals({ status: 'pending_review' })).length, 1);
+
+    await assert.rejects(repository.createReviewProposal({
+      recordId: 'missing-record',
+      proposedRecord: { question: 'x', answer: 'y' },
+    }));
+    assert.equal((await repository.getReviewProposals()).length, 1);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation review creation test database deletion was blocked.'));
+    });
+  }
+});
+
 test('accepts a generation review proposal atomically across records, postings, versions, and review status', async () => {
   const databaseName = `demi-generation-review-accept-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
