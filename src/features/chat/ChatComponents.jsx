@@ -238,7 +238,7 @@ export function MessageBubble({ message, onTeachQuestion }) {
         <div className="mt-1.5 flex items-center gap-3 px-1">
           <span className="font-mono-num text-[11px] text-[var(--text-muted)]">{isUser ? 'Bạn' : 'Demi AI'} · {message.time}</span>
           {!isUser && !message.isStreaming && message.text.length > 0 && (
-            <button type="button" onClick={handleCopy} aria-label="Sao chép câu trả lời" className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-slate-200/70 hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8]">
+            <button type="button" onClick={handleCopy} aria-label="Sao chép câu trả lời" className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8]">
               {copied ? <><Check className="h-3 w-3 text-[var(--success)]" aria-hidden="true" /><span className="text-[var(--success)]">Đã chép</span></> : <><Copy className="h-3 w-3" aria-hidden="true" /><span>Sao chép</span></>}
             </button>
           )}
@@ -259,7 +259,7 @@ function HeaderActionButton({
 }) {
   const classes = variant === 'destructive'
     ? 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--danger-border)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-[var(--border)] disabled:hover:bg-[var(--surface-raised)] disabled:hover:text-[var(--text-secondary)] sm:w-auto sm:px-2.5 lg:px-3'
-    : 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[#1652A8] hover:bg-[var(--accent-soft)] hover:text-[#1652A8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-2.5 lg:px-3';
+    : 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[#1652A8] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-2.5 lg:px-3';
 
   return (
     <button
@@ -329,7 +329,7 @@ export default function ChatWindow({
             <Menu className="h-4 w-4" />
           </button>
 
-          <h1 className="font-display truncate text-sm font-bold tracking-tight text-[#0B2545] sm:text-base">
+          <h1 className="font-display truncate text-sm font-bold tracking-tight text-[var(--text-primary)] sm:text-base">
             Trợ lý AI đa lĩnh vực - Demi
           </h1>
         </div>
@@ -424,10 +424,10 @@ export default function ChatWindow({
               <ShieldCheck className="h-7 w-7" />
             </div>
 
-            <p className="mt-5 text-xs font-bold uppercase tracking-[0.16em] text-[#1652A8]">
+            <p className="mt-5 text-xs font-bold uppercase tracking-[0.16em] text-[var(--accent)]">
               Trợ lý AI đa lĩnh vực
             </p>
-            <h2 className="font-display mt-2 text-2xl font-bold tracking-tight text-[#0B2545] sm:text-3xl [text-wrap:balance]">
+            <h2 className="font-display mt-2 text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-3xl [text-wrap:balance]">
               Bạn muốn bắt đầu từ đâu?
             </h2>
             <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-[var(--text-secondary)]">
@@ -447,12 +447,12 @@ export default function ChatWindow({
                     <div className="text-xs font-semibold text-[var(--warning)]">
                       {item.topic}
                     </div>
-                    <div className="mt-1 text-sm font-semibold text-[#0B2545]">
+                    <div className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
                       {item.question}
                     </div>
                   </div>
                   <ArrowUpRight
-                    className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[#1652A8]"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--accent)]"
                     aria-hidden="true"
                   />
                 </button>
