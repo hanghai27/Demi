@@ -336,10 +336,11 @@ try {
             ],
             keywords: ['hướng dẫn', 'xử lý', `chủ đề ${topic}`, `tình huống ${id}`],
           };
+          const expectedAliases = [...expected.aliases, ...expected.keywords];
           return record.id === expected.id &&
             record.question === expected.question &&
             record.answer === expected.answer &&
-            JSON.stringify(record.aliases) === JSON.stringify(expected.aliases) &&
+            JSON.stringify(record.aliases) === JSON.stringify(expectedAliases) &&
             JSON.stringify(record.keywords) === JSON.stringify(expected.keywords);
         });
       const restoreVerificationMs = performance.now() - verifyStart;
