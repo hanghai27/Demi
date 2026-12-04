@@ -976,6 +976,60 @@ export class GenerationKnowledgeRepository {
   }
 
   /**
+   * @param {string} query
+   * @param {{ source?: string | null, maxCandidates?: number, limitPerTerm?: number, maxIndexedTerms?: number, minScore?: number, pretrainedQueryVector?: Float32Array }} [options]
+   * @returns {Promise<Array<Record<string, any>>>}
+   */
+  async searchHybridCandidates(query, {
+    source = null,
+    maxCandidates = 1200,
+    limitPerTerm = 120,
+    maxIndexedTerms = 6,
+    minScore = 0.05,
+    pretrainedQueryVector = null,
+  } = {}) {
+    if (!Number.isInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > 10000) {
+      throw new RangeError('Invalid generation hybrid candidate limit.');
+    }
+    const vectorLimit = Math.min(200, maxCandidates);
+    const lexicalLimit = Math.max(1, maxCandidates - vectorLimit);
+    const candidateLimit = Math.min(1000, Math.max(limitPerTerm, vectorLimit));
+
+    const [lexical, vectorResults] = await Promise.all([
+      this.searchCandidates(query, {
+        source,
+        maxCandidates: lexicalLimit,
+        limitPerTerm,
+        maxIndexedTerms,
+      }),
+      pretrainedQueryVector instanceof Float32Array
+        ? this.searchPretrainedVectors(pretrainedQueryVector, {
+          source,
+          limit: vectorLimit,
+          candidateLimit,
+          minScore,
+        })
+        : this.searchVectors(query, {
+          source,
+          limit: vectorLimit,
+          candidateLimit,
+          minScore,
+        }),
+    ]);
+
+    const merged = new Map();
+    for (const item of vectorResults) {
+      const record = item.record;
+      merged.set(JSON.stringify([record.source, record.id]), record);
+    }
+    for (const record of lexical) {
+      const key = JSON.stringify([record.source, record.id]);
+      if (!merged.has(key)) merged.set(key, record);
+    }
+    return [...merged.values()].slice(0, maxCandidates);
+  }
+
+  /**
    * @param {Float32Array} queryVector
    * @param {{ source?: string | null, limit?: number, candidateLimit?: number, minScore?: number }} [options]
    * @returns {Promise<Array<{ record: Record<string, any>, score: number }>>}
