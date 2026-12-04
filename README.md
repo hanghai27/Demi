@@ -65,7 +65,7 @@ Kiểm thử giao diện Chromium chạy trên các kích thước 320, 375, 768
 pixel; xác minh không tràn ngang, ô nhập nằm trong màn hình, menu điện thoại
 đóng bằng phím Escape, hộp quản lý học tập và chuyển đổi giao diện tối/sáng.
 Workflow PR tự động chạy bài kiểm thử giao diện này. Workflow benchmark thủ
-công chạy thêm kiểm thử IndexedDB gốc, migration, restore và rollback; bài
+công chạy thêm kiểm thử IndexedDB gốc, di trú, khôi phục và hoàn tác; bài
 benchmark một triệu bản ghi và tải model embedding được tách riêng để tránh
 làm chậm mọi lần kiểm tra mã nguồn.
 
@@ -107,7 +107,7 @@ Mỗi bản ghi cần ID, nội dung, trạng thái xuất bản, provenance và
 - Tệp model được quản lý bằng Browser Cache của Transformers.js.
 - Cache trình duyệt có thể bị xóa do quota, chính sách lưu trữ hoặc thao tác người dùng.
 
-## Model và lưu trữ
+## Mô hình AI và lưu trữ
 
 Trong mục Học tập:
 
