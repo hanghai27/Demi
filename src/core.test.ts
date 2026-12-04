@@ -3029,14 +3029,16 @@ test('rejects an incompatible pre-existing generation store instead of silently 
 
   const upgrade = indexedDB.open(databaseName, 2);
   upgrade.onupgradeneeded = () => {
+    const versionChange = upgrade.transaction;
+    assert.ok(versionChange);
     assert.throws(() => createGenerationStores({
       database: upgrade.result,
-      transaction: upgrade.transaction,
+      transaction: versionChange,
     }), /incompatible keyPath/);
-    upgrade.transaction.abort();
+    versionChange.abort();
   };
-  await new Promise((resolve) => {
-    upgrade.onerror = resolve;
+  await new Promise<void>((resolve) => {
+    upgrade.onerror = () => resolve();
     upgrade.onsuccess = () => {
       upgrade.result.close();
       resolve();
