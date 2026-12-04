@@ -44,7 +44,7 @@ try {
   const failures = [];
   const reports = [];
 
-  for (const width of [320, 375, 768, 1440]) {
+  for (const width of [320, 375, 768, 1024, 1440, 1920]) {
     const page = await browser.newPage({
       viewport: { width, height: 900 },
       deviceScaleFactor: 1,
@@ -72,9 +72,37 @@ try {
 
     if (width < 1024) {
       await page.getByRole('button', { name: 'Mở danh sách chủ đề gợi ý' }).click();
-      await page.getByRole('dialog', { name: 'Menu gợi ý câu hỏi' }).waitFor({ state: 'visible' });
+      const mobileDialog = page.getByRole('dialog', { name: 'Menu gợi ý câu hỏi' });
+      await mobileDialog.waitFor({ state: 'visible' });
+
+      const focusTrapResult = await page.evaluate(() => {
+        const dialog = document.querySelector('[role="dialog"][aria-label="Menu gợi ý câu hỏi"]');
+        const focusable = [...dialog.querySelectorAll(
+          'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )];
+        if (focusable.length < 2) return false;
+        focusable.at(-1).focus();
+        return document.activeElement === focusable.at(-1);
+      });
+      assert.equal(focusTrapResult, true, 'Menu di động phải có các phần tử nhận focus.');
+      await page.keyboard.press('Tab');
+      const focusWrapped = await page.evaluate(() => {
+        const dialog = document.querySelector('[role="dialog"][aria-label="Menu gợi ý câu hỏi"]');
+        return document.activeElement === dialog.querySelector('button');
+      });
+      assert.equal(focusWrapped, true, 'Focus phải quay về đầu menu khi Tab tại phần tử cuối.');
+
       await page.keyboard.press('Escape');
-      await page.getByRole('dialog', { name: 'Menu gợi ý câu hỏi' }).waitFor({ state: 'detached' });
+      await mobileDialog.waitFor({ state: 'detached' });
+      assert.equal(
+        await page.evaluate(() => document.activeElement?.getAttribute('aria-label')),
+        'Mở danh sách chủ đề gợi ý',
+        'Khi đóng menu, focus phải quay lại nút mở menu.'
+      );
+
+      await page.getByRole('button', { name: 'Mở danh sách chủ đề gợi ý' }).click();
+      await page.getByRole('button', { name: 'Đóng menu chủ đề' }).click();
+      await mobileDialog.waitFor({ state: 'detached' });
     } else {
       await page.getByRole('complementary', { name: 'Thanh điều hướng trợ lý AI' }).waitFor({ state: 'visible' });
     }
