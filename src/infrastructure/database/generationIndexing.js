@@ -713,12 +713,47 @@ export class GenerationKnowledgeRepository {
 
   async removePack(packId) {
     if (typeof packId !== 'string' || !packId.trim()) return false;
-    await this._replaceRecordsByIndex(
-      'generationPackSource',
-      [this.generationId, packId, 'pack'],
-      [],
-      'pack',
-    );
+    const storeNames = [
+      GENERATION_STORE_NAMES.records,
+      ...GENERATION_POSTING_STORES,
+      GENERATION_STORE_NAMES.versions,
+    ];
+    const transaction = this.database.transaction(storeNames, 'readwrite');
+    const completed = generationTransactionResult(transaction);
+    const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const recordsRequest = recordsStore.index('generationPackSource')
+      .getAll([this.generationId, packId, 'pack']);
+    recordsRequest.onerror = () => transaction.abort();
+    recordsRequest.onsuccess = () => {
+      const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+      for (const record of recordsRequest.result) {
+        const recordKey = getGenerationRecordIndexKey({
+          generationId: this.generationId,
+          source: 'pack',
+          recordId: record.id,
+        });
+        recordsStore.delete([this.generationId, 'pack', record.id]);
+        const versionsRequest = versionsStore.index('generationRecord')
+          .getAll([this.generationId, 'pack', record.id]);
+        versionsRequest.onerror = () => transaction.abort();
+        versionsRequest.onsuccess = () => {
+          for (const version of versionsRequest.result) {
+            if (version.status === 'active') {
+              versionsStore.put({ ...version, status: 'superseded' });
+            }
+          }
+        };
+        for (const storeName of GENERATION_POSTING_STORES) {
+          const postingStore = transaction.objectStore(storeName);
+          const oldRows = postingStore.index('record').getAll(IDBKeyRange.only(recordKey));
+          oldRows.onerror = () => transaction.abort();
+          oldRows.onsuccess = () => {
+            for (const row of oldRows.result) postingStore.delete(row.key);
+          };
+        }
+      }
+    };
+    await completed;
     return true;
   }
 
