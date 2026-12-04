@@ -26,7 +26,8 @@ async function clearPreviousSeriesReports() {
     ...Array.from({ length: warmups }, (_, index) =>
       `browser-knowledge-benchmark-warmup-${index + 1}.json`
     ),
-    ...Array.from({ length: repetitions }, (_, index) =>
+    // Remove the full supported range so lowering repetitions cannot leave old samples.
+    ...Array.from({ length: 10 }, (_, index) =>
       `browser-knowledge-benchmark-sample-${index + 1}.json`
     ),
   ];
