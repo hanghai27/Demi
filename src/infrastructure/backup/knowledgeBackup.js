@@ -193,14 +193,21 @@ async function putStagedBatch(database, restoreId, startIndex, records) {
   const transaction = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readwrite');
   const done = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
-  records.forEach((record, index) => store.put({
+  records.forEach((record, index) => store.add({
     restoreId,
     source: record.source,
     id: record.id,
     index: startIndex + index,
     record,
   }));
-  await done;
+  try {
+    await done;
+  } catch (error) {
+    if (error?.name === 'ConstraintError') {
+      throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.', { cause: error });
+    }
+    throw error;
+  }
 }
 
 async function* readLines(file) {
