@@ -41,11 +41,23 @@ npm run dev
 
 ## Kiểm tra chất lượng
 
-Chạy toàn bộ các cổng kiểm tra dự án:
+Chạy bộ kiểm tra mã nguồn cốt lõi:
 
 ```bash
 npm run check
 ```
+
+Bộ kiểm tra phát hành đầy đủ, bao gồm cả giao diện Chromium trên điện thoại,
+máy tính bảng và PC:
+
+```bash
+npx playwright install chromium
+npm run check:release
+```
+
+Lệnh `check:release` chạy lần lượt toàn bộ unit test, lint, kiểm tra kiểu,
+dọn thư mục build, tạo bản build sản xuất và kiểm thử giao diện thực bằng
+Chromium. Lệnh chỉ thành công khi mọi bước đều thành công.
 
 Hoặc chạy riêng từng bước:
 
@@ -64,10 +76,10 @@ npm run benchmark:knowledge:browser
 Kiểm thử giao diện Chromium chạy trên các kích thước 320, 375, 768 và 1.440
 pixel; xác minh không tràn ngang, ô nhập nằm trong màn hình, menu điện thoại
 đóng bằng phím Escape, hộp quản lý học tập và chuyển đổi giao diện tối/sáng.
-Workflow PR tự động chạy bài kiểm thử giao diện này. Workflow benchmark thủ
-công chạy thêm kiểm thử IndexedDB gốc, di trú, khôi phục và hoàn tác; bài
-benchmark một triệu bản ghi và tải model embedding được tách riêng để tránh
-làm chậm mọi lần kiểm tra mã nguồn.
+Workflow PR tự động chạy bài kiểm thử giao diện này song song với các cổng
+kiểm tra mã nguồn. Workflow benchmark thủ công chạy thêm kiểm thử IndexedDB
+gốc, di trú, khôi phục và hoàn tác; bài benchmark một triệu bản ghi và tải
+model embedding được tách riêng để tránh làm chậm mọi lần kiểm tra mã nguồn.
 
 `npm test` chạy các unit test `fake-indexeddb` độc lập và nhanh. Để kiểm tra
 IndexedDB của trình duyệt thật, cài Chromium một lần bằng
