@@ -3250,6 +3250,8 @@ test('generation repository atomically replaces and deletes generation-scoped po
     assert.equal((await first.getRecord('learned', 'same-id')).answer, 'updated version');
     assert.equal((await first.searchByToken('stale')).length, 0);
     assert.equal((await first.searchByToken('fresh')).length, 1);
+    const queryPage = await first.getPage({ source: 'learned', query: 'fresh token', limit: 1 });
+    assert.deepEqual(queryPage.records.map((record: Record<string, any>) => record.id), ['same-id']);
     assert.equal((await second.searchByToken('other')).length, 1);
     assert.equal((await second.searchByToken('fresh')).length, 0);
     assert.equal((await first.searchByToken('hello', { source: 'learned' })).length, 1);
