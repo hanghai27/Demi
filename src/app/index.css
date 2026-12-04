@@ -255,3 +255,163 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Nền tảng hiển thị linh hoạt cho điện thoại, máy tính bảng và máy tính. */
+:root {
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  min-width: 320px;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+button,
+input,
+textarea,
+select {
+  touch-action: manipulation;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+[data-theme] {
+  min-height: 100dvh;
+  isolation: isolate;
+}
+
+[data-theme='dark'] {
+  background-color: #080e1b;
+}
+
+[data-theme='dark'] .bg-slate-200,
+[data-theme='dark'] .bg-slate-300 {
+  background-color: #24334a;
+}
+
+[data-theme='dark'] .text-blue-700,
+[data-theme='dark'] .text-blue-800 {
+  color: #9bc8ff;
+}
+
+[data-theme='dark'] .text-violet-700 {
+  color: #d2bfff;
+}
+
+[data-theme='dark'] .bg-violet-100 {
+  background-color: #30264b;
+}
+
+[data-theme='dark'] .bg-blue-100 {
+  background-color: #1d3b5d;
+}
+
+[data-theme='dark'] .bg-amber-100 {
+  background-color: #49371d;
+}
+
+[data-theme='dark'] .bg-red-50,
+[data-theme='dark'] .bg-rose-50 {
+  background-color: #351c28;
+}
+
+[data-theme='dark'] .border-red-300,
+[data-theme='dark'] .border-rose-200 {
+  border-color: #71384b;
+}
+
+[data-theme='dark'] .text-red-700,
+[data-theme='dark'] .text-rose-700 {
+  color: #ff9aaa;
+}
+
+[data-theme='dark'] .text-violet-800 {
+  color: #d8c7ff;
+}
+
+[data-theme='dark'] .bg-emerald-100 {
+  background-color: #173d32;
+}
+
+[data-theme='dark'] .text-emerald-700 {
+  color: #8ce4bd;
+}
+
+.chat-scroll {
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+
+@media (max-width: 639px) {
+  main > header {
+    padding-top: max(0.5rem, env(safe-area-inset-top));
+  }
+
+  .chat-scroll {
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+    scroll-padding-bottom: 1rem;
+  }
+
+  [role='dialog'] {
+    max-height: 100dvh;
+  }
+
+  [data-testid='chat-messages-area'] > div {
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 360px) {
+  main > header {
+    padding-inline: 0.625rem;
+  }
+
+  main > header > div:last-child {
+    gap: 0.125rem;
+  }
+
+  main > header > div:last-child > button {
+    height: 2.5rem;
+    width: 2.5rem;
+  }
+
+  .chat-scroll {
+    padding-inline: 0.625rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  .chat-scroll {
+    scrollbar-gutter: stable;
+  }
+}
+
+@media (forced-colors: active) {
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid CanvasText;
+  }
+}
