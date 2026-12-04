@@ -521,11 +521,19 @@ test('keeps active data and legacy storage when staging hits an IndexedDB quota 
   const backup = makeBackup(storage, [incomingRecord]);
   const prototype = IDBObjectStore.prototype;
   const originalPut = prototype.put;
-  prototype.put = function (...args) {
+  const originalAdd = prototype.add;
+  const failStagingWrite = function () {
     if (this.name === 'restoreStaging') {
       throw new DOMException('Simulated quota exceeded', 'QuotaExceededError');
     }
+  };
+  prototype.put = function (...args) {
+    failStagingWrite.call(this);
     return originalPut.apply(this, args);
+  };
+  prototype.add = function (...args) {
+    failStagingWrite.call(this);
+    return originalAdd.apply(this, args);
   };
   try {
     await assert.rejects(restoreFullBackupData(
@@ -535,6 +543,7 @@ test('keeps active data and legacy storage when staging hits an IndexedDB quota 
     ), /quota|Quota/i);
   } finally {
     prototype.put = originalPut;
+    prototype.add = originalAdd;
   }
 
   assert.equal((await searchKnowledgeCandidates('Legacy question?'))
@@ -1065,11 +1074,19 @@ test('keeps the active database unchanged when staging hits a quota error', asyn
   const backup = await backupText();
   const prototype = IDBObjectStore.prototype;
   const originalPut = prototype.put;
-  prototype.put = function (...args) {
+  const originalAdd = prototype.add;
+  const failStagingWrite = function () {
     if (this.name === 'restoreStaging') {
       throw new DOMException('Simulated storage quota exceeded', 'QuotaExceededError');
     }
+  };
+  prototype.put = function (...args) {
+    failStagingWrite.call(this);
     return originalPut.apply(this, args);
+  };
+  prototype.add = function (...args) {
+    failStagingWrite.call(this);
+    return originalAdd.apply(this, args);
   };
   try {
     await assert.rejects(
@@ -1078,6 +1095,7 @@ test('keeps the active database unchanged when staging hits a quota error', asyn
     );
   } finally {
     prototype.put = originalPut;
+    prototype.add = originalAdd;
   }
   assert.equal(await countKnowledgeRecords(), 1);
   assert.equal((await searchKnowledgeCandidates('Dữ liệu đang hoạt động')).length, 1);
