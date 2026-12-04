@@ -333,7 +333,7 @@ export default function LearningManager({
 
         <nav
           aria-label="Các mục quản lý học tập"
-          className="grid grid-cols-4 gap-1 border-b bg-white p-2 sm:gap-2 sm:p-3"
+          className="flex gap-1 overflow-x-auto border-b bg-white p-2 [scrollbar-width:none] sm:gap-2 sm:p-3 [&::-webkit-scrollbar]:hidden"
         >
           {TABS.map(({ id, label, Icon }) => (
             <button
@@ -345,7 +345,7 @@ export default function LearningManager({
                 setEditing(null);
               }}
               className={
-                'flex min-w-0 items-center justify-center gap-1 rounded-lg px-1 py-2 text-xs font-semibold sm:gap-2 sm:px-2 sm:text-sm ' +
+                'flex min-h-11 min-w-[4.5rem] shrink-0 flex-1 items-center justify-center gap-1 rounded-lg px-2 py-2 text-xs font-semibold sm:gap-2 sm:px-3 sm:text-sm ' +
                 (tab === id
                   ? 'bg-blue-50 text-blue-800'
                   : 'text-slate-600 hover:bg-slate-100')
