@@ -3148,6 +3148,55 @@ test('generation lifecycle activates, rolls back, and deletes only inactive gene
   }
 });
 
+test('ready generations reject repository mutations until activation', async () => {
+  const databaseName = `demi-generation-ready-freeze-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  const lifecycle = new GenerationLifecycleManager(database);
+
+  try {
+    await lifecycle.createGeneration({ generationId: 'frozen-generation' });
+    const repository = new GenerationKnowledgeRepository(database, 'frozen-generation');
+    await repository.putRecords([{
+      id: 'snapshot-record',
+      source: 'learned',
+      question: 'snapshot stays fixed',
+      answer: 'verified before activation',
+      status: 'approved',
+    }]);
+    await lifecycle.markGenerationReady('frozen-generation', {
+      expectedRecordCount: 1,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+      sourceCounts: { learned: 1 },
+      checksum: 'c'.repeat(64),
+    });
+
+    await assert.rejects(
+      repository.putRecord({
+        id: 'late-write',
+        question: 'must not enter the ready snapshot',
+        answer: 'late write',
+      }, { source: 'learned' }),
+    );
+    await assert.rejects(repository.deleteRecord('learned', 'snapshot-record'));
+    assert.equal(await repository.countRecords('learned'), 1);
+    assert.equal(await repository.getRecord('learned', 'late-write'), null);
+  } finally {
+    database.close();
+    await new Promise((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Ready-generation test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation repository atomically replaces and deletes generation-scoped postings', async () => {
   const databaseName = `demi-generation-repository-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
