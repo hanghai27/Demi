@@ -289,7 +289,7 @@ try {
       const restoreStart = performance.now();
       const staged = await backupModule.stageKnowledgeRestore({
         stream: () => backupModule.createKnowledgeBackupStream(),
-      }, { batchSize: 500 });
+      }, { batchSize: 1000 });
       await backupModule.commitStagedKnowledgeRestore(staged.restoreId);
       const restoreMs = performance.now() - restoreStart;
       backup = {
