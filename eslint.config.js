@@ -48,12 +48,4 @@ export default [
       globals: globals.node,
     },
   },
-  {
-    files: ['src/features/learning/learningFeature.jsx'],
-    rules: {
-      // Fetch state is updated at request start; some stored rows have no unique ID.
-      '@eslint-react/no-array-index-key': 'off',
-      '@eslint-react/set-state-in-effect': 'off',
-    },
-  },
 ];
