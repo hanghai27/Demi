@@ -519,20 +519,10 @@ async function cleanupCommittedRestore(database, restoreId) {
 export async function discardStagedKnowledgeRestore(restoreId) {
   if (typeof restoreId !== 'string' || !restoreId.startsWith('restore-')) return false;
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_RESTORE_STAGING_STORE, KNOWLEDGE_METADATA_STORE],
-    'readwrite'
-  );
+  await deleteStagedRestoreRows(database, restoreId);
+  const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
   const done = transactionResult(transaction);
-  const staging = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
-  const request = staging.index('restoreId').openCursor(IDBKeyRange.only(restoreId));
-  request.onsuccess = () => {
-    const cursor = request.result;
-    if (!cursor) return;
-    if (cursor.value.restoreId === restoreId) cursor.delete();
-    cursor.continue();
-  };
-  transaction.objectStore(KNOWLEDGE_METADATA_STORE).delete(`restore:${restoreId}`);
+  transaction.objectStore(KNOWLEDGE_METADATA_STORE).delete('restore:' + restoreId);
   await done;
   return true;
 }
