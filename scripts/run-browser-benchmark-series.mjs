@@ -91,8 +91,11 @@ async function runBrowserBenchmark(index, label, { backupRestore = includeBackup
           throw new Error(`Benchmark ${label} is missing a valid recordsPerSecond value.`);
         }
         if (includeBackupRestore &&
-            (!Number.isFinite(report.backup?.exportMs) || !Number.isFinite(report.backup?.restoreMs))) {
-          throw new Error(`Benchmark ${label} is missing export or restore timing data.`);
+            (!Number.isFinite(report.backup?.exportMs) ||
+             !Number.isFinite(report.backup?.stageMs) ||
+             !Number.isFinite(report.backup?.commitMs) ||
+             !Number.isFinite(report.backup?.restoreMs))) {
+          throw new Error(`Benchmark ${label} is missing export, staging, commit, or restore timing data.`);
         }
 
         const filename = `browser-knowledge-benchmark-${label}.json`;
@@ -173,6 +176,8 @@ const summary = {
     offlineVectorSearch: metric((item) => item.report.timingsMs?.offlineVectorSearch),
     hybridSearch: metric((item) => item.report.timingsMs?.hybridSearch),
     backupExport: metric((item) => item.report.backup?.exportMs),
+    restoreStaging: metric((item) => item.report.backup?.stageMs),
+    restoreCommit: metric((item) => item.report.backup?.commitMs),
     restore: metric((item) => item.report.backup?.restoreMs),
   },
   recordsPerSecond: metric((item) => item.report.recordsPerSecond),
