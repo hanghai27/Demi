@@ -24,7 +24,7 @@ concurrency:
 jobs:
   chromium-indexeddb-benchmark:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
@@ -62,7 +62,9 @@ jobs:
         env:
           DEMI_BENCHMARK_RECORDS: ${{ inputs.records || '1000000' }}
           DEMI_BENCHMARK_BACKUP: ${{ inputs.backup_restore && '1' || '0' }}
-        run: npm run benchmark:knowledge:browser
+        env:
+          DEMI_BENCHMARK_REPETITIONS: '3'
+        run: node scripts/run-browser-benchmark-series.mjs
 
       - name: Upload benchmark report
         if: always()
@@ -71,5 +73,7 @@ jobs:
           name: demi-browser-knowledge-benchmark
           path: |
             browser-knowledge-benchmark.json
+            browser-knowledge-benchmark-*.json
+            browser-knowledge-benchmark-series.json
             pretrained-embedding-browser-test.json
           if-no-files-found: ignore
