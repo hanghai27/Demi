@@ -3144,6 +3144,58 @@ test('generation repository atomically replaces and deletes generation-scoped po
   }
 });
 
+test('generation repository isolates version history and review proposals by generation', async () => {
+  const databaseName = `demi-generation-history-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const first = new GenerationKnowledgeRepository(database, 'history-g1');
+    const second = new GenerationKnowledgeRepository(database, 'history-g2');
+    const version = {
+      source: 'learned', recordId: 'entry-1', versionId: 'v1',
+      content: { id: 'entry-1', answer: 'old' }, recordedAt: '2026-01-01T00:00:00.000Z',
+      status: 'superseded',
+    };
+    const proposal = {
+      proposalId: 'review-1', source: 'learned', recordId: 'entry-1',
+      originalRecord: { id: 'entry-1', answer: 'old' },
+      proposedRecord: { id: 'entry-1', answer: 'new' },
+      basedOnVersionId: 'v1', status: 'pending_review',
+      createdAt: '2026-01-02T00:00:00.000Z',
+    };
+    await first.putVersions([version]);
+    await first.putReviewProposals([proposal]);
+    assert.deepEqual(await first.getVersions('learned', 'entry-1'), [
+      { ...version, generationId: 'history-g1' },
+    ]);
+    assert.equal((await first.getReviewProposals({ status: 'pending_review' })).length, 1);
+    assert.equal((await second.getVersions('learned', 'entry-1')).length, 0);
+    assert.equal((await second.getReviewProposals()).length, 0);
+
+    const updated = await first.updateReviewStatus('review-1', 'rejected', {
+      reviewedAt: '2026-01-03T00:00:00.000Z',
+    });
+    assert.equal(updated.status, 'rejected');
+    assert.equal((await first.getReviewProposals({ status: 'pending_review' })).length, 0);
+    assert.equal((await first.getReviewProposals({ status: 'rejected' })).length, 1);
+    await assert.rejects(first.updateReviewStatus('review-1', 'accepted'), /aborted|abort/i);
+    await assert.rejects(first.putVersions([{ ...version, content: { answer: 'conflict' } }]));
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation history test database deletion was blocked.'));
+    });
+  }
+});
+
+
 test('generation repository rejects duplicate identities within one write batch', async () => {
   const databaseName = `demi-generation-duplicates-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
