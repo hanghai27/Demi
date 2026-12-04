@@ -21,6 +21,8 @@ test('builds unique deterministic postings for every generation index', () => {
     ['generation-A', 'hello', 'learned', 'item:1'],
     ['generation-A', 'world', 'learned', 'item:1'],
   ]);
+  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens][0].recordKey,
+    ['generation-A', 'learned', 'item:1']);
   assert.equal(rows[GENERATION_INDEX_STORES.aliases].length, 1);
   assert.equal(rows[GENERATION_INDEX_STORES.vectorKeys].length, 2);
   assert.equal(rows[GENERATION_INDEX_STORES.pretrainedVectorKeys].length, 1);
