@@ -1,5 +1,5 @@
 import test, { afterEach, beforeEach, describe } from 'node:test';
-import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GENERATION_INDEX_STORES, GENERATION_STORE_NAMES, createGenerationStores, GenerationKnowledgeRepository } from './infrastructure/database/generationIndexing.js';
+import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GenerationLifecycleManager, GENERATION_INDEX_STORES, GENERATION_STORE_NAMES, createGenerationStores, GenerationKnowledgeRepository } from './infrastructure/database/generationIndexing.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { buildKnowledgePack, validatePackRecords } from '../scripts/build-knowledge-pack.mjs';
@@ -3071,6 +3071,79 @@ test('rejects an incompatible pre-existing generation store instead of silently 
   });
 });
 
+
+test('generation lifecycle activates, rolls back, and deletes only inactive generations', async () => {
+  const databaseName = `demi-generation-lifecycle-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => {
+    request.result.createObjectStore('metadata', { keyPath: 'key' });
+    createGenerationStores({
+      database: request.result,
+      transaction: request.transaction,
+    });
+  };
+  const database = await requestResult(request);
+  const lifecycle = new GenerationLifecycleManager(database, { batchSize: 2 });
+
+  try {
+    await lifecycle.createGeneration({ generationId: 'g1' });
+    const first = new GenerationKnowledgeRepository(database, 'g1');
+    await first.putRecords([{
+      id: 'one',
+      source: 'learned',
+      question: 'Câu hỏi thế hệ một?',
+      answer: 'Nội dung thế hệ một.',
+      status: 'approved',
+    }]);
+    await lifecycle.markGenerationReady('g1', {
+      expectedRecordCount: 1,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+      sourceCounts: { learned: 1 },
+      checksum: 'a'.repeat(64),
+    });
+    await lifecycle.activateGeneration('g1');
+    assert.equal(await lifecycle.getActiveGenerationId(), 'g1');
+
+    await lifecycle.createGeneration({ generationId: 'g2', parentGenerationId: 'g1', reason: 'restore' });
+    const second = new GenerationKnowledgeRepository(database, 'g2');
+    await second.putRecords([{
+      id: 'two',
+      source: 'learned',
+      question: 'Câu hỏi thế hệ hai?',
+      answer: 'Nội dung thế hệ hai.',
+      status: 'approved',
+    }]);
+    await lifecycle.markGenerationReady('g2', {
+      expectedRecordCount: 1,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+      sourceCounts: { learned: 1 },
+      checksum: 'b'.repeat(64),
+    });
+    await lifecycle.activateGeneration('g2');
+    assert.equal(await lifecycle.getActiveGenerationId(), 'g2');
+    assert.equal((await lifecycle.getManifest('g1')).state, 'retained');
+
+    await assert.rejects(lifecycle.deleteGeneration('g2'), /active generation/);
+    await lifecycle.rollbackGeneration('g1');
+    assert.equal(await lifecycle.getActiveGenerationId(), 'g1');
+    assert.equal((await lifecycle.getManifest('g2')).state, 'retained');
+
+    assert.equal(await lifecycle.deleteGeneration('g2'), true);
+    assert.equal(await lifecycle.getManifest('g2'), null);
+    assert.equal(await first.countRecords('learned'), 1);
+    assert.equal(await lifecycle.deleteGeneration('g1').then(() => false, () => true), true);
+  } finally {
+    database.close();
+    await new Promise((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation lifecycle test database deletion was blocked.'));
+    });
+  }
+});
 
 test('generation repository atomically replaces and deletes generation-scoped postings', async () => {
   const databaseName = `demi-generation-repository-${Date.now()}-${Math.random()}`;
