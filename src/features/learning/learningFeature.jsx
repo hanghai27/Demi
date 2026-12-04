@@ -1242,7 +1242,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
       </div>
 
       <div className="mt-3 space-y-3">
-        {review.conflicts.map((conflict, index) => (
+        {review.conflicts.map((conflict, conflictIndex) => (
           <div
             key={conflict.entry?.id || `${conflict.entry?.question || 'conflict'}-${conflict.reason || 'unknown'}`}
             className="rounded-xl border bg-white p-3"
@@ -1260,9 +1260,9 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
               Đã học: {conflict.entry?.answer || '(Trống)'}
             </p>
             <label className="mt-3 block">
-              <span className="sr-only">Cách xử lý xung đột {index + 1}</span>
+              <span className="sr-only">Cách xử lý xung đột {conflictIndex + 1}</span>
               <select
-                data-conflict-index={index}
+                data-conflict-index={conflictIndex}
                 defaultValue=""
                 className="w-full rounded-lg border px-3 py-2 text-sm"
               >
