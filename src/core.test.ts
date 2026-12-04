@@ -3569,6 +3569,82 @@ test('accepts a generation review proposal atomically across records, postings, 
   }
 });
 
+test('generation review acceptance rolls back record, postings, versions, and proposal on transaction abort', async () => {
+  const databaseName = `demi-generation-review-rollback-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  const cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'review-rollback-g1');
+    const original = {
+      id: 'rollback-entry',
+      source: 'learned',
+      question: 'Before question',
+      answer: 'Before answer',
+      tokens: ['before-token'],
+      status: 'approved',
+    };
+    await repository.putRecords([original]);
+    await repository.putVersions([{
+      source: 'learned',
+      recordId: original.id,
+      versionId: 'collision-version',
+      content: {
+        id: original.id,
+        source: 'learned',
+        question: original.question,
+        answer: original.answer,
+        status: 'approved',
+      },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      recordedAt: '2026-01-01T00:00:00.000Z',
+      status: 'active',
+    }]);
+    await repository.putReviewProposals([{
+      proposalId: 'rollback-review',
+      source: 'learned',
+      recordId: original.id,
+      originalRecord: original,
+      proposedRecord: { ...original, answer: 'After answer', tokens: ['after-token'] },
+      basedOnVersionId: 'collision-version',
+      status: 'pending_review',
+      createdAt: '2026-01-02T00:00:00.000Z',
+    }]);
+
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: { randomUUID: () => 'collision-version' },
+    });
+    await assert.rejects(repository.acceptReviewProposal('rollback-review', {
+      reviewedAt: '2026-01-03T00:00:00.000Z',
+    }));
+
+    assert.equal((await repository.getRecord('learned', original.id)).answer, 'Before answer');
+    assert.equal((await repository.searchByToken('before-token')).length, 1);
+    assert.equal((await repository.searchByToken('after-token')).length, 0);
+    const versions = await repository.getVersions('learned', original.id);
+    assert.equal(versions.length, 1);
+    assert.equal(versions[0].versionId, 'collision-version');
+    assert.equal(versions[0].status, 'active');
+    assert.equal((await repository.getReviewProposals({ status: 'pending_review' })).length, 1);
+    assert.equal((await repository.getReviewProposals({ status: 'accepted' })).length, 0);
+  } finally {
+    if (cryptoDescriptor) Object.defineProperty(globalThis, 'crypto', cryptoDescriptor);
+    else Reflect.deleteProperty(globalThis, 'crypto');
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation review rollback test database deletion was blocked.'));
+    });
+  }
+});
+
 test('marks a changed generation review proposal stale without mutating its record or postings', async () => {
   const databaseName = `demi-generation-review-stale-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
