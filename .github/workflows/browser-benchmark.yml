@@ -52,6 +52,9 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install chromium
 
+      - name: Kiểm thử IndexedDB gốc của Chromium, migration và rollback
+        run: npm run test:indexeddb:browser
+
       - name: Verify pretrained multilingual embeddings with and without network access in Chromium
         run: npm run test:embedding:browser
 
