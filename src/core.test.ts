@@ -3106,6 +3106,15 @@ test('generation repository atomically replaces and deletes generation-scoped po
     assert.equal((await second.searchByToken('other-token')).length, 1);
     assert.equal((await second.searchByToken('fresh-token')).length, 0);
     assert.equal((await first.searchByToken('hello', { source: 'learned' })).length, 1);
+    assert.equal((await first.searchByAlias('greeting')).length, 0);
+    assert.equal((await first.searchByAlias('salutation')).length, 1);
+    assert.equal((await first.searchByVectorKey('vector-old')).length, 0);
+    assert.equal((await first.searchByVectorKey('vector-new')).length, 1);
+    assert.equal((await first.searchByPretrainedVectorKey('pretrained-old')).length, 0);
+    assert.equal((await first.searchByPretrainedVectorKey('pretrained-new')).length, 1);
+    assert.equal((await second.searchByAlias('salutation')).length, 0);
+    assert.equal((await second.searchByVectorKey('vector-new')).length, 0);
+    assert.equal((await second.searchByPretrainedVectorKey('pretrained-new')).length, 0);
 
     await first.putRecords([
       { id: 'a-pending', source: 'learned', tokens: ['approval-filter'], status: 'pending_review' },
