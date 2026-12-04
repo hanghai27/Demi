@@ -3194,6 +3194,16 @@ test('generation repository atomically replaces and deletes generation-scoped po
     assert.equal((await first.searchByToken('fresh')).length, 1);
     const queryPage = await first.getPage({ source: 'learned', query: 'fresh token', limit: 1 });
     assert.deepEqual(queryPage.records.map((record: Record<string, any>) => record.id), ['same-id']);
+    const compatibilityRecords = await first.getKnowledgeRecordsByIds(['same-id'], { source: 'learned' });
+    assert.deepEqual(compatibilityRecords.map((record: Record<string, any>) => record.id), ['same-id']);
+    assert.equal(await first.countKnowledgeRecords('learned'), 1);
+    const compatibilitySearch = await first.searchKnowledgeCandidates('fresh token', { source: 'learned' });
+    assert.deepEqual(compatibilitySearch.map((record: Record<string, any>) => record.id), ['same-id']);
+    const compatibilityPage = await first.getKnowledgePage({ source: 'learned', query: 'fresh token', limit: 1 });
+    assert.deepEqual(compatibilityPage.records.map((record: Record<string, any>) => record.id), ['same-id']);
+    const compatibilityList = await first.listKnowledgeRecords({ source: 'learned', query: 'fresh token', limit: 10 });
+    assert.deepEqual(compatibilityList.records.map((record: Record<string, any>) => record.id), ['same-id']);
+
     assert.equal((await second.searchByToken('other')).length, 1);
     assert.equal((await second.searchByToken('fresh')).length, 0);
     assert.equal((await first.searchByToken('hello', { source: 'learned' })).length, 1);
