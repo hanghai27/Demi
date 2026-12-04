@@ -3107,6 +3107,19 @@ test('generation repository atomically replaces and deletes generation-scoped po
     assert.equal((await second.searchByToken('fresh-token')).length, 0);
     assert.equal((await first.searchByToken('hello', { source: 'learned' })).length, 1);
 
+    await first.putRecords([
+      { id: 'a-pending', source: 'learned', tokens: ['approval-filter'], status: 'pending_review' },
+      { id: 'b-pending', source: 'learned', tokens: ['approval-filter'], status: 'rejected' },
+      { id: 'c-approved', source: 'learned', tokens: ['approval-filter'], status: 'approved' },
+      { id: 'd-approved', source: 'learned', tokens: ['approval-filter'], status: 'approved' },
+    ]);
+    assert.deepEqual(
+      (await first.searchByToken('approval-filter', { approvedOnly: true, limit: 1 }))
+        .map((record: { id: string }) => record.id),
+      ['c-approved'],
+      'approvedOnly must apply before the result limit, not after truncating postings',
+    );
+
     await first.deleteRecord('learned', 'same-id');
     assert.equal(await first.getRecord('learned', 'same-id'), null);
     assert.equal((await first.searchByToken('hello')).length, 0);
