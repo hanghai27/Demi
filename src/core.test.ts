@@ -3326,6 +3326,100 @@ test('generation checksum mismatch freezes writes and can be safely revalidated'
   }
 });
 
+test('legacy v13 knowledge migration resumes from a durable batch checkpoint', async () => {
+  const databaseName = `demi-legacy-generation-migration-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => {
+    const database = request.result;
+    const knowledge = database.createObjectStore('knowledge', {
+      keyPath: ['source', 'id'],
+    });
+    knowledge.createIndex('source', 'source', { unique: false });
+    database.createObjectStore('knowledgeVersions', {
+      keyPath: ['source', 'recordId', 'versionId'],
+    });
+    database.createObjectStore('knowledgeReviews', {
+      keyPath: 'proposalId',
+    });
+    database.createObjectStore('metadata', { keyPath: 'key' });
+    createGenerationStores({ database, transaction: request.transaction });
+  };
+  const database = await requestResult(request);
+  const lifecycle = new GenerationLifecycleManager(database, { batchSize: 1 });
+  const generationId = 'legacy-v13-checkpoint';
+  const legacyRecords = [
+    { source: 'learned', id: 'legacy-1', question: 'Legacy question one', answer: 'Legacy answer one', status: 'approved' },
+    { source: 'custom', id: 'legacy-2', question: 'Legacy question two', answer: 'Legacy answer two', status: 'approved' },
+    { source: 'pack', id: 'legacy-3', packId: 'starter', question: 'Legacy question three', answer: 'Legacy answer three', status: 'approved' },
+  ];
+  const legacyVersions = [
+    { source: 'learned', recordId: 'legacy-1', versionId: 'legacy-v1', content: { question: 'Legacy question one' }, status: 'active', createdAt: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-01T00:00:00.000Z' },
+    { source: 'custom', recordId: 'legacy-2', versionId: 'legacy-v2', content: { question: 'Legacy question two' }, status: 'active', createdAt: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-01T00:00:00.000Z' },
+  ];
+  const legacyReviews = [
+    { proposalId: 'legacy-review-1', source: 'learned', recordId: 'legacy-1', status: 'pending_review', originalRecord: legacyRecords[0], proposedRecord: { ...legacyRecords[0], answer: 'Proposed answer' }, basedOnVersionId: 'legacy-v1', createdAt: '2026-01-02T00:00:00.000Z' },
+  ];
+
+  try {
+    const seed = database.transaction(
+      ['knowledge', 'knowledgeVersions', 'knowledgeReviews'],
+      'readwrite',
+    );
+    const seedDone = transactionResult(seed);
+    for (const record of legacyRecords) seed.objectStore('knowledge').put(record);
+    for (const version of legacyVersions) seed.objectStore('knowledgeVersions').put(version);
+    for (const review of legacyReviews) seed.objectStore('knowledgeReviews').put(review);
+    await seedDone;
+
+    let interrupted = false;
+    await assert.rejects(
+      lifecycle.migrateLegacyKnowledgeSnapshot({
+        generationId,
+        sourceQuiesced: true,
+        onProgress: (progress) => {
+          if (!interrupted && progress.phase === 'records' && progress.copied === 1) {
+            interrupted = true;
+            throw new Error('Simulated tab close after durable migration checkpoint.');
+          }
+        },
+      }),
+      /simulated tab close/i,
+    );
+    assert.equal(interrupted, true);
+    assert.equal((await lifecycle.getManifest(generationId)).state, 'building');
+
+    const migrated = await lifecycle.migrateLegacyKnowledgeSnapshot({
+      generationId,
+      sourceQuiesced: true,
+    });
+    assert.equal(migrated.state, 'ready');
+    assert.equal(migrated.recordCount, 3);
+    assert.equal(migrated.versionCount, 2);
+    assert.equal(migrated.reviewCount, 1);
+
+    const repository = new GenerationKnowledgeRepository(database, generationId);
+    assert.equal(await repository.countRecords('learned'), 1);
+    assert.equal(await repository.countRecords('custom'), 1);
+    assert.equal(await repository.countRecords('pack'), 1);
+    assert.equal((await repository.getRecord('pack', 'starter:legacy-3')).question, 'Legacy question three');
+    assert.equal((await repository.getVersions('learned', 'legacy-1')).length, 1);
+    assert.equal((await repository.getReviewProposals({ status: 'pending_review' })).length, 1);
+
+    const pointerBeforeActivation = await lifecycle.getActiveGenerationId();
+    assert.equal(pointerBeforeActivation, null);
+    await lifecycle.activateGeneration(generationId);
+    assert.equal(await lifecycle.getActiveGenerationId(), generationId);
+  } finally {
+    database.close();
+    await new Promise((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Legacy migration test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation repository atomically replaces and deletes generation-scoped postings', async () => {
   const databaseName = `demi-generation-repository-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
