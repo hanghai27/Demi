@@ -712,14 +712,14 @@ try {
         (await generationTwo.getReviewProposals()).length !== 0) {
         throw new Error('Native generation history or review isolation failed.');
       }
-      const rejectedProposal = await generationOne.updateReviewStatus(
+      await generationOne.updateReviewStatus(
         'native-review-1',
         'rejected',
         { reviewedAt: '2026-01-03T00:00:00.000Z' }
       );
-      if (rejectedProposal.status !== 'rejected' ||
-        (await generationOne.getReviewProposals({ status: 'pending_review' })).length !== 0 ||
-        (await generationOne.getReviewProposals({ status: 'rejected' })).length !== 1) {
+      const rejectedProposals = await generationOne.getReviewProposals({ status: 'rejected' });
+      if (rejectedProposals.length !== 1 || rejectedProposals[0].status !== 'rejected' ||
+        (await generationOne.getReviewProposals({ status: 'pending_review' })).length !== 0) {
         throw new Error('Native generation review status transition failed.');
       }
 
