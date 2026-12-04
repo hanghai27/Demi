@@ -78,7 +78,7 @@ describe('mobile navigation accessibility', () => {
 
     const dialog = screen.getByRole('dialog', { name: 'Menu gợi ý câu hỏi' });
     expect(dialog).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Đóng thanh bên' })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Đóng thanh bên' })).toBeTruthy();
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: 'Menu gợi ý câu hỏi' })).toBeNull();
