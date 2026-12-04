@@ -2765,7 +2765,7 @@ test('builds unique deterministic postings for every generation index', () => {
     pretrainedVectorKeys: ['p/1'],
   }, { generationId: 'generation-A' });
 
-  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens].map((row) => row.key), [
+  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens].map((row: { key: string[] }) => row.key), [
     ['generation-A', 'hello', 'learned', 'item:1'],
     ['generation-A', 'world', 'learned', 'item:1'],
   ]);
@@ -2783,7 +2783,7 @@ test('keeps arbitrary Unicode and delimiters as distinct compound key parts', ()
     tokens: ['dấu|gạch', 'emoji-😀', '日本語'],
   }, { generationId: 'gen|一' });
 
-  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens].map((row) => row.key), [
+  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens].map((row: { key: string[] }) => row.key), [
     ['gen|一', 'dấu|gạch', 'custom', 'id|with|pipes'],
     ['gen|一', 'emoji-😀', 'custom', 'id|with|pipes'],
     ['gen|一', '日本語', 'custom', 'id|with|pipes'],
