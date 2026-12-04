@@ -677,13 +677,13 @@ export class GenerationKnowledgeRepository {
             versions.push(baseVersion);
           }
 
-          for (const version of versions) {
-            if (version.status === 'active') {
-              versionsStore.put({ ...version, status: 'superseded' });
-            }
-          }
-
           if (currentSignature !== nextSignature) {
+            for (const version of versions) {
+              if (version.status === 'active') {
+                versionsStore.put({ ...version, status: 'superseded' });
+              }
+            }
+
             versionsStore.add({
               generationId: this.generationId,
               source,
