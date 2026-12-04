@@ -87,6 +87,16 @@ async function runStep(name, label, operation, onProgress, timeoutMs, signal) {
   }
 }
 
+/**
+ * @param {{
+ *   knowledgeData: { qaData: unknown[] },
+ *   baseDataSignature: string,
+ *   searchClient: ReturnType<typeof createKnowledgeSearchClient>,
+ *   onProgress?: (progress: { name: string, label: string, status: string }) => void,
+ *   timeoutMs?: number,
+ *   signal?: AbortSignal,
+ * }} options
+ */
 export async function initializeDemi({
   knowledgeData,
   baseDataSignature,
