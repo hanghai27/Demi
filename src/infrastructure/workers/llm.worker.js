@@ -1,5 +1,6 @@
 import {
   DEFAULT_LLM_MODEL,
+  LEGACY_LLM_MODELS,
   LLM_MODEL_CATALOG,
   LLM_CONTEXT_MESSAGE_LIMIT,
   LLM_SYSTEM_PROMPT,
@@ -572,25 +573,38 @@ self.addEventListener('message', async (event) => {
         await unload();
       }
 
-      const dtypes = await getAvailableDtypes(modelId, {
-        revision: model.revision,
-      }).catch(() => ['q4f16', 'q4', 'q8', 'int8']);
-      const variants = dtypes.length ? dtypes : [null];
+      const cleanupTargets = [
+        {
+          id: modelId,
+          revision: model.revision,
+          dtypes: await getAvailableDtypes(modelId, {
+            revision: model.revision,
+          }).catch(() => ['q4f16', 'q4', 'q8', 'int8']),
+        },
+        ...LEGACY_LLM_MODELS,
+      ];
       const results = [];
-      for (const dtype of variants) {
-        results.push(await ModelRegistry.clear_pipeline_cache(
-          'text-generation',
-          modelId,
-          { ...(dtype ? { dtype } : {}), revision: model.revision }
-        ));
+      for (const target of cleanupTargets) {
+        const variants = target.dtypes?.length ? target.dtypes : [null];
+        for (const dtype of variants) {
+          results.push({
+            modelId: target.id,
+            result: await ModelRegistry.clear_pipeline_cache(
+              'text-generation',
+              target.id,
+              { ...(dtype ? { dtype } : {}), revision: target.revision }
+            ),
+          });
+        }
       }
 
       send(requestId, {
         type: 'cache-removed',
         result: {
+          modelsProcessed: cleanupTargets.length,
           variants: results.length,
           filesDeleted: results.reduce(
-            (sum, item) => sum + (item.filesDeleted || 0),
+            (sum, item) => sum + (item.result.filesDeleted || 0),
             0
           ),
           details: results,

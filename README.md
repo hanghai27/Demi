@@ -24,7 +24,7 @@ Demi là ứng dụng trợ lý AI chạy trực tiếp trong trình duyệt. �
 - Hội thoại đa ngôn ngữ; dữ liệu mẫu hướng đến các tác vụ tổng quát.
 - Chuẩn hóa Unicode, tìm kiếm không phân biệt dấu Latin, token Unicode, n-gram và xếp hạng ứng viên.
 - Tìm kiếm lai bằng chỉ mục văn bản và embedding pretrained tùy chọn; có đường dự phòng khi mô hình ngữ nghĩa không sẵn sàng.
-- Mô hình Qwen3 0.6B ONNX tùy chọn thông qua Transformers.js, chạy trong Web Worker riêng.
+- Mô hình Qwen2.5 0.5B Instruct ONNX tùy chọn thông qua Transformers.js, chạy trong Web Worker riêng.
 - Ưu tiên WebGPU khi thiết bị hỗ trợ; có thể dùng WASM làm phương án thay thế.
 - Phản hồi dạng streaming, dừng sinh văn bản, giới hạn lịch sử hội thoại và giải phóng mô hình khi không hoạt động.
 - Dạy kiến thức bằng lệnh `/learn`, quản lý phiên bản và rà soát nội dung xung đột.
@@ -213,7 +213,7 @@ IndexedDB là kho dữ liệu chính cho kiến thức đóng gói, tùy chỉnh
 
 Demi tách riêng mô hình sinh văn bản và mô hình embedding:
 
-- **Mô hình hội thoại:** Qwen3 0.6B ONNX, tải khi người dùng yêu cầu và chạy trong worker.
+- **Mô hình hội thoại:** `onnx-community/Qwen2.5-0.5B-Instruct`, tải khi người dùng yêu cầu và chạy trong worker.
 - **Mô hình tìm kiếm:** embedding đa ngôn ngữ pretrained, dùng để lập chỉ mục và truy xuất ngữ nghĩa.
 - Gỡ mô hình hội thoại không đồng nghĩa gỡ embedding hoặc xóa kiến thức.
 - Lần đầu tải tài nguyên có thể cần kết nối mạng; trình duyệt có thể tái sử dụng cache ở những lần sau.

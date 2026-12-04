@@ -1,12 +1,21 @@
-const DEFAULT_MODEL_ID = 'onnx-community/Qwen3-0.6B-ONNX';
-const DEFAULT_MODEL_REVISION = 'a7b503b1c3f7e98e8f80b6d565f47807a5007d9c';
+const DEFAULT_MODEL_ID = 'onnx-community/Qwen2.5-0.5B-Instruct';
+const DEFAULT_MODEL_REVISION = '22942cb';
+
+// Cache cleanup only: this model is no longer offered or loadable by Demi.
+export const LEGACY_LLM_MODELS = Object.freeze([
+  Object.freeze({
+    id: 'onnx-community/Qwen3-0.6B-ONNX',
+    revision: 'a7b503b1c3f7e98e8f80b6d565f47807a5007d9c',
+    dtypes: Object.freeze(['q4f16', 'q4', 'q8', 'int8']),
+  }),
+]);
 
 const defaultModel = Object.freeze({
   id: DEFAULT_MODEL_ID,
-  label: 'Qwen3 0.6B · q4 (WebGPU/WASM)',
+  label: 'Qwen2.5 0.5B Instruct · q4 (WebGPU/WASM)',
   description:
-    'Mô hình Qwen3 thế hệ mới siêu nhẹ (khoảng 450–600 MB), tối ưu tiếng Việt và tiết kiệm bộ nhớ trình duyệt. ' +
-    'Ưu tiên WebGPU và tự động chuyển sang WASM (q4) nếu WebGPU không khả dụng.',
+    'Mô hình hướng dẫn Qwen2.5 0.5B dạng ONNX cho Transformers.js. ' +
+    'Ưu tiên WebGPU với q4f16 khi tương thích và tự động chuyển sang WASM/q4 khi cần.',
   maxNewTokens: 512,
   revision: DEFAULT_MODEL_REVISION,
   artifactFormat: 'onnx',
@@ -21,10 +30,10 @@ const defaultModel = Object.freeze({
   license: 'Apache-2.0 for the base model; the ONNX artifact repository does not declare a separate license.',
   provenance: Object.freeze({
     artifactRepository: DEFAULT_MODEL_ID,
-    sourceModel: 'Qwen/Qwen3-0.6B',
-    sourceRevisionObserved: 'a7b503b1c3f7e98e8f80b6d565f47807a5007d9c',
+    sourceModel: 'Qwen/Qwen2.5-0.5B-Instruct',
+    sourceRevisionObserved: '22942cb',
     conversion:
-      'ONNX artifacts from onnx-community; compatible with Transformers.js WebGPU/WASM pipelines.',
+      'ONNX artifacts from onnx-community; compatible with Transformers.js text-generation pipelines.',
   }),
 });
 
