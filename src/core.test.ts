@@ -4108,6 +4108,6 @@ test('uses the pinned Qwen2.5 Instruct model and clears the retired Qwen3 cache'
   assert.match(catalog, /onnx-community\/Qwen3-0\.6B-ONNX/);
   assert.match(worker, /\.\.\.LEGACY_LLM_MODELS/);
   assert.match(worker, /clear_pipeline_cache/);
-  assert.match(learningFeature, /Gỡ cache Qwen3-0\\.6B cũ cùng mô hình hội thoại hiện tại/);
+  assert.equal(learningFeature.includes('Gỡ cache Qwen3-0.6B cũ cùng mô hình hội thoại hiện tại'), true);
   assert.match(learningFeature, /Gỡ model \+ cache Qwen3 cũ/);
 });
