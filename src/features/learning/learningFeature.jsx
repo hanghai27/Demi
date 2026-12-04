@@ -138,6 +138,17 @@ export default function LearningManager({
     error: '',
   });
   const pageRequestRef = useRef(0);
+  const legacyItemKeysRef = useRef(new WeakMap());
+  const legacyItemKeySequenceRef = useRef(0);
+  const getLegacyItemKey = (item, prefix) => {
+    if (!item || typeof item !== 'object') return `${prefix}-${String(item)}`;
+    let key = legacyItemKeysRef.current.get(item);
+    if (!key) {
+      key = `${prefix}-${++legacyItemKeySequenceRef.current}`;
+      legacyItemKeysRef.current.set(item, key);
+    }
+    return key;
+  };
   const [versionRecords, setVersionRecords] = useState({});
   const [versionLoading, setVersionLoading] = useState({});
   const [versionErrors, setVersionErrors] = useState({});
@@ -699,9 +710,9 @@ export default function LearningManager({
           {tab === 'unknown' && (
             <div className="space-y-3">
               {unknown.length ? (
-                unknown.map((item, index) => (
+                unknown.map((item) => (
                   <article
-                    key={`${item.question}-${index}`}
+                    key={getLegacyItemKey(item, 'unknown')}
                     className="rounded-xl border bg-white p-4"
                   >
                     <p className="font-medium text-slate-800">{item.question}</p>
@@ -737,7 +748,7 @@ export default function LearningManager({
               {history.length ? (
                 history.map((item, index) => (
                   <article
-                    key={`${item.at || item.id || 'history'}-${index}`}
+                    key={getLegacyItemKey(item, 'history')}
                     className="rounded-xl border bg-white p-4"
                   >
                     <div className="flex items-center justify-between gap-3">
