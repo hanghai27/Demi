@@ -62,7 +62,6 @@ jobs:
         env:
           DEMI_BENCHMARK_RECORDS: ${{ inputs.records || '1000000' }}
           DEMI_BENCHMARK_BACKUP: ${{ inputs.backup_restore && '1' || '0' }}
-        env:
           DEMI_BENCHMARK_REPETITIONS: '3'
         run: node scripts/run-browser-benchmark-series.mjs
 
