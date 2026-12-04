@@ -301,6 +301,14 @@ function createKnowledgeVersion(record, source, {
   };
 }
 
+function getNextVersionTimestamp(versions) {
+  const latestTimestamp = versions.reduce((latest, version) => {
+    const timestamp = Date.parse(version.recordedAt || '');
+    return Number.isFinite(timestamp) ? Math.max(latest, timestamp) : latest;
+  }, 0);
+  return new Date(Math.max(Date.now(), latestTimestamp + 1)).toISOString();
+}
+
 function queueVersionChange(versionStore, existingVersions, current, next, source) {
   const currentSignature = current ? JSON.stringify(versionSnapshot(current)) : null;
   const nextContent = versionSnapshot(next);
@@ -310,7 +318,10 @@ function queueVersionChange(versionStore, existingVersions, current, next, sourc
     : null;
 
   if (current && !baseVersion) {
-    baseVersion = createKnowledgeVersion(current, source, { status: 'superseded' });
+    baseVersion = createKnowledgeVersion(current, source, {
+      status: 'superseded',
+      recordedAt: getNextVersionTimestamp(existingVersions),
+    });
     versionStore.put(baseVersion);
     existingVersions.push(baseVersion);
   }
@@ -321,15 +332,9 @@ function queueVersionChange(versionStore, existingVersions, current, next, sourc
       versionStore.put({ ...version, status: 'superseded' });
     }
   }
-  const latestRecordedAt = existingVersions.reduce((latest, version) => {
-    const timestamp = Date.parse(version.recordedAt || '');
-    return Number.isFinite(timestamp) ? Math.max(latest, timestamp) : latest;
-  }, 0);
-  const nextRecordedAt = new Date(Math.max(Date.now(), latestRecordedAt + 1)).toISOString();
-
   versionStore.put(createKnowledgeVersion(next, source, {
     basedOnVersionId: baseVersion?.versionId,
-    recordedAt: nextRecordedAt,
+    recordedAt: getNextVersionTimestamp(existingVersions),
   }));
 }
 
