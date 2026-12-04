@@ -71,6 +71,7 @@ async function runBrowserBenchmark(index, label) {
         if (includeBackupRestore &&
             (report.backup?.restoredKnowledgeCount !== records ||
              report.backup?.restoredRecords !== records ||
+             !/^[a-f0-9]{64}$/.test(report.backup?.rootChecksum || '') ||
              !Number.isFinite(report.backup?.exportBytes) || report.backup.exportBytes <= 0)) {
           throw new Error(`Benchmark ${label} did not verify the restored record count and non-empty backup stream.`);
         }
@@ -172,6 +173,16 @@ const summary = {
     restore: metric((item) => item.report.backup?.restoreMs),
   },
   recordsPerSecond: metric((item) => item.report.recordsPerSecond),
+  memoryBytes: {
+    jsHeapBefore: metric((item) => item.report.memory?.beforeBytes),
+    jsHeapAfter: metric((item) => item.report.memory?.afterBytes),
+  },
+  backupIntegrity: includeBackupRestore ? {
+    rootChecksums: samples.map(({ report }) => report.backup?.rootChecksum ?? null),
+    allChecksumsValid: samples.every(({ report }) =>
+      /^[a-f0-9]{64}$/.test(report.backup?.rootChecksum || '')
+    ),
+  } : null,
   runs: [
     ...completed.map(({ label, filename }) => ({ label, filename, measured: false })),
     ...samples.map(({ label, filename }) => ({ label, filename, measured: true })),
