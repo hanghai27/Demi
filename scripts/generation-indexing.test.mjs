@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   buildGenerationIndexRows,
-  getGenerationRecordIndexPrefix,
+  getGenerationRecordIndexKey,
   GENERATION_INDEX_STORES,
 } from '../src/infrastructure/database/generationIndexing.js';
 
@@ -70,7 +70,7 @@ test('ignores malformed optional index arrays but rejects invalid identity', () 
 });
 
 test('returns the compound-key prefix for record-scoped cleanup', () => {
-  assert.deepEqual(getGenerationRecordIndexPrefix({
+  assert.deepEqual(getGenerationRecordIndexKey({
     generationId: 'g1',
     source: 'pack',
     recordId: 'pack:record',
