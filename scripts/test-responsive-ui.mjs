@@ -57,12 +57,12 @@ try {
     await page.getByRole('heading', { name: 'Trợ lý AI đa lĩnh vực - Demi' }).waitFor();
 
     const dimensions = await page.evaluate(() => ({
-      viewport: window.innerWidth,
-      document: document.documentElement.scrollWidth,
-      body: document.body.scrollWidth,
-      main: document.querySelector('main')?.scrollWidth ?? 0,
-      mainClient: document.querySelector('main')?.clientWidth ?? 0,
-      composer: document.querySelector('#chat-message-input')?.getBoundingClientRect().toJSON(),
+      viewport: globalThis.window.innerWidth,
+      document: globalThis.document.documentElement.scrollWidth,
+      body: globalThis.document.body.scrollWidth,
+      main: globalThis.document.querySelector('main')?.scrollWidth ?? 0,
+      mainClient: globalThis.document.querySelector('main')?.clientWidth ?? 0,
+      composer: globalThis.document.querySelector('#chat-message-input')?.getBoundingClientRect().toJSON(),
     }));
     assert.ok(dimensions.document <= dimensions.viewport, `Tràn ngang tài liệu ở ${width}px: ${JSON.stringify(dimensions)}`);
     assert.ok(dimensions.body <= dimensions.viewport, `Tràn ngang body ở ${width}px: ${JSON.stringify(dimensions)}`);
