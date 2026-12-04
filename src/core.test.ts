@@ -3159,6 +3159,70 @@ test('generation repository atomically replaces and deletes generation-scoped po
   }
 });
 
+test('generation repository pins counts and paginated reads to one generation snapshot', async () => {
+  const databaseName = `demi-generation-pages-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const first = new GenerationKnowledgeRepository(database, 'page-g1');
+    const second = new GenerationKnowledgeRepository(database, 'page-g2');
+    await first.putRecords([
+      { id: 'a', source: 'learned', answer: 'A', status: 'approved' },
+      { id: 'b', source: 'learned', answer: 'B', status: 'pending_review' },
+      { id: 'c', source: 'learned', answer: 'C', status: 'approved' },
+      { id: 'd', source: 'custom', answer: 'D', status: 'approved' },
+    ]);
+    await second.putRecords([
+      { id: 'a', source: 'learned', answer: 'other generation', status: 'approved' },
+    ]);
+
+    assert.equal(await first.countRecords(), 4);
+    assert.equal(await first.countRecords('learned'), 3);
+    assert.equal(await first.countRecords('custom'), 1);
+    assert.equal(await second.countRecords(), 1);
+
+    const page1 = await first.getPage({ source: 'learned', limit: 1 });
+    assert.deepEqual(page1.records.map((record: { id: string }) => record.id), ['a']);
+    assert.equal(page1.nextCursor, 'a');
+    assert.equal(page1.hasMore, true);
+    assert.equal(page1.generationId, 'page-g1');
+
+    const page2 = await first.getPage({
+      source: 'learned',
+      afterId: page1.nextCursor,
+      limit: 1,
+    });
+    assert.deepEqual(page2.records.map((record: { id: string }) => record.id), ['c']);
+    assert.equal(page2.hasMore, false);
+    assert.equal(page2.nextCursor, null);
+
+    const allStatuses = await first.getPage({
+      source: 'learned',
+      limit: 3,
+      approvedOnly: false,
+    });
+    assert.deepEqual(allStatuses.records.map((record: { id: string }) => record.id), ['a', 'b', 'c']);
+
+    const listed = await first.listRecords({ source: 'learned', offset: 1, limit: 1 });
+    assert.deepEqual(listed.records.map((record: { id: string }) => record.id), ['c']);
+    assert.equal(listed.total, 2);
+    assert.equal(listed.hasMore, false);
+    assert.equal(listed.generationId, 'page-g1');
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation paging test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation repository replaces sources and packs with atomic postings and version transitions', async () => {
   const databaseName = `demi-generation-replacement-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
