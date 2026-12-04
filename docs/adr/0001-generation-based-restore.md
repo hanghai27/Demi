@@ -22,8 +22,10 @@ side-by-side browser benchmarks and recovery tests. The target design is:
 
 1. Add a generation-record store with compound key
    `[generationId, source, id]` and indexes that preserve the existing query shapes:
-   `[generationId, source]`, `[generationId, normalizedQuestion]`, tokens,
-   aliases, vector keys, category, pack, and status.
+   `[generationId, source]`, `[generationId, normalizedQuestion]`, category,
+   pack, and status. Existing multi-entry token/alias/vector lookup families must
+   use generation-scoped inverted stores or another IndexedDB-valid design; see
+   "IndexedDB index constraint" below.
 2. Store a single active-generation pointer in metadata. Every read obtains the
    pointer and scopes its query to that generation. Every write targets the active
    generation; migration must prevent writes from being lost while copying v13 data.
@@ -166,8 +168,9 @@ A future generation layer is not complete until every row has a parity test.
   the snapshot is still valid; otherwise abort/restart or finish against the retained
   generation according to a documented lease policy.
 - A compound generation key must preserve the current source and record identity:
-  `[generationId, source, id]`. All current indexes must gain a leading
-  `generationId` component or be replaced with equivalent generation-scoped indexes.
+  `[generationId, source, id]`. Scalar indexes can use compound generation-prefixed
+  key paths. Multi-entry indexes cannot use compound key paths and must be replaced
+  with IndexedDB-valid generation-scoped lookup structures.
 - History and review stores cannot remain implicitly global if rollback is expected to
   restore a complete logical snapshot. The schema design must specify retention,
   uniqueness, and lookup behavior for both stores before implementation.
