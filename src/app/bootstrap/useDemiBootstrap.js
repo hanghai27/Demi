@@ -328,7 +328,7 @@ export function useDemiBootstrap({
       }
     };
     // Loại bỏ onInitialized, onFailure khỏi dependency array vì đã dùng ref
-  }, [bootstrapKey, indexReadyRef, searchClientRef]);
+  }, [baseDataSignature, bootstrapKey, indexReadyRef, knowledgeData, searchClientRef]);
 
   const retryBootstrap = useCallback(() => {
     setBootstrapAttempt((attempt) => attempt + 1);
