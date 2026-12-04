@@ -298,6 +298,7 @@ try {
         restoreMs: Number(restoreMs.toFixed(2)),
         restoredRecords: staged.records,
         restoredKnowledgeCount: await db.countKnowledgeRecords('learned'),
+        rootChecksum: staged.rootChecksum,
       };
     }
 
