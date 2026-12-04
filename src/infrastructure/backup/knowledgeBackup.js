@@ -591,7 +591,7 @@ export async function commitStagedKnowledgeRestore(restoreId, {
         // per record. The clear+insert still runs inside this single atomic transaction.
         const firstRange = IDBKeyRange.bound(
           [restoreId, '', ''],
-          [restoreId, '\\uffff', '\\uffff']
+          [restoreId, '\uffff', '\uffff']
         );
         const readNextBatch = (range) => {
           const batchRequest = staging.getAll(range, 1000);
