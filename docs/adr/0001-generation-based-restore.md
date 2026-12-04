@@ -92,3 +92,50 @@ Collect baseline and candidate reports first. Enable generation activation only 
 all acceptance tests pass. Keep the existing atomic restore path as a fallback for
 at least one release cycle. No performance claim is valid until the report is attached
 to the exact commit under test.
+## Verified implementation inventory (2026-12-04)
+
+The branch inventory confirms that this is a storage-wide migration, not a
+restore-only optimization:
+
+- `knowledge` is schema-v13 with key path `[source, id]`. The current indexes
+  include `source`, `normalizedQuestionSource`, `normalizedAliases`, `tokens`,
+  `sourceTokenIds`, `vectorKeys`, `pretrainedVectorKeys`, `categoryId`,
+  `packId`, and `status`. A generation store must recreate every index used
+  by search, pagination, filtering, and pack operations.
+- `knowledgeDatabase.js` owns the direct record access paths:
+  `putKnowledgeRecords`, `putKnowledgeRecord`, `getKnowledgeRecordsByIds`,
+  `replaceKnowledgeSource`, `replaceKnowledgePack`, `removeKnowledgePack`,
+  `deleteKnowledgeRecord`, review acceptance, pretrained-vector rebuild/clear,
+  hybrid/vector search, candidate search, page/list/count APIs, and database
+  deletion. All must share one generation-aware transaction helper; changing
+  only backup restore would leave reads and writes inconsistent.
+- Search and UI paths use indexed `getAll`, `count`, and cursors. In particular,
+  source-token pagination and source/pack cursors must bind the generation in
+  their key ranges. A page cursor must carry or be scoped to the generation
+  snapshot so a page sequence cannot cross an activation.
+- `repositories.js` exposes paged reads and writes but also materializes complete
+  custom/learned lists through `getAllCustomKnowledge` and
+  `getAllLearnedKnowledge`. Those consumers must be checked before claiming
+  end-to-end streaming behavior.
+- Restore currently commits across `knowledge`, `knowledgeVersions`,
+  `knowledgeReviews`, `restoreStaging`, and `metadata` in one transaction.
+  It verifies the staged count, merges history/review records, clears selected
+  sources, writes replacement records, and removes staging rows. Generation
+  activation must preserve the current replaceSources semantics and history
+  merge/retention behavior; moving only knowledge rows would be incorrect.
+- Version records use key path `[source, recordId, versionId]`; review records
+  use `proposalId`. They are currently global rather than generation-scoped.
+  Their relationship to a generation must be explicitly designed before a
+  pointer swap can safely represent a complete knowledge snapshot.
+- Legacy migration currently writes directly to the active v13 `knowledge`
+  store through repository APIs. A new migration must coordinate this import
+  and every mutation path with the generation copy (serialized writes or
+  verified dual-write), rather than copying a moving target.
+
+### Implementation gate
+
+No generation store, active pointer, or changed restore behavior is implemented
+by this inventory commit. The next implementation unit should first introduce
+a generation-aware database access layer with parity tests for the APIs above,
+while leaving v13 reads and the existing atomic restore path intact. Only after
+that parity layer passes should restore staging target an inactive generation.
