@@ -38,6 +38,7 @@ export default function App() {
   const [exportReview, setExportReview] = useState(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const closeMobileSidebar = useCallback(() => setMobileSidebarOpen(false), []);
+  const openMobileSidebar = useCallback(() => setMobileSidebarOpen(true), []);
 
   const knowledgeImportInputRef = useRef(null);
   const backupImportInputRef = useRef(null);
@@ -373,7 +374,7 @@ export default function App() {
         onInputDraftChange={setInputDraft}
         onStopGenerating={stopStreamingCleanly}
         onClearHistory={handleClearHistory}
-        onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+        onOpenMobileSidebar={openMobileSidebar}
         onImportKnowledge={handleImportButtonClick}
         onImportKnowledgePack={handleKnowledgePackImportButtonClick}
         onExportKnowledge={handleExportButtonClick}
