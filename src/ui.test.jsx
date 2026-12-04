@@ -176,9 +176,8 @@ describe('learning manager interactions', () => {
       />
     );
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'IndexedDB tạm thời không khả dụng.'
-    );
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('IndexedDB tạm thời không khả dụng.');
   });
 
   it('removes the embedding model only after confirmation', () => {
