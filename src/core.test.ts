@@ -3159,6 +3159,94 @@ test('generation repository atomically replaces and deletes generation-scoped po
   }
 });
 
+test('generation pretrained vector search ranks quantized embeddings by source and score', async () => {
+  const databaseName = `demi-generation-pretrained-search-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'pretrained-search-g1');
+    const queryVector = new Float32Array(PRETRAINED_EMBEDDING_DIMENSIONS);
+    queryVector[0] = 1;
+    const unrelatedVector = new Float32Array(PRETRAINED_EMBEDDING_DIMENSIONS);
+    unrelatedVector[1] = 1;
+    const queryKeys = pretrainedEmbeddingKeys(queryVector);
+    await repository.putRecords([
+      {
+        id: 'pretrained-learned',
+        source: 'learned',
+        question: 'matching learned',
+        answer: 'same semantic vector',
+        pretrainedEmbedding: quantizePretrainedEmbedding(queryVector),
+        pretrainedVectorKeys: queryKeys,
+        status: 'approved',
+      },
+      {
+        id: 'pretrained-custom',
+        source: 'custom',
+        question: 'matching custom',
+        answer: 'same semantic vector',
+        pretrainedEmbedding: quantizePretrainedEmbedding(queryVector),
+        pretrainedVectorKeys: queryKeys,
+        status: 'approved',
+      },
+      {
+        id: 'pretrained-pending',
+        source: 'learned',
+        question: 'pending match',
+        answer: 'not approved',
+        pretrainedEmbedding: quantizePretrainedEmbedding(queryVector),
+        pretrainedVectorKeys: queryKeys,
+        status: 'pending_review',
+      },
+      {
+        id: 'pretrained-low-score',
+        source: 'learned',
+        question: 'unrelated',
+        answer: 'orthogonal embedding',
+        pretrainedEmbedding: quantizePretrainedEmbedding(unrelatedVector),
+        pretrainedVectorKeys: queryKeys,
+        status: 'approved',
+      },
+    ]);
+
+    const results = await repository.searchPretrainedVectors(queryVector, {
+      limit: 10,
+      candidateLimit: 20,
+      minScore: 0.99,
+    });
+    assert.deepEqual(results.map((item: { record: Record<string, any> }) => item.record.id), [
+      'pretrained-custom',
+      'pretrained-learned',
+    ]);
+    assert.ok(results.every((item: { score: number }) => item.score >= 0.99));
+
+    const learnedOnly = await repository.searchPretrainedVectors(queryVector, {
+      source: 'learned',
+      limit: 10,
+      minScore: 0.99,
+    });
+    assert.deepEqual(learnedOnly.map((item: { record: Record<string, any> }) => item.record.id), [
+      'pretrained-learned',
+    ]);
+    await assert.rejects(
+      repository.searchPretrainedVectors(new Float32Array(32)),
+      /vector/i,
+    );
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation pretrained search test database deletion was blocked.'));
+    });
+  }
+});
+
 test('generation offline vector search ranks indexed candidates and applies source and score filters', async () => {
   const databaseName = `demi-generation-vector-search-${Date.now()}-${Math.random()}`;
   const request = indexedDB.open(databaseName, 1);
