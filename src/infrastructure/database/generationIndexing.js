@@ -925,7 +925,7 @@ export class GenerationKnowledgeRepository {
     const unique = new Map();
     for (const record of groups.flat()) {
       if (!record || record.status !== 'approved' || (source && record.source !== source)) continue;
-      unique.set(record.source + '\\u0000' + record.id, record);
+      unique.set(JSON.stringify([record.source, record.id]), record);
     }
 
     return [...unique.values()]
