@@ -87,14 +87,11 @@ try {
       });
       assert.equal(focusTrapResult, true, 'Menu di động phải có các phần tử nhận focus.');
       await page.keyboard.press('Tab');
-      assert.equal(
-        await page.evaluate(() => {
-          const dialog = document.querySelector('[role="dialog"][aria-label="Menu gợi ý câu hỏi"]');
-          return document.activeElement === dialog?.querySelector('div.relative button');
-        }),
-        true,
-        'Focus phải quay về đầu menu khi Tab tại phần tử cuối.'
-      );
+      const focusWrapped = await page.evaluate(() => {
+        const dialog = document.querySelector('[role="dialog"][aria-label="Menu gợi ý câu hỏi"]');
+        return document.activeElement === dialog?.querySelector('div.relative button');
+      });
+      assert.equal(focusWrapped, true, 'Focus phải quay về đầu menu khi Tab tại phần tử cuối.');
 
       await page.keyboard.press('Escape');
       await mobileDialog.waitFor({ state: 'detached' });
