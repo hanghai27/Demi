@@ -84,19 +84,18 @@ npx playwright install chromium
 npm run check:release
 ```
 
-Lệnh `npm run check:release` thực hiện toàn bộ unit test, lint, kiểm tra kiểu,
-dọn bản build cũ, tạo bản build sản xuất và kiểm thử giao diện bằng Chromium
-thật ở các kích thước điện thoại, máy tính bảng và PC.
+Lệnh `npm run check:release` thực hiện unit test, lint, kiểm tra kiểu,
+dọn bản build cũ, tạo bản build sản xuất, kiểm thử giao diện responsive bằng
+Chromium thật, kiểm thử IndexedDB (migration/restore/rollback) và kiểm tra
+embedding pretrained ở cả chế độ có mạng lẫn ngoại tuyến.
 
-Workflow GitHub Actions trên nhánh `release/**` có thể được chạy thủ công
-từ thẻ Actions để xác minh lại đúng mã nguồn phát hành. Workflow PR tự động
-chạy kiểm thử mã nguồn, giao diện Chromium và IndexedDB thật, bao gồm staging,
-commit và rollback.
+Workflow GitHub Actions trên nhánh `release/**` xác minh mã nguồn phát hành.
+Workflow PR tự động chạy kiểm thử mã nguồn, giao diện Chromium, IndexedDB thật
+và embedding pretrained trên đúng commit đang được đề xuất.
 
-Các bài kiểm thử embedding, benchmark một triệu bản ghi và stress test
-backup/restore vẫn được tách riêng vì có thể tải mô hình, dùng nhiều RAM,
-dung lượng lưu trữ và thời gian. Chỉ công bố kết quả sau khi workflow tương
-ứng hoàn tất trên đúng commit.
+Benchmark một triệu bản ghi và stress test backup/restore vẫn được tách riêng
+vì có thể dùng nhiều RAM, dung lượng lưu trữ và thời gian. Chỉ công bố kết quả
+sau khi workflow tương ứng hoàn tất trên đúng commit.
 
 ## Các lệnh phát triển và kiểm tra
 
