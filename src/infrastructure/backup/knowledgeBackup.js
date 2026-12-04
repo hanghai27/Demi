@@ -193,20 +193,30 @@ async function putStagedBatch(database, restoreId, startIndex, records) {
   const transaction = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readwrite');
   const done = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
-  records.forEach((record, index) => store.add({
-    restoreId,
-    source: record.source,
-    id: record.id,
-    index: startIndex + index,
-    record,
-  }));
+  let requestError = null;
+  records.forEach((record, index) => {
+    const request = store.add({
+      restoreId,
+      source: record.source,
+      id: record.id,
+      index: startIndex + index,
+      record,
+    });
+    request.onerror = () => {
+      requestError ||= request.error;
+    };
+  });
   try {
     await done;
   } catch (error) {
-    if (error?.name === 'ConstraintError') {
-      throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.', { cause: error });
+    const cause = requestError || error;
+    if (cause?.name === 'ConstraintError') {
+      throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.', { cause });
     }
-    throw error;
+    if (cause?.name === 'QuotaExceededError') {
+      throw new Error('Không đủ dung lượng IndexedDB để staging backup.', { cause });
+    }
+    throw cause;
   }
 }
 
