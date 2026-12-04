@@ -211,10 +211,10 @@ async function putStagedBatch(database, restoreId, startIndex, records) {
   } catch (error) {
     const cause = requestError || error;
     if (cause?.name === 'ConstraintError') {
-      throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.', { cause });
+      throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.', { cause: error });
     }
     if (cause?.name === 'QuotaExceededError') {
-      throw new Error('Không đủ dung lượng IndexedDB để staging backup.', { cause });
+      throw new Error('Không đủ dung lượng IndexedDB để staging backup.', { cause: error });
     }
     throw cause;
   }
