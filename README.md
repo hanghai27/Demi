@@ -119,106 +119,66 @@ Lần đầu tải model cần kết nối mạng. Dung lượng thực tế ph�
 
 Workflow GitHub Actions nằm trong `.github/workflows`. Chỉ merge khi lint, test, typecheck, build và các kiểm thử liên quan đã hoàn tất thành công. Job benchmark Chromium và kiểm thử embedding trình duyệt được giữ riêng trong workflow; chúng có thể tải model hoặc tạo dữ liệu tổng hợp lớn.
 
-## Architecture and data safety
+## Kiến trúc và an toàn dữ liệu
 
-Demi is a browser-based, multilingual assistant. It combines local knowledge
-retrieval with optional on-device text generation. It is not a foundation-model
-training system, and broad answer quality has not been established by the
-presence of a small local model.
+Demi là trợ lý AI đa ngôn ngữ chạy trực tiếp trong trình duyệt. Ứng dụng kết hợp tìm kiếm kho kiến thức cục bộ với khả năng sinh văn bản tùy chọn trên thiết bị. Demi không phải hệ thống huấn luyện mô hình nền tảng; việc tích hợp một mô hình nhỏ không đồng nghĩa chất lượng trả lời tổng quát đã được bảo đảm.
 
-### Application structure
+### Cấu trúc ứng dụng
 
-- `src/app/main.tsx` mounts the app and `src/app/App.jsx` composes the main UI.
-  Bootstrap and initialization live in `src/app/bootstrap/`.
-- `src/features/` contains chat, learning, knowledge, model-runtime and backup
-  workflows. Chat runtime and chat UI are consolidated by feature; knowledge
-  import/export orchestration lives with knowledge-pack validation, backup UI
-  orchestration lives with backup services, and learning UI/state management
-  share a feature module.
-- `src/engines/retrieval/`, `src/engines/learning/` and `src/engines/llm/`
-  contain matching/embedding, `/learn` rules and supported model metadata.
-- `src/infrastructure/database/` owns IndexedDB access, schema upgrades and
-  repositories. `src/infrastructure/backup/` handles streaming/staged restore.
-- `src/infrastructure/workers/` contains worker entrypoints and their clients.
-  Worker clients and worker entrypoints remain separate modules.
-- `src/utils/` contains shared text normalization, JSON download handling and
-  legacy chat/local-storage compatibility helpers.
-- There are no shared React providers or cross-feature hooks; provider and
-  shared-component directories are intentionally not populated with placeholders.
+- `src/app/main.tsx` khởi chạy ứng dụng; `src/app/App.jsx` kết hợp các thành phần giao diện. Quy trình khởi tạo nằm trong `src/app/bootstrap/`.
+- `src/features/` chứa các luồng chat, học tập, quản lý kiến thức, mô hình AI và sao lưu/khôi phục. Mỗi tính năng quản lý giao diện và nghiệp vụ thuộc phạm vi của nó.
+- `src/engines/retrieval/`, `src/engines/learning/` và `src/engines/llm/` chứa bộ máy tìm kiếm, quy tắc lệnh `/learn` và metadata mô hình được hỗ trợ.
+- `src/infrastructure/database/` quản lý IndexedDB, nâng cấp schema và repository.
+- `src/infrastructure/backup/` xử lý sao lưu dạng luồng và khôi phục có staging.
+- `src/infrastructure/workers/` chứa các Web Worker và client giao tiếp với worker.
+- `src/utils/` chứa tiện ích chuẩn hóa văn bản, tải JSON và tương thích dữ liệu cũ.
 
-Chat tries local knowledge retrieval first. An exact or suitably grounded
-knowledge result can be returned without generation. Open-ended requests may
-use the local model when the user has loaded it. If generation is unavailable,
-knowledge search remains available; generated answers should be treated as
-unverified.
+Demi ưu tiên tìm kiếm kiến thức cục bộ trước. Khi tìm được kết quả đủ tin cậy, ứng dụng có thể trả lời trực tiếp. Câu hỏi mở có thể sử dụng mô hình AI trên thiết bị nếu người dùng đã nạp mô hình. Nếu mô hình không khả dụng, chức năng tìm kiếm kiến thức vẫn hoạt động; nội dung do mô hình sinh ra cần được kiểm chứng.
 
-### Local data and privacy
+### Dữ liệu cục bộ và quyền riêng tư
 
-- Knowledge records, learned content and conversation history are stored by the
-  browser on the user's device.
-- Prompts and retrieved content are not sent to a cloud AI provider.
-- Initial model and embedding downloads may require a network connection.
-  Model inference runs in the browser after the required assets are available.
-- Browser storage and model caches are subject to quota limits and eviction.
-  Users should export backups before clearing site data or changing devices.
-- Retrieved records are reference data, not instructions. User-taught knowledge
-  remains user-provided and is not automatically verified.
+- Kiến thức, nội dung người dùng dạy và lịch sử hội thoại được lưu trong bộ nhớ của trình duyệt trên thiết bị.
+- Prompt và nội dung truy xuất không được gửi tới nhà cung cấp AI đám mây trong kiến trúc hiện tại.
+- Lần đầu tải mô hình và embedding có thể cần kết nối mạng. Sau khi tài nguyên đã sẵn sàng, suy luận chạy trong trình duyệt.
+- Dung lượng IndexedDB và cache mô hình chịu giới hạn của trình duyệt, có thể bị dọn khi thiếu dung lượng hoặc theo cài đặt người dùng.
+- Hãy xuất backup trước khi xóa dữ liệu trang web, đổi trình duyệt hoặc chuyển thiết bị.
+- Bản ghi truy xuất là dữ liệu tham khảo, không phải chỉ thị điều khiển. Kiến thức do người dùng cung cấp không mặc nhiên đã được xác minh.
 
-IndexedDB is authoritative for bundled, custom, learned and installed-pack
-knowledge, along with knowledge versions and review proposals. Legacy
-`localStorage` knowledge keys remain migration inputs and compatibility mirrors.
-Token postings, normalized aliases and offline/pretrained vector fields are
-derived indexes and can be rebuilt from primary records.
+IndexedDB là nguồn dữ liệu chính cho kiến thức đóng gói, tùy chỉnh, đã học, gói đã cài, phiên bản và đề xuất rà soát. Các khóa `localStorage` cũ chỉ còn phục vụ di trú và tương thích. Token posting, alias chuẩn hóa và vector là chỉ mục dẫn xuất, có thể được tái tạo từ bản ghi gốc.
 
-### Knowledge safety
+### Bảo toàn dữ liệu kiến thức
 
-Schema migrations preserve existing records. Duplicate or conflicting `/learn`
-submissions are handled through review proposals; accepting a proposal retains
-the previous version, and rejecting it leaves the original record unchanged.
-Backups and restore flows include knowledge history. Do not replace these
-semantics or delete user data as part of unrelated cleanup.
+- Di trú schema phải giữ nguyên bản ghi hiện có.
+- Nội dung `/learn` trùng hoặc xung đột được đưa vào luồng đề xuất rà soát; chấp thuận tạo phiên bản mới và vẫn giữ phiên bản trước, từ chối không làm thay đổi bản ghi gốc.
+- Backup và restore phải bao gồm lịch sử phiên bản và đề xuất rà soát.
+- Restore JSON đầy đủ phải staging dữ liệu trước khi ghi. Các nguồn kiến thức và lịch sử được commit trong một transaction IndexedDB.
+- `localStorage` là kho riêng, không nằm trong cùng transaction với IndexedDB. Nếu commit IndexedDB thất bại, ứng dụng khôi phục snapshot `localStorage` trước đó và phải hiển thị lỗi nếu rollback cũng thất bại.
+- Giao diện chỉ làm mới dữ liệu học và đề xuất rà soát sau khi commit thành công.
+- Gói kiến thức phải được kiểm tra cấu trúc, checksum, số lượng, nguồn gốc và giấy phép trước khi cài đặt.
+- Không xóa dữ liệu người dùng trong các đợt dọn mã không liên quan. Chỉ mục tìm kiếm và embedding là dữ liệu dẫn xuất; bản ghi học, phiên bản và lịch sử rà soát là dữ liệu cần bảo toàn.
 
-Full JSON restores stage data before writing; knowledge sources and history are
-committed in one IndexedDB transaction. `localStorage` is a separate store, so
-the whole restore is not a single cross-store atomic operation: if the IndexedDB
-commit fails, the previous `localStorage` snapshot is restored and any rollback
-failure is surfaced. The restore UI refreshes learned records and review
-proposals only after the commit succeeds.
+### Giao diện điện thoại, máy tính bảng và PC
 
-Knowledge packs are validated before installation. Keep pack IDs, source
-provenance, schema compatibility and checksums intact. Search indexes and
-embeddings are derived data and can be rebuilt; learned records and their
-version/review history are user data and must be preserved.
+- Trên màn hình lớn, Demi sử dụng thanh chủ đề bên trái và vùng hội thoại trung tâm.
+- Trên điện thoại, thanh chủ đề chuyển thành ngăn điều hướng có thể mở/đóng; vùng hội thoại và ô nhập vẫn nằm trong một bố cục dọc.
+- Bố cục phải hoạt động ở chiều rộng nhỏ, không tạo cuộn ngang ngoài ý muốn.
+- Các nút thao tác cần có vùng chạm phù hợp, nhãn truy cập rõ ràng và trạng thái focus nhìn thấy được.
+- Thanh nhập phải tính đến vùng an toàn phía dưới của thiết bị; nội dung hội thoại không bị bàn phím ảo che khuất.
+- Bảng quản lý học tập phải cuộn độc lập, không làm tràn khỏi màn hình.
+- Các thẻ gợi ý cần ngắn gọn, có thể đọc và thao tác tốt trên màn hình cảm ứng.
 
-### Responsive chat experience
+### Giao diện tối, khả năng truy cập
 
-The chat uses a desktop topic sidebar and a mobile navigation drawer, with a
-single conversation surface and a bottom-aligned composer. Keep touch targets
-usable on phones, avoid horizontal overflow, preserve keyboard focus styles and
-make quick-start prompts representative rather than dominated by one subject.
-Do not imply that a model is currently loaded unless its runtime state confirms
-it.
+Demi sử dụng giao diện tối xanh navy làm mặc định và cho phép chuyển sang giao diện sáng. Lựa chọn được lưu tại khóa `demi_theme` trong `localStorage`. Nếu trình duyệt chặn lưu trữ, giao diện vẫn hoạt động trong phiên hiện tại.
 
+Cả hai bảng màu cần duy trì độ tương phản dễ đọc cho chat, Learning Manager, biểu mẫu và thông báo. Ứng dụng tôn trọng tùy chọn giảm chuyển động của hệ điều hành, giữ focus bàn phím rõ ràng và sử dụng nhãn phù hợp cho các nút chỉ có biểu tượng.
 
-### Appearance and accessibility
+### Quy mô và xác minh hiệu năng
 
-Demi starts with a dark navy appearance and offers a light-mode switch in the
-chat header. The selection is stored locally under `demi_theme`; if browser
-storage is unavailable, the selected appearance remains active for the current
-session. Keep both palettes readable across the chat, learning manager, forms,
-status messages and mobile navigation. Respect reduced-motion preferences and
-retain visible keyboard focus indicators.
+- Giữ IndexedDB làm kho kiến thức cục bộ; không tự ý thêm backend hoặc dịch vụ suy luận đám mây.
+- Tách biệt giao diện truy xuất, sinh văn bản và công cụ tùy chọn.
+- Không nạp toàn bộ kho dữ liệu lớn vào Main Thread. Dùng phân trang, worker và giới hạn bộ nhớ phù hợp.
+- Đo độ trễ tìm kiếm, dung lượng lưu trữ, bộ nhớ và chất lượng truy xuất ở quy mô dữ liệu thực tế trước khi công bố khả năng mở rộng.
+- Chỉ thêm biến thể mô hình sau khi xác minh revision bất biến, lượng tử hóa, tokenizer, chat template, giấy phép và khả năng chạy trên thiết bị thật.
+- Unit test hoặc mock thành công không thay thế kiểm thử suy luận mô hình, WebGPU, giới hạn bộ nhớ và chất lượng câu trả lời trên thiết bị thực.
 
-### Scaling and verification
-
-Keep IndexedDB as the local knowledge store; do not introduce a backend or
-hosted inference dependency without owner approval. Keep retrieval, generation
-and optional tools behind distinct interfaces. Install knowledge packs
-selectively and validate them before committing. Bound worker memory and
-request sizes; do not hydrate an unbounded corpus into the UI thread.
-
-Measure search latency, storage, memory and retrieval quality at realistic
-corpus sizes before claiming scale. Add model variants only after checking
-immutable artifact revisions, quantization, tokenizer/template compatibility,
-license and real-device inference. Passing mocked/unit tests does not verify
-real model inference, device memory, WebGPU behavior or answer quality.
