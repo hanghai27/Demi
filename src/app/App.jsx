@@ -39,7 +39,6 @@ export default function App() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const closeMobileSidebar = useCallback(() => setMobileSidebarOpen(false), []);
   const openMobileSidebar = useCallback(() => setMobileSidebarOpen(true), []);
-  const openMobileSidebar = useCallback(() => setMobileSidebarOpen(true), []);
 
   const knowledgeImportInputRef = useRef(null);
   const backupImportInputRef = useRef(null);
