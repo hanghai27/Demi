@@ -158,10 +158,16 @@ Chạy benchmark kho kiến thức trong Chromium:
 npm run benchmark:knowledge:browser
 ```
 
-Chạy benchmark cục bộ:
+Chạy benchmark cục bộ trong Chromium thật (IndexedDB gốc, không dùng fake-indexeddb để đo hiệu năng):
 
 ```bash
 npm run benchmark:knowledge
+```
+
+Chạy chuỗi một lần warm-up và ba lần đo, có lưu median/p95:
+
+```bash
+npm run benchmark:knowledge:series
 ```
 
 Benchmark một triệu bản ghi và bài stress backup/restore có thể cần nhiều RAM, dung lượng đĩa và thời gian. Không chạy đồng thời nhiều bản benchmark lớn trên cùng máy nếu tài nguyên hạn chế. Kết quả benchmark không thay thế kiểm thử trên thiết bị người dùng thực tế.

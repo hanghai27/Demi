@@ -70,7 +70,7 @@ jobs:
       - name: Run real-browser IndexedDB benchmark
         env:
           DEMI_BENCHMARK_RECORDS: ${{ inputs.records || '1000000' }}
-          DEMI_BENCHMARK_BACKUP: ${{ inputs.backup_restore && '1' || '0' }}
+          DEMI_BENCHMARK_BACKUP: ${{ inputs.backup_restore == false && '0' || '1' }}
           DEMI_BENCHMARK_REPETITIONS: '3'
         run: node scripts/run-browser-benchmark-series.mjs
 
