@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createKnowledgeSearchClient } from '../../infrastructure/workers/workerClients.js';
 import {
   getKnowledgeMetadata,
@@ -219,10 +219,32 @@ export function useDemiBootstrap({
   onInitialized,
   onFailure,
 }) {
-  const [isDataLoading, setIsDataLoading] = useState(true);
-  const [bootstrapProgress, setBootstrapProgress] = useState(null);
-  const [dataLoadError, setDataLoadError] = useState('');
+  const [bootstrapProgressState, setBootstrapProgressState] = useState(null);
+  const [externalDataLoading, setExternalDataLoading] = useState(false);
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
+
+  // Mỗi bộ đầu vào có một identity riêng để render đầu tiên đã phản ánh trạng thái
+  // loading/error chính xác, không cần setState đồng bộ bên trong useEffect.
+  const bootstrapKey = useMemo(
+    () => ({ knowledgeData, baseDataSignature, bootstrapAttempt }),
+    [knowledgeData, baseDataSignature, bootstrapAttempt]
+  );
+  const currentBootstrapState = bootstrapProgressState?.key === bootstrapKey
+    ? bootstrapProgressState
+    : { status: 'loading', progress: null, error: '' };
+
+  const isDataLoading = currentBootstrapState.status === 'loading' || externalDataLoading;
+  const bootstrapProgress = currentBootstrapState.progress;
+  const dataLoadError = currentBootstrapState.error;
+
+  // App cũng dùng setter này cho các thao tác nhập kho kiến thức ngoài bootstrap.
+  const setIsDataLoading = useCallback((nextValue) => {
+    setExternalDataLoading((currentValue) => (
+      typeof nextValue === 'function'
+        ? Boolean(nextValue(currentValue))
+        : Boolean(nextValue)
+    ));
+  }, []);
 
   // Dùng useRef để lưu callback mới nhất, tránh việc useEffect chạy lại do callback thay đổi
   const onInitializedRef = useRef(onInitialized);
@@ -241,22 +263,33 @@ export function useDemiBootstrap({
     const searchClient = createKnowledgeSearchClient();
     searchClientRef.current = searchClient;
 
-    setIsDataLoading(true);
-    setDataLoadError('');
-
     initializeDemi({
       knowledgeData,
       baseDataSignature,
       searchClient,
       signal, // Truyền signal vào
       onProgress: (progress) => {
-        if (!cancelled && !signal.aborted) setBootstrapProgress(progress);
+        if (!cancelled && !signal.aborted) {
+          setBootstrapProgressState((previous) => ({
+            key: bootstrapKey,
+            status: previous?.key === bootstrapKey ? previous.status : 'loading',
+            progress,
+            error: previous?.key === bootstrapKey ? previous.error : '',
+          }));
+        }
       },
     })
       .then((result) => {
         if (cancelled || signal.aborted) return;
         onInitializedRef.current(result);
-        setDataLoadError('');
+        setBootstrapProgressState({
+          key: bootstrapKey,
+          status: 'ready',
+          progress: bootstrapProgressState?.key === bootstrapKey
+            ? bootstrapProgressState.progress
+            : null,
+          error: '',
+        });
         indexReadyRef.current = true;
       })
       .catch((error) => {
@@ -275,11 +308,16 @@ export function useDemiBootstrap({
             errorMessage = error.message;
           }
         }
-        setDataLoadError(errorMessage);
+        setBootstrapProgressState({
+          key: bootstrapKey,
+          status: 'error',
+          progress: bootstrapProgressState?.key === bootstrapKey
+            ? bootstrapProgressState.progress
+            : null,
+          error: errorMessage,
+        });
       })
-      .finally(() => {
-        if (!cancelled && !signal.aborted) setIsDataLoading(false);
-      });
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -298,9 +336,6 @@ export function useDemiBootstrap({
   }, [baseDataSignature, bootstrapAttempt, indexReadyRef, knowledgeData, searchClientRef]);
 
   const retryBootstrap = useCallback(() => {
-    setDataLoadError('');
-    setBootstrapProgress(null);
-    setIsDataLoading(true);
     setBootstrapAttempt((attempt) => attempt + 1);
   }, []);
 
