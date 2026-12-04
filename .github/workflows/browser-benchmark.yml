@@ -1,6 +1,9 @@
 name: Browser knowledge benchmark
 
 on:
+  push:
+    branches:
+      - perf/generation-swap-lazy-model-loading
   workflow_dispatch:
     inputs:
       records:
