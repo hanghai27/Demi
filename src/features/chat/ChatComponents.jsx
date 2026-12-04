@@ -52,7 +52,7 @@ export function ChatInput({
     <div className="demi-composer-shell border-t border-[var(--border)] bg-[var(--surface-panel)] px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-4">
       <form
         onSubmit={handleSubmit}
-        className="demi-composer mx-auto flex max-w-3xl items-center gap-2.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface-raised)] p-1.5 pl-4 shadow-xs transition-colors focus-within:border-[#1652A8] focus-within:bg-[var(--surface-panel)] focus-within:ring-2 focus-within:ring-[#1652A8]/15"
+        className="demi-composer mx-auto flex max-w-3xl items-center gap-2.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface-raised)] p-1.5 pl-4 shadow-xs transition-colors focus-within:border-[var(--accent)] focus-within:bg-[var(--surface-panel)] focus-within:ring-2 focus-within:ring-[var(--accent)]/15"
       >
         <label htmlFor="chat-message-input" className="sr-only">
           Nhập câu hỏi cho trợ lý AI Demi
@@ -84,7 +84,7 @@ export function ChatInput({
             type="submit"
             disabled={!canSubmit}
             aria-label="Gửi tin nhắn"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[#1652A8] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[#0B2545] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-[var(--text-muted)] sm:px-5"
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--accent-strong)] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-[var(--text-muted)] sm:px-5"
           >
             <span className="hidden sm:inline">Gửi</span>
             <Send className="h-4 w-4" aria-hidden="true" />
@@ -151,11 +151,11 @@ export function ChatSidebar({
   }, [mobileOpen, onCloseMobile]);
 
   const sidebarContent = (
-    <div className="demi-sidebar-content flex h-full flex-col bg-[#0B2545] text-slate-100">
+    <div className="demi-sidebar-content flex h-full flex-col bg-[var(--surface-raised)] text-slate-100">
       <div className="border-b border-white/10 p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--warning-soft)]0 text-[#071931]">
+            <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--warning-soft)] text-[var(--text-primary)]">
               <Sparkles className="h-5 w-5" />
             </span>
             <div>
@@ -167,7 +167,7 @@ export function ChatSidebar({
             <X className="h-4 w-4" />
           </button>
         </div>
-        <button type="button" onClick={handleReset} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--warning-soft)]0 px-3.5 py-2.5 text-sm font-bold text-[#071931] transition-colors hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300">
+        <button type="button" onClick={handleReset} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--warning-soft)] px-3.5 py-2.5 text-sm font-bold text-[var(--text-primary)] transition-colors hover:bg-[var(--warning)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--warning)]">
           <Plus className="h-4 w-4" aria-hidden="true" />
           <span>Cuộc trò chuyện mới</span>
         </button>
@@ -227,24 +227,24 @@ export function MessageBubble({ message, onTeachQuestion }) {
 
   return (
     <div data-sender={message.sender} data-streaming={message.isStreaming ? 'true' : 'false'} className={`flex items-end gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
-      {!isUser && <div aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0B2545] text-amber-400 shadow-xs"><ShieldCheck className="h-4 w-4" /></div>}
+      {!isUser && <div aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-raised)] text-amber-400 shadow-xs"><ShieldCheck className="h-4 w-4" /></div>}
       <div className={`flex min-w-0 max-w-[84%] flex-col sm:max-w-[76%] ${isUser ? 'items-end' : 'items-start'}`}>
-        <div className={`demi-message-bubble break-words rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line shadow-xs ${isUser ? 'demi-message-user rounded-br-sm bg-[#1652A8] text-white' : 'demi-message-assistant rounded-bl-sm border border-[var(--border)] bg-[var(--surface-panel)] text-[var(--text-primary)]'}`}>
+        <div className={`demi-message-bubble break-words rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line shadow-xs ${isUser ? 'demi-message-user rounded-br-sm bg-[var(--accent-strong)] text-white' : 'demi-message-assistant rounded-bl-sm border border-[var(--border)] bg-[var(--surface-panel)] text-[var(--text-primary)]'}`}>
           <span>{message.text}</span>
           {!isUser && message.knowledgeOrigin === 'user_learning' && !message.isStreaming && <span className="mt-2 block text-[10px] font-semibold uppercase tracking-wide text-[var(--warning)]">Kiến thức người dùng cung cấp</span>}
           {!isUser && message.unknownQuestion && !message.isStreaming && <button type="button" onClick={() => onTeachQuestion?.(message.unknownQuestion)} className="mt-3 block rounded-lg border border-[var(--warning-border)] bg-[var(--warning-soft)] px-3 py-2 text-xs font-semibold text-[var(--warning)] hover:bg-[var(--warning-soft)]">Dạy bot câu này</button>}
-          {!isUser && message.isStreaming && <span aria-hidden="true" className="typing-caret ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 rounded-xs bg-[#1652A8]" />}
+          {!isUser && message.isStreaming && <span aria-hidden="true" className="typing-caret ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 rounded-xs bg-[var(--accent-strong)]" />}
         </div>
         <div className="mt-1.5 flex items-center gap-3 px-1">
           <span className="font-mono-num text-[11px] text-[var(--text-muted)]">{isUser ? 'Bạn' : 'Demi AI'} · {message.time}</span>
           {!isUser && !message.isStreaming && message.text.length > 0 && (
-            <button type="button" onClick={handleCopy} aria-label="Sao chép câu trả lời" className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8]">
+            <button type="button" onClick={handleCopy} aria-label="Sao chép câu trả lời" className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">
               {copied ? <><Check className="h-3 w-3 text-[var(--success)]" aria-hidden="true" /><span className="text-[var(--success)]">Đã chép</span></> : <><Copy className="h-3 w-3" aria-hidden="true" /><span>Sao chép</span></>}
             </button>
           )}
         </div>
       </div>
-      {isUser && <div aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--warning-soft)]0 text-[#071931] shadow-xs"><User className="h-4 w-4" /></div>}
+      {isUser && <div aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--warning-soft)] text-[var(--text-primary)] shadow-xs"><User className="h-4 w-4" /></div>}
     </div>
   );
 }
@@ -259,7 +259,7 @@ function HeaderActionButton({
 }) {
   const classes = variant === 'destructive'
     ? 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--danger-border)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-[var(--border)] disabled:hover:bg-[var(--surface-raised)] disabled:hover:text-[var(--text-secondary)] sm:w-auto sm:px-2.5 lg:px-3'
-    : 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[#1652A8] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-2.5 lg:px-3';
+    : 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-2.5 lg:px-3';
 
   return (
     <button
@@ -324,7 +324,7 @@ export default function ChatWindow({
             type="button"
             onClick={onOpenMobileSidebar}
             aria-label="Mở danh sách chủ đề gợi ý"
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] lg:hidden"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] lg:hidden"
           >
             <Menu className="h-4 w-4" />
           </button>
@@ -419,7 +419,7 @@ export default function ChatWindow({
           <div className="demi-welcome mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center py-6 text-center sm:py-8">
             <div
               aria-hidden="true"
-              className="demi-orb flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0B2545] text-amber-400 shadow-lg shadow-slate-900/10"
+              className="demi-orb flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--surface-raised)] text-amber-400 shadow-lg shadow-slate-900/10"
             >
               <ShieldCheck className="h-7 w-7" />
             </div>
@@ -441,7 +441,7 @@ export default function ChatWindow({
                   type="button"
                   disabled={isTyping || isStreaming || isDataLoading}
                   onClick={() => onSendMessage(item.question)}
-                  className="demi-prompt-card group flex min-h-20 items-start justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-panel)] p-4 shadow-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[#1652A8] hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1652A8] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="demi-prompt-card group flex min-h-20 items-start justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-panel)] p-4 shadow-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--accent)] hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <div>
                     <div className="text-xs font-semibold text-[var(--warning)]">
@@ -477,15 +477,15 @@ export default function ChatWindow({
               >
                 <div
                   aria-hidden="true"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0B2545] text-amber-400 shadow-xs"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-raised)] text-amber-400 shadow-xs"
                 >
                   <ShieldCheck className="h-4 w-4" />
                 </div>
                 <div className="flex items-center gap-2.5 rounded-2xl rounded-bl-sm border border-[var(--border)] bg-[var(--surface-panel)] px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)] shadow-xs">
                   <span className="flex items-center gap-1" aria-hidden="true">
-                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[#1652A8]" />
-                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[#1652A8]" />
-                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[#1652A8]" />
+                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-strong)]" />
+                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-strong)]" />
+                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-strong)]" />
                   </span>
                   <span>Bot đang gõ...</span>
                 </div>

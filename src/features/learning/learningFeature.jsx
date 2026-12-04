@@ -314,7 +314,7 @@ export default function LearningManager({
       <div className="demi-learning-panel flex h-full w-full max-w-2xl flex-col overflow-hidden bg-[var(--surface-raised)] shadow-2xl">
         <header className="flex shrink-0 items-center justify-between border-b bg-[var(--surface-panel)] px-4 py-3 sm:px-5 sm:py-4">
           <div>
-            <h2 className="font-display text-lg font-bold text-[#0B2545]">
+            <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
               Quản lý học tập
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
@@ -641,7 +641,7 @@ export default function LearningManager({
                 <button
                   type="button"
                   onClick={onExport}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#0B2545] px-4 py-2.5 text-sm font-semibold text-white"
+                  className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-strong)] px-4 py-2.5 text-sm font-semibold text-white"
                 >
                   <Download size={16} />
                   Export JSON
@@ -1205,7 +1205,7 @@ function StatCard({ label, value }) {
   return (
     <div className="rounded-xl border bg-[var(--surface-panel)] p-3">
       <p className="text-xs text-[var(--text-muted)]">{label}</p>
-      <strong className="text-2xl text-[#0B2545]">{value}</strong>
+      <strong className="text-2xl text-[var(--text-primary)]">{value}</strong>
     </div>
   );
 }
