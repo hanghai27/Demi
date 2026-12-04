@@ -287,14 +287,20 @@ try {
       const exportMs = performance.now() - exportStart;
 
       const restoreStart = performance.now();
+      const stageStart = performance.now();
       const staged = await backupModule.stageKnowledgeRestore({
         stream: () => backupModule.createKnowledgeBackupStream(),
       }, { batchSize: 1000 });
+      const stageMs = performance.now() - stageStart;
+      const commitStart = performance.now();
       await backupModule.commitStagedKnowledgeRestore(staged.restoreId);
+      const commitMs = performance.now() - commitStart;
       const restoreMs = performance.now() - restoreStart;
       backup = {
         exportMs: Number(exportMs.toFixed(2)),
         exportBytes: bytes,
+        stageMs: Number(stageMs.toFixed(2)),
+        commitMs: Number(commitMs.toFixed(2)),
         restoreMs: Number(restoreMs.toFixed(2)),
         restoredRecords: staged.records,
         restoredKnowledgeCount: await db.countKnowledgeRecords('learned'),
