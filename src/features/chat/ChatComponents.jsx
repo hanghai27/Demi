@@ -141,9 +141,9 @@ export function ChatSidebar({
       }
     };
 
-    document.addEventListener('keydown', handleDialogKeyDown);
+    document.addEventListener('keydown', handleDialogKeyDown, true);
     return () => {
-      document.removeEventListener('keydown', handleDialogKeyDown);
+      document.removeEventListener('keydown', handleDialogKeyDown, true);
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
         previousFocus.focus();
       }
