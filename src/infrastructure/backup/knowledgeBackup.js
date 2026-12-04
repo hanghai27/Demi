@@ -11,6 +11,7 @@ import {
   openKnowledgeDatabase,
   requestResult,
   transactionResult,
+  createLegacyKnowledgeWriteTransaction,
 } from '../database/knowledgeDatabase.js';
 
 const KNOWLEDGE_BACKUP_FORMAT = 'demi-knowledge-stream';
@@ -557,16 +558,7 @@ export async function commitStagedKnowledgeRestore(restoreId, {
     throw new TypeError('Nguồn kiến thức cần thay thế không hợp lệ.');
   }
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [
-      KNOWLEDGE_STORE,
-      KNOWLEDGE_VERSIONS_STORE,
-      KNOWLEDGE_REVIEWS_STORE,
-      KNOWLEDGE_RESTORE_STAGING_STORE,
-      KNOWLEDGE_METADATA_STORE,
-    ],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE, KNOWLEDGE_RESTORE_STAGING_STORE, KNOWLEDGE_METADATA_STORE]);
   const done = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
