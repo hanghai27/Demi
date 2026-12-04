@@ -1,5 +1,7 @@
 import test, { afterEach, beforeEach, describe } from 'node:test';
+import { buildGenerationIndexRows, getGenerationRecordIndexKey, GENERATION_INDEX_STORES } from './infrastructure/database/generationIndexing.js';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { buildKnowledgePack, validatePackRecords } from '../scripts/build-knowledge-pack.mjs';
 import demiKnowledgeData from './data/demi-knowledge.json' with {
   type: 'json',
@@ -2749,3 +2751,110 @@ test('legacy storage and backup validation no longer truncate learned/custom dat
   assert.equal(parsedStorage[CUSTOM_KNOWLEDGE_KEY].length, 501);
 });
 });
+
+
+// Generation indexing invariants are kept in the main Node test suite.
+
+test('builds unique deterministic postings for every generation index', () => {
+  const rows = buildGenerationIndexRows({
+    id: 'item:1',
+    source: 'learned',
+    tokens: ['hello', 'hello', 'world'],
+    normalizedAliases: ['xin chao', 'xin chao'],
+    vectorKeys: ['v:1', 'v:2'],
+    pretrainedVectorKeys: ['p/1'],
+  }, { generationId: 'generation-A' });
+
+  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens].map((row) => row.key), [
+    ['generation-A', 'hello', 'learned', 'item:1'],
+    ['generation-A', 'world', 'learned', 'item:1'],
+  ]);
+  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens][0].recordKey,
+    ['generation-A', 'learned', 'item:1']);
+  assert.equal(rows[GENERATION_INDEX_STORES.aliases].length, 1);
+  assert.equal(rows[GENERATION_INDEX_STORES.vectorKeys].length, 2);
+  assert.equal(rows[GENERATION_INDEX_STORES.pretrainedVectorKeys].length, 1);
+});
+
+test('keeps arbitrary Unicode and delimiters as distinct compound key parts', () => {
+  const rows = buildGenerationIndexRows({
+    id: 'id|with|pipes',
+    source: 'custom',
+    tokens: ['dấu|gạch', 'emoji-😀', '日本語'],
+  }, { generationId: 'gen|一' });
+
+  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens].map((row) => row.key), [
+    ['gen|一', 'dấu|gạch', 'custom', 'id|with|pipes'],
+    ['gen|一', 'emoji-😀', 'custom', 'id|with|pipes'],
+    ['gen|一', '日本語', 'custom', 'id|with|pipes'],
+  ]);
+});
+
+test('isolates identical postings across generations', () => {
+  const record = { id: 'same', source: 'learned', tokens: ['shared'] };
+  const first = buildGenerationIndexRows(record, { generationId: 'g1' });
+  const second = buildGenerationIndexRows(record, { generationId: 'g2' });
+
+  assert.notDeepEqual(
+    first[GENERATION_INDEX_STORES.tokens][0].key,
+    second[GENERATION_INDEX_STORES.tokens][0].key
+  );
+  assert.equal(first[GENERATION_INDEX_STORES.tokens][0].value,
+    second[GENERATION_INDEX_STORES.tokens][0].value);
+});
+
+test('ignores malformed optional index arrays but rejects invalid identity', () => {
+  const rows = buildGenerationIndexRows({
+    id: 'record',
+    source: 'learned',
+    tokens: 'not-an-array',
+  }, { generationId: 'g1' });
+
+  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens], []);
+  assert.throws(() => buildGenerationIndexRows({}, { generationId: 'g1' }), /record.source/);
+  assert.throws(() => buildGenerationIndexRows({
+    id: 'record', source: 'learned',
+  }), /generationId/);
+});
+
+test('returns the exact compound key for record-scoped cleanup', () => {
+  assert.deepEqual(getGenerationRecordIndexKey({
+    generationId: 'g1',
+    source: 'pack',
+    recordId: 'pack:record',
+  }), ['g1', 'pack', 'pack:record']);
+});
+
+
+// Lazy-loading checks share the main Node test suite to keep repository files lean.
+const modules = [
+  './infrastructure/workers/llm.worker.js',
+  './engines/retrieval/pretrainedEmbedding.js',
+];
+
+for (const path of modules) {
+  test(`${path} defers Transformers until runtime initialization`, async () => {
+    const source = await readFile(new URL(path, import.meta.url), 'utf8');
+
+    assert.doesNotMatch(
+      source,
+      /^\s*import\s+(?:\{[^}]*\}|[\w$]+)\s+from\s+['"]@huggingface\/transformers['"]/m,
+      'Transformers must not be part of the module eager dependency graph'
+    );
+    assert.match(
+      source,
+      /import\(['"]@huggingface\/transformers['"]\)/,
+      'Transformers must be loaded with a dynamic import when the feature is requested'
+    );
+    assert.match(
+      source,
+      /transformersPromise\s*\?\?=/,
+      'Concurrent callers must share one in-flight runtime initialization'
+    );
+    assert.match(
+      source,
+      /transformersPromise\s*=\s*null/,
+      'A rejected initialization must be retryable'
+    );
+  });
+}
