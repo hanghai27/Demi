@@ -11,13 +11,15 @@ import {
   normalizeKnowledgeRecord,
   openKnowledgeDatabase,
   requestResult,
-  setGenerationCutoverConfig,
   transactionResult,
 } from '../database/knowledgeDatabase.js';
 import {
   GENERATION_STORE_NAMES,
   GenerationKnowledgeRepository,
   GenerationLifecycleManager,
+  acquireGenerationWriteBarrier,
+  renewGenerationWriteBarrier,
+  releaseGenerationWriteBarrier,
 } from '../database/generationIndexing.js';
 import {
   GENERATION_CLEANUP_PREFIX,
@@ -587,6 +589,7 @@ async function preserveUnreplacedSourcesAndLocalHistory({
   sourceCounts,
   pinnedGenerationId,
   pinnedPointerRevision,
+  renewBarrier,
 }) {
   const bypassGenerationRouting = !pinnedGenerationId;
   const pinOpts = pinnedGenerationId
@@ -598,6 +601,7 @@ async function preserveUnreplacedSourcesAndLocalHistory({
     if (replaceSources.includes(source)) continue;
     let afterId = null;
     while (true) {
+      await renewBarrier?.();
       const page = await getKnowledgePage({ source, afterId, limit: 200, ...pinOpts });
       if (page.records.length) {
         const res = await repo.putRecords(page.records, {
@@ -616,6 +620,7 @@ async function preserveUnreplacedSourcesAndLocalHistory({
   let preservedVersions = 0;
   let afterKey = null;
   while (true) {
+    await renewBarrier?.();
     const page = await getKnowledgeVersionPage({ afterKey, limit: 500, ...pinOpts });
     const retainedVersions = page.records.filter((version) => !replaceSources.includes(version.source));
     if (retainedVersions.length) {
@@ -629,6 +634,7 @@ async function preserveUnreplacedSourcesAndLocalHistory({
   let preservedReviews = 0;
   let afterReviewId = null;
   while (true) {
+    await renewBarrier?.();
     const page = await getKnowledgeReviewPage({ afterId: afterReviewId, limit: 500, ...pinOpts });
     const retainedReviews = page.records.filter((proposal) => !replaceSources.includes(proposal.source));
     if (retainedReviews.length) {
@@ -655,7 +661,8 @@ async function preserveUnreplacedSourcesAndLocalHistory({
  *   reason?: string,
  * }} [options]
  */
-export async function restoreKnowledgeStreamToGeneration(file, {
+async function restoreKnowledgeStreamToGenerationInternal(file, {
+  generationBarrierToken,
   batchSize = 250,
   replaceSources = SOURCES,
   retainCount = 1,
@@ -679,6 +686,7 @@ export async function restoreKnowledgeStreamToGeneration(file, {
   }
 
   const database = await openKnowledgeDatabase();
+  const renewBarrier = () => renewGenerationWriteBarrier(database, generationBarrierToken);
   const lifecycle = new GenerationLifecycleManager(database, {
     metadataStore: KNOWLEDGE_METADATA_STORE,
     batchSize: Math.min(batchSize, 500),
@@ -698,6 +706,7 @@ export async function restoreKnowledgeStreamToGeneration(file, {
   });
   const repo = new GenerationKnowledgeRepository(database, generationId, {
     metadataStore: KNOWLEDGE_METADATA_STORE,
+    bypassGenerationWriteBarrier: true,
   });
 
   let header = null;
@@ -714,6 +723,7 @@ export async function restoreKnowledgeStreamToGeneration(file, {
   const expectedSourceCounts = Object.fromEntries(SOURCES.map((source) => [source, 0]));
 
   const flushBatches = async () => {
+    await renewBarrier();
     if (recordBatch.length) {
       const currentBatch = recordBatch;
       recordBatch = [];
@@ -832,6 +842,7 @@ export async function restoreKnowledgeStreamToGeneration(file, {
       sourceCounts: expectedSourceCounts,
       pinnedGenerationId,
       pinnedPointerRevision,
+      renewBarrier,
     });
     expectedRecordCount += preserved.preservedRecords;
     expectedVersionCount += preserved.preservedVersions;
@@ -885,6 +896,19 @@ export async function restoreKnowledgeStreamToGeneration(file, {
   }
 }
 
+export async function restoreKnowledgeStreamToGeneration(file, options = {}) {
+  const database = await openKnowledgeDatabase();
+  const token = await acquireGenerationWriteBarrier(database);
+  try {
+    return await restoreKnowledgeStreamToGenerationInternal(file, {
+      ...options,
+      generationBarrierToken: token,
+    });
+  } finally {
+    await releaseGenerationWriteBarrier(database, token).catch(() => {});
+  }
+}
+
 async function commitStagedRestoreToGeneration(database, restoreId, {
   replaceSources = SOURCES,
   retainCount = 1,
@@ -927,6 +951,7 @@ async function commitStagedRestoreToGeneration(database, restoreId, {
   });
   const repo = new GenerationKnowledgeRepository(database, generationId, {
     metadataStore: KNOWLEDGE_METADATA_STORE,
+    bypassGenerationWriteBarrier: true,
   });
 
   let expectedRecordCount = 0;
@@ -937,6 +962,7 @@ async function commitStagedRestoreToGeneration(database, restoreId, {
   try {
     let range = IDBKeyRange.bound([restoreId, '', ''], [restoreId, '\uffff', '\uffff']);
     while (true) {
+      await renewGenerationWriteBarrier(database, generationBarrierToken);
       const tx = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readonly');
       const done = transactionResult(tx);
       const rows = await requestResult(tx.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE).getAll(range, 500));
@@ -990,6 +1016,7 @@ async function commitStagedRestoreToGeneration(database, restoreId, {
       sourceCounts: expectedSourceCounts,
       pinnedGenerationId,
       pinnedPointerRevision,
+      renewBarrier: () => renewGenerationWriteBarrier(database, generationBarrierToken),
     });
     expectedRecordCount += preserved.preservedRecords;
     expectedVersionCount += preserved.preservedVersions;
@@ -1072,11 +1099,17 @@ export async function commitStagedKnowledgeRestore(restoreId, {
   const useGeneration = strategy === 'generation' ||
     (strategy === 'auto' && cutover?.mode === 'generation');
   if (useGeneration) {
-    return commitStagedRestoreToGeneration(database, restoreId, {
-      replaceSources,
-      retainCount,
-      dualWriteLegacy,
-    });
+    const barrierToken = await acquireGenerationWriteBarrier(database);
+    try {
+      return await commitStagedRestoreToGeneration(database, restoreId, {
+        replaceSources,
+        retainCount,
+        dualWriteLegacy,
+        generationBarrierToken: barrierToken,
+      });
+    } finally {
+      await releaseGenerationWriteBarrier(database, barrierToken).catch(() => {});
+    }
   }
   const transaction = createLegacyKnowledgeWriteTransaction(database, [
     KNOWLEDGE_STORE,
