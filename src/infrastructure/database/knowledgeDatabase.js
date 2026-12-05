@@ -36,6 +36,17 @@ export function transactionResult(transaction) {
   });
 }
 
+function abortTransactionSafely(transaction) {
+  try {
+    transaction.abort();
+  } catch (error) {
+    // An earlier request (for example, the migration barrier) may already
+    // have aborted or completed this transaction. Do not surface a second
+    // abort attempt as an unrelated browser page error.
+    if (error?.name !== 'InvalidStateError') throw error;
+  }
+}
+
 export function upgradeKnowledgeDatabase({
   database,
   transaction,
@@ -539,7 +550,7 @@ export async function putKnowledgeRecords(records, {
       for (const record of batch) {
         const request = store.put(record);
         request.onsuccess = () => { batchWritten += 1; };
-        request.onerror = () => transaction.abort();
+        request.onerror = () => abortTransactionSafely(transaction);
       }
     } else {
       for (const record of batch) {
@@ -551,9 +562,9 @@ export async function putKnowledgeRecords(records, {
           }
           const write = store.add(record);
           write.onsuccess = () => { batchWritten += 1; };
-          write.onerror = () => transaction.abort();
+          write.onerror = () => abortTransactionSafely(transaction);
         };
-        lookup.onerror = () => transaction.abort();
+        lookup.onerror = () => abortTransactionSafely(transaction);
       }
     }
 
@@ -655,9 +666,9 @@ export async function putKnowledgeRecord(record, { source = 'learned' } = {}) {
       queueVersionChange(versions, versionsRequest.result, current, normalized, source);
       store.put(normalized);
     };
-    versionsRequest.onerror = () => transaction.abort();
+    versionsRequest.onerror = () => abortTransactionSafely(transaction);
   };
-  currentRequest.onerror = () => transaction.abort();
+  currentRequest.onerror = () => abortTransactionSafely(transaction);
   await completed;
   return normalized;
 }
@@ -783,7 +794,7 @@ export async function mergeKnowledgeHistory({ versions = [], reviews = [] } = {}
     request.onsuccess = () => {
       const existing = request.result;
       if (!existing) versionStore.add(version);
-      else if (JSON.stringify(existing) !== JSON.stringify(version)) transaction.abort();
+      else if (JSON.stringify(existing) !== JSON.stringify(version)) abortTransactionSafely(transaction);
     };
   }
   for (const proposal of reviews) {
@@ -833,7 +844,7 @@ export async function createKnowledgeReviewProposal({
   currentRequest.onsuccess = () => {
     const current = currentRequest.result;
     if (!current) {
-      transaction.abort();
+      abortTransactionSafely(transaction);
       return;
     }
     const versionsRequest = versions.index('sourceRecord').getAll([source, recordId]);
@@ -859,9 +870,9 @@ export async function createKnowledgeReviewProposal({
       reviews.add(proposal);
       createdProposal = proposal;
     };
-    versionsRequest.onerror = () => transaction.abort();
+    versionsRequest.onerror = () => abortTransactionSafely(transaction);
   };
-  currentRequest.onerror = () => transaction.abort();
+  currentRequest.onerror = () => abortTransactionSafely(transaction);
   await completed;
   return createdProposal;
 }
@@ -911,7 +922,7 @@ export async function resolveKnowledgeReviewProposal(proposalId, decision) {
   proposalRequest.onsuccess = () => {
     const proposal = proposalRequest.result;
     if (!proposal || proposal.status !== 'pending_review') {
-      transaction.abort();
+      abortTransactionSafely(transaction);
       return;
     }
     if (decision === 'reject') {
@@ -946,11 +957,11 @@ export async function resolveKnowledgeReviewProposal(proposalId, decision) {
         reviews.put({ ...proposal, status: 'accepted', reviewedAt: new Date().toISOString() });
         resolution = { status: 'accepted', record: acceptedRecord };
       };
-      versionsRequest.onerror = () => transaction.abort();
+      versionsRequest.onerror = () => abortTransactionSafely(transaction);
     };
-    currentRequest.onerror = () => transaction.abort();
+    currentRequest.onerror = () => abortTransactionSafely(transaction);
   };
-  proposalRequest.onerror = () => transaction.abort();
+  proposalRequest.onerror = () => abortTransactionSafely(transaction);
   await completed;
   return resolution;
 }
@@ -979,9 +990,9 @@ export async function deleteKnowledgeRecord(id, { source = 'learned' } = {}) {
         }
       }
     };
-    versionsRequest.onerror = () => transaction.abort();
+    versionsRequest.onerror = () => abortTransactionSafely(transaction);
   };
-  currentRequest.onerror = () => transaction.abort();
+  currentRequest.onerror = () => abortTransactionSafely(transaction);
   await completed;
   return true;
 }
@@ -1030,10 +1041,10 @@ export async function replaceKnowledgeSource(source, records) {
           }
         }
       };
-      versionRequest.onerror = () => transaction.abort();
+      versionRequest.onerror = () => abortTransactionSafely(transaction);
     }
   };
-  recordsRequest.onerror = () => transaction.abort();
+  recordsRequest.onerror = () => abortTransactionSafely(transaction);
 
   await completed;
   return { written: normalized.length };
@@ -1087,12 +1098,12 @@ export async function replaceKnowledgePack(packId, records) {
             }
           }
         };
-        versionRequest.onerror = () => transaction.abort();
+        versionRequest.onerror = () => abortTransactionSafely(transaction);
       }
     };
-    currentRequest.onerror = () => transaction.abort();
+    currentRequest.onerror = () => abortTransactionSafely(transaction);
   };
-  keysRequest.onerror = () => transaction.abort();
+  keysRequest.onerror = () => abortTransactionSafely(transaction);
 
   await completed;
   return { packId, written: normalized.length };
@@ -1117,10 +1128,10 @@ export async function removeKnowledgePack(packId) {
           }
         }
       };
-      versionsRequest.onerror = () => transaction.abort();
+      versionsRequest.onerror = () => abortTransactionSafely(transaction);
     }
   };
-  recordsRequest.onerror = () => transaction.abort();
+  recordsRequest.onerror = () => abortTransactionSafely(transaction);
 
   await completed;
   return true;
@@ -1428,7 +1439,7 @@ export async function rebuildPretrainedEmbeddingIndex({
         store.put(updated);
         processed += 1;
       };
-      currentRequest.onerror = () => write.abort();
+      currentRequest.onerror = () => abortTransactionSafely(write);
     }
     await writeDone;
     afterKey = [records[records.length - 1].source, records[records.length - 1].id];
@@ -1475,7 +1486,7 @@ export async function clearPretrainedEmbeddingIndex({
         delete current.pretrainedEmbeddingVersion;
         store.put(current);
       };
-      currentRequest.onerror = () => write.abort();
+      currentRequest.onerror = () => abortTransactionSafely(write);
     }
     await writeDone;
 
