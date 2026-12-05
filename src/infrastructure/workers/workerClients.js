@@ -227,6 +227,11 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged } = {}) 
         onToken?.(message.token, message.requestId);
         return;
       }
+      if (message.type === 'reset') {
+        item.text = '';
+        item.onReset?.(message);
+        return;
+      }
       if (message.type === 'progress') {
         item.onProgress?.(message.progress);
         onProgress?.(message.progress, message.requestId);
@@ -240,6 +245,7 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged } = {}) 
       if (message.type === 'error') {
         pending.delete(message.requestId);
         clearGeneration(message.requestId);
+        if (item.cancelTimer) clearTimeout(item.cancelTimer);
         const error = new Error(message.error || 'LLM không thể hoàn tất yêu cầu.');
         if (message.code) error.code = message.code;
         item.reject(error);
@@ -248,6 +254,7 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged } = {}) 
       if (['loaded', 'complete', 'cancelled', 'unloaded', 'cache-removed', 'status'].includes(message.type)) {
         pending.delete(message.requestId);
         clearGeneration(message.requestId);
+        if (item.cancelTimer) clearTimeout(item.cancelTimer);
         item.resolve(message);
       }
     });
@@ -276,11 +283,13 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged } = {}) 
         resolve,
         reject,
         onToken: callbacks.onToken,
+        onReset: callbacks.onReset,
         onProgress: callbacks.onProgress,
         onRuntimeChanged: callbacks.onRuntimeChanged,
         text: '',
         isGeneration: type === 'generate',
         cancelSent: false,
+        cancelTimer: null,
       };
       pending.set(requestId, item);
       if (item.isGeneration && activeGenerationId === null) activeGenerationId = requestId;
@@ -303,9 +312,25 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged } = {}) 
       return item?.isGeneration ? item.promise : Promise.resolve();
     }
     item.cancelSent = true;
+    item.cancelTimer = setTimeout(() => {
+      if (!pending.has(requestId)) return;
+      pending.delete(requestId);
+      clearGeneration(requestId);
+      worker?.terminate();
+      worker = null;
+      rejectPending(new Error('LLM Worker đã được khởi động lại sau khi dừng tác vụ bị treo.'));
+      item.resolve({
+        requestId,
+        type: 'cancelled',
+        text: item.text,
+        stopped: true,
+        workerReset: true,
+      });
+    }, 3500);
     try {
       worker.postMessage({ requestId, type: 'cancel' });
     } catch (error) {
+      if (item.cancelTimer) clearTimeout(item.cancelTimer);
       pending.delete(requestId);
       clearGeneration(requestId);
       item.reject(error);
@@ -331,7 +356,20 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged } = {}) 
     },
     async unload() {
       if (activeGenerationId !== null) await cancel(activeGenerationId);
-      const result = await request('unload');
+      let unloadTimer = null;
+      const result = await Promise.race([
+        request('unload'),
+        new Promise((resolve) => {
+          unloadTimer = setTimeout(() => {
+            worker?.terminate();
+            worker = null;
+            rejectPending(new Error('LLM Worker đã được giải phóng sau khi hết thời gian chờ.'));
+            resolve({ type: 'unloaded' });
+          }, 3000);
+        }),
+      ]).finally(() => {
+        if (unloadTimer !== null) clearTimeout(unloadTimer);
+      });
       worker?.terminate();
       worker = null;
       return result;
@@ -340,6 +378,9 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged } = {}) 
       return request('remove-cache', { model });
     },
     dispose() {
+      for (const item of pending.values()) {
+        if (item.cancelTimer) clearTimeout(item.cancelTimer);
+      }
       const generationId = activeGenerationId;
       const generation = generationId === null ? null : pending.get(generationId);
       if (generation) {

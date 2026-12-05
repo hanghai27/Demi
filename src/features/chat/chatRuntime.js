@@ -316,7 +316,7 @@ export function createChatController({
             content: message.text,
           })),
           context: buildLLMContext(result, retrievedContext),
-          maxNewTokens: 384,
+          maxNewTokens: 256,
         }, {
           onToken: (token) => {
             if (!isCurrentLLMGeneration(generationId) || !isCurrentConversationTurn(turnId)) return;
@@ -324,6 +324,12 @@ export function createChatController({
               message.id === botId
                 ? { ...message, text: message.text + token, isStreaming: true }
                 : message
+            ));
+          },
+          onReset: () => {
+            if (!isCurrentLLMGeneration(generationId) || !isCurrentConversationTurn(turnId)) return;
+            setMessages((prev) => prev.map((message) =>
+              message.id === botId ? { ...message, text: '' } : message
             ));
           },
         });
@@ -334,12 +340,21 @@ export function createChatController({
         ));
         activeBotIdRef.current = null;
         setIsStreaming(false);
-        setLLMState((current) => ({
-          ...current,
-          status: 'loaded',
-          device: generationResult.device ?? current.device,
-          dtype: generationResult.dtype ?? current.dtype,
-        }));
+        setLLMState((current) => generationResult?.workerReset
+          ? {
+              ...current,
+              status: 'not-loaded',
+              device: null,
+              dtype: null,
+              cached: null,
+              error: '',
+            }
+          : {
+              ...current,
+              status: 'loaded',
+              device: generationResult.device ?? current.device,
+              dtype: generationResult.dtype ?? current.dtype,
+            });
         scheduleLLMIdleUnload();
       } catch (error) {
         if (!isCurrentLLMGeneration(generationId) || !isCurrentConversationTurn(turnId)) return;

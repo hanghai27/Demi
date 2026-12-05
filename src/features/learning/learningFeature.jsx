@@ -40,12 +40,13 @@ import {
   validateLearnedKnowledge,
 } from '../../engines/learning/learningEngine.js';
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   Clock3,
   Download,
   HelpCircle,
-  AlertTriangle,
+  Loader2,
   Pencil,
   RotateCcw,
   Search,
@@ -394,7 +395,12 @@ export default function LearningManager({
               <section className="mb-4 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-4" aria-label="Quản lý mô hình AI sinh văn bản">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">Mô hình AI hội thoại</h3>
+                    <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                      <span>Mô hình AI hội thoại</span>
+                      {(llmState.status === 'loading' || llmState.status === 'generating') && (
+                        <Loader2 size={14} className="animate-spin text-[var(--accent-light)]" aria-hidden="true" />
+                      )}
+                    </h3>
                     <p className="mt-1 text-xs text-[var(--text-secondary)]">{LLM_MODEL_CATALOG[0].label} · sinh câu trả lời · WebGPU hoặc WASM</p>
                     <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">{LLM_MODEL_CATALOG[0].description} Model chỉ được nạp khi bạn yêu cầu. Gỡ model không xóa kho kiến thức hay mô hình tìm kiếm.</p>
                   </div>
@@ -419,7 +425,7 @@ export default function LearningManager({
                       <span>{llmState.progress.status || 'Đang xử lý model'}</span>
                       <span className="font-mono-num">{Number.isFinite(llmState.progress.progress) ? Math.round(llmState.progress.progress) + '%' : '…'}</span>
                     </div>
-                    {Number.isFinite(llmState.progress.progress) && <div className="h-2 overflow-hidden rounded-full bg-[var(--surface-panel)]"><div className="h-full rounded-full bg-[var(--accent)]" style={{ width: Math.max(0, Math.min(100, llmState.progress.progress)) + '%' }} /></div>}
+                    {Number.isFinite(llmState.progress.progress) && <div className="h-2 overflow-hidden rounded-full bg-[var(--surface-panel)]"><div className="h-full rounded-full bg-[var(--accent)] transition-all duration-200" style={{ width: Math.max(0, Math.min(100, llmState.progress.progress)) + '%' }} /></div>}
                   </div>
                 )}
                 {llmState.error && <p role="alert" className="mt-2 text-xs text-[var(--danger)]">{llmState.error}</p>}
@@ -427,7 +433,12 @@ export default function LearningManager({
               <div className="mb-4 rounded-xl border border-[var(--accent-alt-border)] bg-[var(--accent-alt-soft)] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">Mô hình tìm kiếm ngữ nghĩa</h3>
+                    <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                      <span>Mô hình tìm kiếm ngữ nghĩa</span>
+                      {['downloading', 'indexing'].includes(embeddingState.status) && (
+                        <Loader2 size={14} className="animate-spin text-[var(--accent-alt)]" aria-hidden="true" />
+                      )}
+                    </h3>
                     <p className="mt-1 text-xs text-[var(--text-secondary)]">
                       Granite Multilingual R2 · ONNX INT8 · 384 chiều · tải khoảng 98 MB
                     </p>
@@ -500,9 +511,12 @@ export default function LearningManager({
                 <StatCard label="Tổng lượt học" value={learningCount} />
               </div>
 
-              <label className="demi-learning-card mb-3 flex items-center gap-2 rounded-xl border px-3 transition-colors focus-within:border-[var(--accent-border)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20">
+              <label htmlFor="learning-knowledge-search" className="demi-learning-card mb-3 flex items-center gap-2 rounded-xl border px-3 transition-colors focus-within:border-[var(--accent-border)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20">
                 <Search size={16} className="text-[var(--accent-light)]" />
                 <input
+                  id="learning-knowledge-search"
+                  name="learningKnowledgeSearch"
+                  type="search"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder="Tìm câu hỏi, câu trả lời, từ khóa..."
@@ -560,9 +574,12 @@ export default function LearningManager({
 
                       {editing === item.id && (
                         <div className="mt-3 space-y-2 border-t border-[var(--border)] pt-3">
-                          <label className="block">
+                          <label htmlFor="learning-edit-question" className="block">
                             <span className="sr-only">Câu hỏi</span>
                             <input
+                              id="learning-edit-question"
+                              name="learningEditQuestion"
+                              type="text"
                               value={question}
                               onChange={(event) => setQuestion(event.target.value)}
                               aria-label="Câu hỏi"
@@ -570,9 +587,11 @@ export default function LearningManager({
                               className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface-main)] px-3 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
                             />
                           </label>
-                          <label className="block">
+                          <label htmlFor="learning-edit-answer" className="block">
                             <span className="sr-only">Câu trả lời</span>
                             <textarea
+                              id="learning-edit-answer"
+                              name="learningEditAnswer"
                               value={answer}
                               onChange={(event) => setAnswer(event.target.value)}
                               aria-label="Câu trả lời"
@@ -1259,9 +1278,11 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
             <p className="mt-1 text-xs text-[var(--text-secondary)]">
               Đã học: {conflict.entry?.answer || '(Trống)'}
             </p>
-            <label className="mt-3 block">
+            <label htmlFor={`learning-conflict-action-${conflictIndex}`} className="mt-3 block">
               <span className="sr-only">Cách xử lý xung đột {conflictIndex + 1}</span>
               <select
+                id={`learning-conflict-action-${conflictIndex}`}
+                name={`learningConflictAction-${conflictIndex}`}
                 data-conflict-index={conflictIndex}
                 defaultValue=""
                 className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface-main)] px-3 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"

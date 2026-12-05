@@ -1,5 +1,6 @@
 import { memo, useEffect, useId, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
   BookOpen,
   Check,
@@ -11,6 +12,7 @@ import {
   Download,
   HelpCircle,
   Lightbulb,
+  Loader2,
   Menu,
   MessageSquare,
   Moon,
@@ -202,6 +204,7 @@ export function ChatInput({
         <input
           ref={inputRef}
           id="chat-message-input"
+          name="chatMessage"
           type="text"
           value={inputValue}
           onChange={(event) => {
@@ -377,14 +380,14 @@ export function ChatSidebar({
           <MessageSquare className="h-3.5 w-3.5 text-[var(--accent-light)]" aria-hidden="true" />
           <span>Chủ đề gợi ý</span>
         </div>
-        <div className="mt-1 ml-2.5 space-y-0.5 border-l border-[var(--border)] pl-2">
+        <div className="mt-1 space-y-1">
           {suggestedQuestions.map((item) => (
             <button
               key={item.id}
               type="button"
               disabled={disabled}
               onClick={() => handlePickQuestion(item.question)}
-              className="group flex w-full flex-col rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="group flex w-full flex-col rounded-xl border border-transparent px-3 py-2 text-left transition-colors hover:border-[var(--border)] hover:bg-[var(--surface-hover)]/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <span className="truncate text-[13px] font-medium text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
                 {item.question}
@@ -514,7 +517,7 @@ export const MessageBubble = memo(function MessageBubble({ message, onTeachQuest
     <div
       data-sender={message.sender}
       data-streaming={message.isStreaming ? 'true' : 'false'}
-      className={`flex items-end gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
+      className={`demi-message-in flex items-end gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
     >
       {!isUser && (
         <div className="shrink-0">
@@ -523,13 +526,20 @@ export const MessageBubble = memo(function MessageBubble({ message, onTeachQuest
       )}
       <div className={`flex min-w-0 max-w-[85%] flex-col sm:max-w-[78%] ${isUser ? 'items-end' : 'items-start'}`}>
         <div
-          className={`break-words rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line ${
+          className={`break-words rounded-2xl px-4 py-3 text-sm leading-[1.65] whitespace-pre-line ${
             isUser
               ? 'demi-message-user rounded-br-sm text-white'
               : 'demi-message-assistant rounded-bl-sm border text-[var(--text-primary)]'
           }`}
         >
-          <span>{message.text}</span>
+          {!isUser && message.isStreaming && !message.text ? (
+            <span className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-light)]" aria-hidden="true" />
+              <span>Đang khởi tạo câu trả lời từ mô hình AI…</span>
+            </span>
+          ) : (
+            <span>{message.text}</span>
+          )}
           {!isUser && message.knowledgeOrigin === 'user_learning' && !message.isStreaming && (
             <span className="mt-2 block text-[11px] font-medium text-[var(--warning)]">
               Nguồn: Kiến thức người dùng dạy
@@ -544,7 +554,7 @@ export const MessageBubble = memo(function MessageBubble({ message, onTeachQuest
               Dạy bot câu này
             </button>
           )}
-          {!isUser && message.isStreaming && (
+          {!isUser && message.isStreaming && message.text.length > 0 && (
             <span
               aria-hidden="true"
               className="typing-caret ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 rounded-xs bg-[var(--accent-light)]"
@@ -553,7 +563,10 @@ export const MessageBubble = memo(function MessageBubble({ message, onTeachQuest
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
           <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
-            {isUser ? 'Bạn' : 'Demi AI'} · {message.time}
+            {isUser ? 'Bạn' : 'Demi AI'}
+            {!isUser && message.aiMode === 'llm' ? ' · Qwen2.5 0.5B' : ''}
+            {' · '}
+            {message.time}
           </span>
           {!isUser && !message.isStreaming && message.text.length > 0 && (
             <button
@@ -673,7 +686,13 @@ export default function ChatWindow({
               onClick={onOpenLearningManager}
               className="hidden h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-strong)] bg-[var(--surface-panel)]/85 px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] md:inline-flex"
             >
-              <Cpu className="h-3.5 w-3.5 text-[var(--accent-light)]" aria-hidden="true" />
+              {llmStatus === 'loading' || llmStatus === 'generating' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-light)]" aria-hidden="true" />
+              ) : llmStatus === 'error' ? (
+                <AlertCircle className="h-3.5 w-3.5 text-[var(--danger)]" aria-hidden="true" />
+              ) : (
+                <Cpu className="h-3.5 w-3.5 text-[var(--accent-light)]" aria-hidden="true" />
+              )}
               <span>{llmStatusSummary(llmStatus)}</span>
               <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" aria-hidden="true" />
             </button>
@@ -825,7 +844,7 @@ export default function ChatWindow({
             <div className="demi-welcome-stage mx-auto flex min-h-full flex-col items-center justify-center text-center">
               <DemiOrbHero />
 
-              <h2 className="font-display mt-7 text-3xl font-bold tracking-tight text-[var(--text-primary)] sm:text-[40px] [text-wrap:balance]">
+              <h2 className="font-display mt-7 text-[32px] font-bold tracking-tight text-[var(--text-primary)] sm:text-[42px] [text-wrap:balance]">
                 Bạn muốn bắt đầu từ đâu?
               </h2>
               <p className="mt-3 max-w-lg text-sm leading-relaxed text-[var(--text-secondary)]">
@@ -841,21 +860,21 @@ export default function ChatWindow({
                     type="button"
                     disabled={isTyping || isStreaming || isDataLoading}
                     onClick={() => onSendMessage(item.question)}
-                    className="demi-prompt-card group flex min-h-[124px] flex-col justify-between rounded-2xl border p-4.5 transition-all duration-150 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="demi-prompt-card group flex min-h-[132px] flex-col justify-between rounded-2xl border p-5 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                        <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent-soft)]">
+                      <span className="inline-flex items-center gap-2.5 text-xs font-semibold text-[var(--text-primary)]">
+                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--accent-border)]/40 bg-[var(--accent-soft)]">
                           <StarterIcon id={item.id} />
                         </span>
                         <span>{item.topic}</span>
                       </span>
                       <ArrowRight
-                        className="h-3.5 w-3.5 shrink-0 text-[var(--accent-light)] opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100"
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--accent-light)] opacity-0 transition-all duration-150 group-hover:translate-x-0.5 group-hover:opacity-100"
                         aria-hidden="true"
                       />
                     </div>
-                    <p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    <p className="mt-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
                       {item.question}
                     </p>
                   </button>

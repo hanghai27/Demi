@@ -15,6 +15,9 @@ async function getTransformers() {
     transformers.env.useBrowserCache = true;
     transformers.env.useWasmCache = true;
     transformers.env.cacheKey = 'demi-transformers-cache';
+    if (transformers.env?.backends?.onnx?.webgpu) {
+      transformers.env.backends.onnx.webgpu.powerPreference = undefined;
+    }
     transformersModule = transformers;
     return transformers;
   }).catch((error) => {
@@ -92,6 +95,22 @@ function resolveModelDescriptor(candidate) {
   return model;
 }
 
+const WEBGPU_PIPELINE_STALL_MS = 45_000;
+const WEBGPU_FIRST_TOKEN_TIMEOUT_MS = 20_000;
+const REMOTE_METADATA_TIMEOUT_MS = 12_000;
+
+function withTimeout(promise, timeoutMs, message) {
+  let timer = null;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+}
+
 async function getAvailableDtypes(modelId, options = {}) {
   const { ModelRegistry } = await getTransformers();
   const cached = await ModelRegistry.get_available_dtypes(modelId, {
@@ -99,12 +118,19 @@ async function getAvailableDtypes(modelId, options = {}) {
     local_files_only: true,
   }).catch(() => []);
 
-  // Cache chỉ phản ánh những biến thể đã tải trên máy, không phải toàn bộ
-  // dtype mà model cung cấp. Hợp nhất cache và metadata từ repository.
-  const remote = await ModelRegistry.get_available_dtypes(modelId, {
-    ...options,
-    local_files_only: false,
-  }).catch(() => []);
+  if (Array.isArray(cached) && cached.length > 0) {
+    return [...new Set(cached)];
+  }
+
+  // Khi chưa có bản cache cục bộ, tra cứu metadata từ repository với timeout ngắn để tránh treo vô hạn.
+  const remote = await withTimeout(
+    ModelRegistry.get_available_dtypes(modelId, {
+      ...options,
+      local_files_only: false,
+    }),
+    REMOTE_METADATA_TIMEOUT_MS,
+    'Hết thời gian kiểm tra định dạng mô hình từ máy chủ.'
+  ).catch(() => []);
 
   return [...new Set([...(cached || []), ...(remote || [])])];
 }
@@ -136,13 +162,13 @@ async function chooseRuntime(model) {
   // Chỉ chọn q4f16 khi adapter công bố shader-f16.
   if (adapter && supportsF16 && dtypes.includes('q4f16') &&
     (flexible || quantization === 'q4f16')) {
-    return { device: 'webgpu', dtype: 'q4f16', reason: 'webgpu-shader-f16' };
+    return { device: 'webgpu', dtype: 'q4f16', reason: 'webgpu-shader-f16', adapter };
   }
 
   // Với model yêu cầu dtype cố định, không âm thầm đổi lượng tử hóa.
   if (!flexible && quantization !== 'q4f16') {
     if (adapter && dtypes.includes(quantization)) {
-      return { device: 'webgpu', dtype: quantization, reason: 'webgpu-fixed-dtype' };
+      return { device: 'webgpu', dtype: quantization, reason: 'webgpu-fixed-dtype', adapter };
     }
     if (!dtypes.includes(quantization)) {
       throw new Error('Model không cung cấp dtype đã cấu hình: ' + quantization);
@@ -257,12 +283,58 @@ function progressCallback(requestId) {
   });
 }
 
+function setOnnxWebGpuAdapter(transformers, adapter) {
+  const webgpuEnv = transformers?.env?.backends?.onnx?.webgpu;
+  if (!webgpuEnv) return;
+  webgpuEnv.powerPreference = undefined;
+  webgpuEnv.adapter = adapter || undefined;
+}
+
 async function createPipeline(model, options, requestId) {
-  const { pipeline } = await getTransformers();
-  return pipeline('text-generation', model.id, {
-    ...options,
-    revision: model.revision,
-    progress_callback: progressCallback(requestId),
+  const transformers = await getTransformers();
+  const { pipeline } = transformers;
+  const { adapter, reason: _reason, ...pipelineOptions } = options;
+  setOnnxWebGpuAdapter(transformers, pipelineOptions.device === 'webgpu' ? adapter : null);
+
+  if (pipelineOptions.device !== 'webgpu') {
+    return pipeline('text-generation', model.id, {
+      ...pipelineOptions,
+      revision: model.revision,
+      progress_callback: progressCallback(requestId),
+    });
+  }
+
+  // Bảo vệ khỏi trường hợp WebGPU shader/session bị treo sau khi tải tệp xong.
+  let stallTimer = null;
+  let settled = false;
+  const baseProgress = progressCallback(requestId);
+  const resetStallTimer = (rejectStall) => {
+    if (stallTimer !== null) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => {
+      if (!settled) {
+        rejectStall(new Error('Khởi tạo WebGPU vượt quá thời gian chờ; chuyển sang WASM.'));
+      }
+    }, WEBGPU_PIPELINE_STALL_MS);
+  };
+
+  return new Promise((resolve, reject) => {
+    resetStallTimer(reject);
+    pipeline('text-generation', model.id, {
+      ...pipelineOptions,
+      revision: model.revision,
+      progress_callback: (event) => {
+        resetStallTimer(reject);
+        baseProgress(event);
+      },
+    }).then((instance) => {
+      settled = true;
+      if (stallTimer !== null) clearTimeout(stallTimer);
+      resolve(instance);
+    }, (error) => {
+      settled = true;
+      if (stallTimer !== null) clearTimeout(stallTimer);
+      reject(error);
+    });
   });
 }
 
@@ -411,28 +483,76 @@ async function generate(requestId, payload) {
     } = transformers;
     interruptCriteria = new InterruptableStoppingCriteria();
     const messages = getMessages(payload);
-    const run = async () => {
+    let emittedAnyToken = false;
+    const run = async ({ firstTokenTimeoutMs = null } = {}) => {
       let generatedText = '';
+      let firstTokenTimer = null;
+      const clearFirstTokenTimer = () => {
+        if (firstTokenTimer !== null) {
+          clearTimeout(firstTokenTimer);
+          firstTokenTimer = null;
+        }
+      };
+
+      let onFirstTokenTimeout = null;
+      const armFirstTokenTimer = (delayMs) => {
+        clearFirstTokenTimer();
+        if (!onFirstTokenTimeout) return;
+        firstTokenTimer = setTimeout(onFirstTokenTimeout, delayMs);
+      };
+
       const streamer = new TextStreamer(generator.tokenizer, {
         skip_prompt: true,
         skip_special_tokens: true,
+        token_callback_function: () => {
+          if (!stopRequested && !emittedAnyToken && onFirstTokenTimeout) {
+            armFirstTokenTimer(firstTokenTimeoutMs);
+          }
+        },
         callback_function: (chunk) => {
-          if (!stopRequested) generatedText += chunk;
+          if (stopRequested || !chunk) return;
+          clearFirstTokenTimer();
+          generatedText += chunk;
+          emittedAnyToken = true;
+          send(requestId, { type: 'token', token: chunk });
         },
       });
-      await generator(
+
+      const generationPromise = generator(
         messages,
         buildGenerationOptions(payload, streamer, interruptCriteria, StoppingCriteriaList)
       );
+
+      if (firstTokenTimeoutMs && firstTokenTimeoutMs > 0) {
+        const timeoutPromise = new Promise((_, reject) => {
+          onFirstTokenTimeout = () => {
+            if (!stopRequested && !emittedAnyToken) {
+              interruptCriteria?.interrupt();
+              reject(new Error('WebGPU không phản hồi token đầu tiên kịp thời.'));
+            }
+          };
+          armFirstTokenTimer(firstTokenTimeoutMs);
+        });
+        try {
+          await Promise.race([generationPromise, timeoutPromise]);
+        } finally {
+          onFirstTokenTimeout = null;
+          clearFirstTokenTimer();
+        }
+      } else {
+        await generationPromise;
+      }
       return generatedText;
     };
 
     let text;
     try {
-      text = await run();
+      text = await run(
+        activeDevice === 'webgpu'
+          ? { firstTokenTimeoutMs: WEBGPU_FIRST_TOKEN_TIMEOUT_MS }
+          : undefined
+      );
     } catch (gpuError) {
-      // Một số driver cho pipeline khởi tạo thành công nhưng lỗi ở OrtRun/Gather khi suy luận.
-      // Không phát token trước khi hoàn tất để lần chạy lại không tạo câu trả lời bị nhân đôi.
       if (activeDevice !== 'webgpu') throw gpuError;
       if (stopRequested) {
         send(requestId, {
@@ -443,6 +563,11 @@ async function generate(requestId, payload) {
           dtype: activeDtype,
         });
         return;
+      }
+
+      if (emittedAnyToken) {
+        emittedAnyToken = false;
+        send(requestId, { type: 'reset' });
       }
 
       send(requestId, {
@@ -523,7 +648,6 @@ async function generate(requestId, payload) {
       text = await run();
     }
 
-    if (text) send(requestId, { type: 'token', token: text });
     send(requestId, {
       type: stopRequested ? 'cancelled' : 'complete',
       text,
