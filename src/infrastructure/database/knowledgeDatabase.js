@@ -2466,6 +2466,18 @@ export async function verifyShadowParity({ sampleQuery = '', pageSize = 200, max
     }
   }
 
+  if (sampleQuery && diffs.length < maxDiffs) {
+    const [legacyHybrid, generationHybrid] = await Promise.all([
+      searchKnowledgeHybridCandidates(sampleQuery, { bypassGenerationRouting: true, maxCandidates: 200 }),
+      repo.searchHybridCandidates(sampleQuery, { maxCandidates: 200 }),
+    ]);
+    const legacyHybridIds = legacyHybrid.map((record) => `${record.source}:${record.id}`);
+    const generationHybridIds = generationHybrid.map((record) => `${record.source}:${record.id}`);
+    if (JSON.stringify(legacyHybridIds) !== JSON.stringify(generationHybridIds)) {
+      addDiff(`hybrid search("${sampleQuery}") ranking mismatch: legacy=[${legacyHybridIds.join(',')}] vs generation=[${generationHybridIds.join(',')}]`);
+    }
+  }
+
   return {
     inSync: diffs.length === 0,
     diffs,
