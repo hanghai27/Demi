@@ -492,7 +492,7 @@ A future generation layer is not complete until every row has a parity test.
 
 #### Scope boundary
 
-This implementation adds generation-owned IndexedDB stores through an additive schema-v14 upgrade. Existing v13 canonical records, version history, reviews, and restore staging remain intact. Production application reads and writes still use the legacy stores: the generation repository and lifecycle manager are not yet wired into application callers, and no v13 data-copy/dual-write cutover is performed. Do not interpret the schema bump or lifecycle tests as a completed production migration.
+The current implementation adds generation-owned IndexedDB stores through an additive schema-v15 upgrade. Existing v13 canonical records, version history, reviews, and restore staging remain intact as the fallback source of truth until cutover. The generation repository is now routed through the application database API behind the durable cutover metadata flag. A restartable snapshot migration and a journaled dual-write migration are implemented; the latter records legacy mutations, catches up to a high-water revision under a final write fence, verifies counts/checksum, and can atomically switch the active pointer and read-routing flag before releasing that fence. Production cutover remains disabled by default and must not be enabled until the real-browser recovery and parity acceptance matrix has been exercised.
 
 ### IndexedDB index constraint discovered during implementation planning
 
@@ -505,7 +505,7 @@ Do not attempt to create indexes such as
 reject that schema.
 
 Use one of these explicit designs for each multi-entry query family, and benchmark
-the selected one before finalizing schema v14:
+the selected one before finalizing the additive generation schema:
 
 1. **Dedicated inverted stores (preferred for large datasets):** create generation-
    scoped rows with scalar compound keys such as
@@ -536,7 +536,7 @@ throughput, and search p95 so the index design is evaluated end-to-end.
 
 
 
-### Additive schema-v14 physical layout (created by the production versionchange migration)
+### Additive schema-v15 physical layout (created by the production versionchange migration)
 
 `generationIndexing.js` creates these stores inside the production v13-to-v14 versionchange transaction. The legacy v13 stores are kept in place and remain authoritative for application behavior. Chromium tests exercise an isolated schema and recovery flows; the generation repository has not yet been connected to application reads/writes. The one-million-record benchmark and full adapter parity review are still required before cutover.
 
@@ -636,7 +636,7 @@ before marking its manifest `ready`.
 
 The separate `GenerationKnowledgeRepository` adapter has broad CRUD, indexed search, source/pack, version/review, and embedding-maintenance operations, but complete v13 API parity is not established. Its constructor pins an explicit generation ID and paged results return that ID. The remaining parity suite must compare normalized records, ordering, counts, candidate identities/ranking, version timelines, review states, embedding maintenance, metadata semantics, and all source/pack mutations against v13 fixtures.
 
-The schema-v14 stores are now registered additively while the v13 source stores are left untouched. The production data-copy migration, serialized/journaled dual-write, read switch, and guarded activation are still pending. Any future cutover must verify record/history/review counts and checksum before activation; rollback must restore the previous pointer, and cleanup must never delete the v13 source or active generation. The Chromium one-million-record benchmark artifact is still required.
+The schema-v15 stores are registered additively while the v13 source stores remain available. The current code now includes restartable snapshot migration with revision-aware checkpoints, a replayable journaled dual-write coordinator, generation-aware routing across the database API, pointer activation/rollback, integrity verification, generation-based streaming/staged restore, and startup fallback to a retained generation or legacy mode. The public production cutover coordinator now requires a fresh journaled migration and keeps the legacy write fence through pointer activation and routing-flag commit, closing the race where an acknowledged legacy write could otherwise land between journal cleanup and cutover. These paths are implemented but are not certified complete until browser recovery, full API parity, and post-change benchmark evidence are attached to the exact commit.
 
 
 
@@ -648,14 +648,14 @@ The repository is constrained to **44 tracked project files** and **one Markdown
 | --- | --- | --- |
 | Repository shape | 44 tracked files; README.md is the only Markdown file | Re-check the recursive Git tree before handover |
 | Dark/Light UI refresh | Theme tokens, light-mode sidebar contrast, and streaming stop-action contrast fixes are committed; responsive Chromium smoke passed on HEAD `0d02524` | Manual visual inspection on physical desktop/mobile devices remains useful |
-| Production schema | Additive IndexedDB schema v14 creates generation stores and preserves legacy v13 stores | Test upgrade from real v13 fixtures, blocked upgrade, interrupted upgrade, quota and corruption recovery |
-| Generation repository | CRUD/postings, source/pack, version/review, embedding and metadata compatibility helpers exist; only `building` generations accept writes; ready/active/retained snapshots are immutable; active-pointer metadata key is reserved | Table-driven parity against every public v13 API, including ordering, counts, ranking, pagination and edge cases |
-| Generation migration | Lifecycle supports building/ready/active/retained and atomic pointer activation/rollback | Implement a restartable v13 snapshot copy with checksum, counts, history/reviews and safe cleanup |
-| Dual-write consistency | Not integrated into production mutation paths | Add a replayable mutation journal or write gate; prove acknowledged writes appear exactly once before activation |
-| Generation read cutover | Not enabled; v13 remains authoritative | Shadow-read parity, consistency checks, guarded flag, rollback test, and only then enable production reads |
+| Production schema | Additive IndexedDB schema v15 creates generation stores and preserves legacy v13 stores | Real Chromium upgrade/recovery evidence for v13 fixtures, blocked upgrade, interrupted upgrade, quota and corruption |
+| Generation repository | Application database APIs now route reads/writes through an explicit generation snapshot when the cutover flag is active; legacy remains the default | Table-driven parity for every public v13 API, including ordering, counts, ranking, pagination, metadata, history/review and edge cases |
+| Generation migration | Restartable snapshot copy and journaled dual-write/high-water replay are implemented with bounded checkpoints and final write fencing | Exercise restart at every checkpoint, lease expiry, quota failure, journal replay/reconcile, checksum failure and activation boundary in real Chromium |
+| Dual-write consistency | Legacy mutation transactions advance a durable revision and append replayable journal entries; unknown/unreplayable operations trigger full reconciliation; final catch-up holds the cross-tab write barrier | Prove each writer is covered and that concurrent acknowledged writes are present exactly once after cutover; verify journal cleanup/restart behavior |
+| Generation read cutover | Generation-aware readers/writers and guarded cutover/rollback APIs are implemented; cutover defaults to legacy and requires a fresh journaled migration | Complete shadow parity and multi-tab recovery tests before enabling in production; verify startup rollback after failures both before and after pointer switch |
 | Qwen2.5 inference | Real Chromium worker inference passed on HEAD `0d02524` using `onnx-community/Qwen2.5-0.5B-Instruct` revision `22942cb`; WASM `q4` fallback completed 141 generated characters in 29.87 s. Artifact `qwen25-browser-inference.json` is attached to benchmark run `47358439396` | WebGPU was not selected in this CI environment; verify WebGPU separately on supported hardware if it is a release requirement |
 | Pretrained embeddings | Real Chromium online and offline validation passed on HEAD `0d02524` using `onnx-community/granite-embedding-97m-multilingual-r2-ONNX` (384 dimensions); offline validation blocked external network and loaded the cached model successfully. Artifact is included in run `47358439396` | Repeat through the integrated production migration/read path; current evidence validates embedding retrieval, not the production cutover |
 | Chromium 1M benchmark | Real Chromium completed one 100k warm-up plus three measured runs of exactly 1,000,000 synthetic Q&A records on HEAD `0d02524`; backup/restore included in all measured runs. Median: write 136.86 s (7,307 records/s), count 49.4 ms, first page 4.2 ms, random read-100 5.8 ms, lexical 52.8 ms, offline vector 228.9 ms, hybrid 275.8 ms, backup export 52.05 s, full restore 294.26 s. All three restored 1,000,000 records; root checksum `36f1b98c...01cd4a5` matched in all runs and sample integrity passed. Artifact: run `47358439396` | Repeat on a final post-migration build with production-shaped data; current fixture is explicitly synthetic and used a 16 GiB Chromium quota override |
-| Merge to main | PR #22 remains open and unmerged | Merge only after all blocking acceptance evidence above is green and review findings are resolved |
+| Merge to main | PR #22 was merged into `main` as `8a42221`; current `main` HEAD is `c2db043` | Keep follow-up work on a separate branch and merge only after the remaining acceptance evidence is green |
 
 **Handover rule:** a green unit test or additive schema upgrade is not proof of a complete production cutover. Do not delete v13 stores, turn on generation reads, or claim completion until the migration, dual-write, parity, recovery, inference, and one-million-record browser benchmark evidence is attached to PR #22.
