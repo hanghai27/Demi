@@ -910,6 +910,7 @@ export async function restoreKnowledgeStreamToGeneration(file, options = {}) {
 }
 
 async function commitStagedRestoreToGeneration(database, restoreId, {
+  generationBarrierToken,
   replaceSources = SOURCES,
   retainCount = 1,
   dualWriteLegacy = false,
