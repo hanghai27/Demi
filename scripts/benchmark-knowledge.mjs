@@ -1326,7 +1326,8 @@ try {
       streamingGenerationRestoreCommitted: true,
       corruptedBackupRejectedAndStagingCleaned: true,
       quotaFailureSurfaced: true,
-      abandonedRestoreRecovered: true,\n      twoTabAcknowledgedWritePreserved: true,
+      abandonedRestoreRecovered: true,
+      twoTabAcknowledgedWritePreserved: true,
     };
   });
 
