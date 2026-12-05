@@ -1973,6 +1973,7 @@ export class GenerationKnowledgeRepository {
     metadataStore = 'metadata',
     allowActiveWrites = false,
     expectedPointerRevision = null,
+    bypassGenerationWriteBarrier = false,
   } = {}) {
     if (!database || typeof database.transaction !== 'function') {
       throw new TypeError('database must be an open IndexedDB database.');
@@ -1982,7 +1983,7 @@ export class GenerationKnowledgeRepository {
     this.metadataStore = requireNonEmptyString(metadataStore, 'metadataStore');
     this.allowActiveWrites = Boolean(allowActiveWrites);
     this.expectedPointerRevision = expectedPointerRevision ?? null;
-    this.bypassGenerationWriteBarrier = Boolean(arguments[2]?.bypassGenerationWriteBarrier);
+    this.bypassGenerationWriteBarrier = Boolean(bypassGenerationWriteBarrier);
   }
 
   _hasMetadataStore() {
