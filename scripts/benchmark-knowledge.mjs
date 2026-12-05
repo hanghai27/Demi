@@ -497,6 +497,7 @@ try {
     const databaseModule = await import('/src/infrastructure/database/knowledgeDatabase.js');
     const backupModule = await import('/src/features/backup/backupService.js');
     const storageModule = await import('/src/utils/chatStorage.js');
+    const barrierModule = await import('/src/infrastructure/database/legacyKnowledgeWriteBarrier.js');
     if (Object.prototype.toString.call(globalThis.indexedDB) !== '[object IDBFactory]') {
       throw new Error('Test is not using the browser native IndexedDB factory.');
     }
@@ -776,6 +777,81 @@ try {
       throw new Error('Native upgrade did not retain the legacy record version.');
     }
 
+    // Exercise the cross-tab write fence with Chromium's native IndexedDB.
+    const barrierDatabase = await databaseModule.openKnowledgeDatabase();
+    const barrierToken = await barrierModule.acquireLegacyKnowledgeWriteBarrier(barrierDatabase);
+    let nativeWriterBlocked = false;
+    try {
+      await databaseModule.putKnowledgeRecord({
+        id: 'native-barrier-blocked',
+        question: 'Native barrier should block this write?',
+        answer: 'A held migration lease must reject the writer.',
+      }, { source: 'learned' });
+    } catch (error) {
+      nativeWriterBlocked = /writes are paused/i.test(error?.message || '');
+    } finally {
+      await barrierModule.releaseLegacyKnowledgeWriteBarrier(barrierDatabase, barrierToken);
+    }
+    if (!nativeWriterBlocked) {
+      throw new Error('Native IndexedDB writer was not blocked by the durable migration barrier.');
+    }
+    const revisionBeforeNativeWrite = await barrierModule.getLegacyKnowledgeWriteRevision(barrierDatabase);
+    await databaseModule.putKnowledgeRecord({
+      id: 'native-barrier-revision',
+      question: 'Native barrier revision should advance?',
+      answer: 'A successful write and its revision must commit together.',
+    }, { source: 'learned' });
+    const revisionAfterNativeWrite = await barrierModule.getLegacyKnowledgeWriteRevision(barrierDatabase);
+    if (revisionAfterNativeWrite !== revisionBeforeNativeWrite + 1) {
+      throw new Error('Native IndexedDB legacy write did not advance its source revision exactly once.');
+    }
+
+    // A stale embedding snapshot must not replace a newer record's user content.
+    const embeddingSnapshotInput = {
+      id: 'native-embedding-race',
+      question: 'Embedding snapshot question?',
+      answer: 'Original answer.',
+      aliases: ['original alias'],
+      keywords: ['original keyword'],
+    };
+    await databaseModule.putKnowledgeRecord(embeddingSnapshotInput, { source: 'learned' });
+    const embeddingSnapshot = (await databaseModule.getKnowledgeRecordsByIds(
+      [embeddingSnapshotInput.id],
+      { source: 'learned' }
+    ))[0];
+    await databaseModule.putKnowledgeRecord({
+      ...embeddingSnapshot,
+      answer: 'Updated answer from another tab.',
+    }, { source: 'learned' });
+    const latestEmbeddingRecord = (await databaseModule.getKnowledgeRecordsByIds(
+      [embeddingSnapshotInput.id],
+      { source: 'learned' }
+    ))[0];
+    const staleEmbeddingMerge = databaseModule.mergePretrainedEmbeddingIntoCurrentRecord(
+      latestEmbeddingRecord,
+      embeddingSnapshot,
+      { pretrainedEmbedding: new Int8Array([1, 2]), pretrainedVectorKeys: ['1:+'] }
+    );
+    if (staleEmbeddingMerge !== null ||
+      latestEmbeddingRecord.answer !== 'Updated answer from another tab.') {
+      throw new Error('Native IndexedDB stale embedding snapshot overwrote a newer record.');
+    }
+
+    // Compatibility metadata APIs must not mutate barrier or generation pointers.
+    for (const reservedKey of [
+      barrierModule.LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY,
+      barrierModule.LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
+      'knowledge:active-generation',
+    ]) {
+      let rejected = false;
+      try {
+        await databaseModule.setKnowledgeMetadata(reservedKey, null);
+      } catch (error) {
+        rejected = /reserved for database lifecycle management/i.test(error?.message || '');
+      }
+      if (!rejected) throw new Error(`Native metadata setter accepted reserved key ${reservedKey}.`);
+    }
+
     const storage = globalThis.window.localStorage;
     const previousLegacyValue = JSON.stringify([{
       id: 'real-browser-current',
@@ -862,6 +938,10 @@ try {
       generationAdapterVerified: true,
       upgradedVersion: upgradedDatabase.version,
       legacyRecordPreserved: true,
+      nativeWriteBarrierVerified: true,
+      nativeRevisionTrackingVerified: true,
+      staleEmbeddingMergeRejected: true,
+      reservedMetadataKeysProtected: true,
       fullRestoreCommitted: true,
       abortedCommitRolledBack: true,
     };
