@@ -1748,6 +1748,60 @@ test('lists knowledge in bounded pages and filters without returning the whole s
   assert.equal(filtered.records.length, 5);
 });
 
+test('resumes interrupted bulk imports without overwriting records changed after the first batch', async () => {
+  const database = await openKnowledgeDatabase();
+  let barrierToken: string | null = null;
+  let interrupted = false;
+  const records = [
+    { id: 'resume-a', question: 'Bulk import A', answer: 'Original A' },
+    { id: 'resume-b', question: 'Bulk import B', answer: 'Original B' },
+    { id: 'resume-c', question: 'Bulk import C', answer: 'Original C' },
+  ];
+
+  try {
+    await assert.rejects(
+      putKnowledgeRecords(records, {
+        source: 'learned',
+        batchSize: 1,
+        conflictPolicy: 'skip',
+        onProgress: async (progress) => {
+          if (!interrupted && progress.batchesCompleted === 1) {
+            interrupted = true;
+            barrierToken = await acquireLegacyKnowledgeWriteBarrier(database);
+          }
+        },
+      }),
+      /writes are paused/i,
+    );
+    assert.equal(interrupted, true);
+  } finally {
+    if (barrierToken) await releaseLegacyKnowledgeWriteBarrier(database, barrierToken);
+  }
+
+  await putKnowledgeRecord({
+    id: 'resume-a',
+    question: 'Bulk import A',
+    answer: 'Newer content saved after interruption.',
+  }, { source: 'learned' });
+
+  const resumed = await putKnowledgeRecords(records, {
+    source: 'learned',
+    batchSize: 1,
+    conflictPolicy: 'skip',
+  });
+  assert.deepEqual(resumed, { written: 2, skipped: 1, batches: 3 });
+
+  const imported = await getKnowledgeRecordsByIds(
+    records.map((record) => record.id),
+    { source: 'learned' },
+  );
+  assert.equal(imported.find((record) => record.id === 'resume-a')?.answer,
+    'Newer content saved after interruption.');
+  assert.equal(imported.length, 3);
+  assert.equal(imported.find((record) => record.id === 'resume-b')?.answer, 'Original B');
+  assert.equal(imported.find((record) => record.id === 'resume-c')?.answer, 'Original C');
+});
+
 test('rejects invalid records before writing any data', async () => {
   await assert.rejects(
     putKnowledgeRecords([
