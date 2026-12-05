@@ -3,6 +3,7 @@ import {
   acquireLegacyKnowledgeWriteBarrier,
   checkStorageQuotaForBytes,
   GENERATION_CLEANUP_PREFIX,
+  GENERATION_CUTOVER_KEY,
   GENERATION_JOURNAL_PREFIX,
   GENERATION_MIGRATION_PREFIX,
   getLegacyKnowledgeWriteRevision,
@@ -1293,6 +1294,8 @@ export class GenerationLifecycleManager {
   async migrateLegacyWithDualWrite({
     generationId,
     activate = false,
+    activateCutover = false,
+    dualWriteLegacy = false,
     checkQuota = true,
     onProgress,
   } = {}) {
@@ -1551,9 +1554,43 @@ export class GenerationLifecycleManager {
       }
       await cleanupDone;
 
+      let activatedPointer = null;
+      let cutoverConfig = null;
       if (activate) {
+        // Keep the legacy write barrier until both the active pointer and routing
+        // configuration are committed. Otherwise a legacy write could land after
+        // journal cleanup but before readers switch to the generation.
         await renewFinal();
-        await this.activateGeneration(generationId);
+        activatedPointer = await this.activateGeneration(generationId);
+        if (activateCutover) {
+          const updatedAt = new Date().toISOString();
+          const cutoverTx = this.database.transaction(this.metadataStore, 'readwrite');
+          const cutoverDone = generationTransactionResult(cutoverTx);
+          cutoverTx.objectStore(this.metadataStore).put({
+            key: GENERATION_CUTOVER_KEY,
+            value: {
+              mode: 'generation',
+              activeGenerationId: generationId,
+              dualWriteLegacy: Boolean(dualWriteLegacy),
+              reason: 'journaled-dual-write-migration',
+              updatedAt,
+            },
+            updatedAt,
+          });
+          await cutoverDone;
+          cutoverConfig = {
+            mode: 'generation',
+            activeGenerationId: generationId,
+            dualWriteLegacy: Boolean(dualWriteLegacy),
+            reason: 'journaled-dual-write-migration',
+            updatedAt,
+          };
+          if (typeof BroadcastChannel !== 'undefined') {
+            const channel = new BroadcastChannel('demi-generation');
+            channel.postMessage({ type: 'generation-cutover-changed', ...cutoverConfig });
+            channel.close();
+          }
+        }
       }
 
       return {
@@ -1566,6 +1603,8 @@ export class GenerationLifecycleManager {
         highWaterRevision,
         replayedEntries: sortedEntries.length,
         resumed: Boolean(existingCp),
+        pointer: activatedPointer,
+        cutover: cutoverConfig,
       };
     } finally {
       await releaseLegacyKnowledgeWriteBarrier(this.database, finalBarrier);
