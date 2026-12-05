@@ -2203,7 +2203,20 @@ export async function getGenerationCutoverStatus({ verifyChecksum = false } = {}
   return { cutover, pointer, manifests, activeHealth };
 }
 
-export async function verifyShadowParity({ sampleQuery = '' } = {}) {
+function canonicalParityValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalParityValue);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.keys(value)
+    .filter((key) => key !== 'generationId')
+    .sort()
+    .map((key) => [key, canonicalParityValue(value[key])]));
+}
+
+export async function verifyShadowParity({ sampleQuery = '', pageSize = 200, maxDiffs = 50 } = {}) {
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 1000 ||
+    !Number.isInteger(maxDiffs) || maxDiffs < 1 || maxDiffs > 500) {
+    throw new RangeError('Shadow parity pageSize/maxDiffs is invalid.');
+  }
   const database = await openKnowledgeDatabase();
   const lifecycle = new GenerationLifecycleManager(database, { metadataStore: KNOWLEDGE_METADATA_STORE });
   const pointer = await lifecycle.getPointer();
@@ -2227,30 +2240,120 @@ export async function verifyShadowParity({ sampleQuery = '' } = {}) {
   ]);
 
   const diffs = [];
+  const addDiff = (value) => {
+    if (diffs.length < maxDiffs) diffs.push(value);
+  };
   const legacyCounts = { total: legacyTotal };
   const generationCounts = { total: genTotal };
-  if (legacyTotal !== genTotal) {
-    diffs.push(`total: legacy=${legacyTotal} vs generation=${genTotal}`);
-  }
+  if (legacyTotal !== genTotal) addDiff(`total: legacy=${legacyTotal} vs generation=${genTotal}`);
+
   for (const [source, legacyCount, genCount] of sourcePairs) {
     legacyCounts[source] = legacyCount;
     generationCounts[source] = genCount;
-    if (legacyCount !== genCount) {
-      diffs.push(`${source}: legacy=${legacyCount} vs generation=${genCount}`);
+    if (legacyCount !== genCount) addDiff(`${source}: legacy=${legacyCount} vs generation=${genCount}`);
+
+    let afterLegacyId = null;
+    let afterGenerationId = null;
+    while (diffs.length < maxDiffs) {
+      const [legacyPage, generationPage] = await Promise.all([
+        getKnowledgePage({
+          source, afterId: afterLegacyId, limit: pageSize, approvedOnly: false,
+          bypassGenerationRouting: true,
+        }),
+        repo.getPage({
+          source, afterId: afterGenerationId, limit: pageSize, approvedOnly: false,
+        }),
+      ]);
+      const legacyRows = legacyPage.records.map(canonicalParityValue);
+      const generationRows = generationPage.records.map(canonicalParityValue);
+      if (JSON.stringify(legacyRows) !== JSON.stringify(generationRows)) {
+        const legacyById = new Map(legacyPage.records.map((record) => [record.id, record]));
+        const generationById = new Map(generationPage.records.map((record) => [record.id, record]));
+        const ids = [...new Set([...legacyById.keys(), ...generationById.keys()])].sort();
+        const mismatch = ids.find((id) =>
+          JSON.stringify(canonicalParityValue(legacyById.get(id) ?? null)) !==
+          JSON.stringify(canonicalParityValue(generationById.get(id) ?? null))
+        );
+        addDiff(`${source} record parity mismatch: ${mismatch || 'page ordering/content'}`);
+        break;
+      }
+      if (!legacyPage.hasMore && !generationPage.hasMore) break;
+      if (!legacyPage.nextCursor || !generationPage.nextCursor) {
+        addDiff(`${source} record pagination mismatch`);
+        break;
+      }
+      afterLegacyId = legacyPage.nextCursor;
+      afterGenerationId = generationPage.nextCursor;
     }
   }
-  if (sampleQuery) {
+
+  let legacyVersionCursor = null;
+  let generationVersionCursor = null;
+  while (diffs.length < maxDiffs) {
+    const [legacyPage, generationPage] = await Promise.all([
+      getKnowledgeVersionPage({
+        afterKey: legacyVersionCursor, limit: pageSize, bypassGenerationRouting: true,
+      }),
+      repo.getVersionPage({ afterKey: generationVersionCursor, limit: pageSize }),
+    ]);
+    if (JSON.stringify(legacyPage.records.map(canonicalParityValue)) !==
+      JSON.stringify(generationPage.records.map(canonicalParityValue))) {
+      addDiff('version history parity mismatch');
+      break;
+    }
+    if (!legacyPage.hasMore && !generationPage.hasMore) break;
+    if (!legacyPage.nextCursor || !generationPage.nextCursor) {
+      addDiff('version history pagination mismatch');
+      break;
+    }
+    legacyVersionCursor = legacyPage.nextCursor;
+    generationVersionCursor = generationPage.nextCursor;
+  }
+
+  let legacyReviewCursor = null;
+  let generationReviewCursor = null;
+  while (diffs.length < maxDiffs) {
+    const [legacyPage, generationPage] = await Promise.all([
+      getKnowledgeReviewPage({
+        afterId: legacyReviewCursor, limit: pageSize, bypassGenerationRouting: true,
+      }),
+      repo.getReviewPage({ afterId: generationReviewCursor, limit: pageSize }),
+    ]);
+    if (JSON.stringify(legacyPage.records.map(canonicalParityValue)) !==
+      JSON.stringify(generationPage.records.map(canonicalParityValue))) {
+      addDiff('review proposal parity mismatch');
+      break;
+    }
+    if (!legacyPage.hasMore && !generationPage.hasMore) break;
+    if (!legacyPage.nextCursor || !generationPage.nextCursor) {
+      addDiff('review proposal pagination mismatch');
+      break;
+    }
+    legacyReviewCursor = legacyPage.nextCursor;
+    generationReviewCursor = generationPage.nextCursor;
+  }
+
+  if (sampleQuery && diffs.length < maxDiffs) {
     const [legacyMatches, genMatches] = await Promise.all([
       searchKnowledgeCandidates(sampleQuery, { bypassGenerationRouting: true }),
       repo.searchKnowledgeCandidates(sampleQuery),
     ]);
-    const legacyIds = legacyMatches.map((r) => `${r.source}:${r.id}`);
-    const genIds = genMatches.map((r) => `${r.source}:${r.id}`);
+    const legacyIds = legacyMatches.map((record) => `${record.source}:${record.id}`);
+    const genIds = genMatches.map((record) => `${record.source}:${record.id}`);
     if (JSON.stringify(legacyIds) !== JSON.stringify(genIds)) {
-      diffs.push(`search("${sampleQuery}"): legacy=[${legacyIds.join(',')}] vs gen=[${genIds.join(',')}]`);
+      addDiff(`search("${sampleQuery}"): legacy=[${legacyIds.join(',')}] vs generation=[${genIds.join(',')}]`);
     }
   }
-  return { inSync: diffs.length === 0, diffs, legacyCounts, generationCounts, generationId: pointer.generationId };
+
+  return {
+    inSync: diffs.length === 0,
+    diffs,
+    legacyCounts,
+    generationCounts,
+    generationId: pointer.generationId,
+    pointerRevision: pointer.revision,
+    compared: { records: legacyTotal, versionHistory: true, reviewProposals: true },
+  };
 }
 
 export async function deleteKnowledgeDatabase() {
