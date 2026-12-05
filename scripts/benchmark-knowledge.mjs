@@ -516,6 +516,7 @@ try {
   const result = await page.evaluate(async () => {
     const databaseModule = await import('/src/infrastructure/database/knowledgeDatabase.js');
     const backupModule = await import('/src/features/backup/backupService.js');
+    const streamModule = await import('/src/infrastructure/backup/knowledgeBackup.js');
     const storageModule = await import('/src/utils/chatStorage.js');
     const barrierModule = await import('/src/infrastructure/database/legacyKnowledgeWriteBarrier.js');
     if (Object.prototype.toString.call(globalThis.indexedDB) !== '[object IDBFactory]') {
@@ -1020,7 +1021,7 @@ try {
       throw new Error('Generation API parity failed before restore: ' + parityBeforeRestore.diffs.join('; '));
     }
 
-    const backupReader = backupModule.createKnowledgeBackupStream({ chunkSize: 2 }).getReader();
+    const backupReader = streamModule.createKnowledgeBackupStream({ chunkSize: 2 }).getReader();
     const backupParts = [];
     while (true) {
       const { value, done } = await backupReader.read();
@@ -1028,8 +1029,8 @@ try {
       backupParts.push(value);
     }
     const backupBlob = new Blob(backupParts, { type: 'application/x-ndjson' });
-    const validStage = await backupModule.stageKnowledgeRestore(backupBlob, { batchSize: 2 });
-    const generationRestore = await backupModule.commitStagedKnowledgeRestore(validStage.restoreId, {
+    const validStage = await streamModule.stageKnowledgeRestore(backupBlob, { batchSize: 2 });
+    const generationRestore = await streamModule.commitStagedKnowledgeRestore(validStage.restoreId, {
       strategy: 'auto',
     });
     if (!generationRestore.committed || !generationRestore.generationId) {
@@ -1050,7 +1051,7 @@ try {
     const corruptText = backupText.replace(parsedChunk, parsedChunk.replace(/"checksum":"[a-f0-9]{64}"/, '"checksum":"' + '0'.repeat(64) + '"'));
     let corruptRejected = false;
     try {
-      await backupModule.stageKnowledgeRestore(new Blob([corruptText]), { batchSize: 2 });
+      await streamModule.stageKnowledgeRestore(new Blob([corruptText]), { batchSize: 2 });
     } catch {
       corruptRejected = true;
     }
@@ -1084,8 +1085,8 @@ try {
       record: { id: 'partial-record', source: 'learned', question: 'Partial?', answer: 'No.' },
     });
     await abandonedDone;
-    await backupModule.cleanupIncompleteKnowledgeRestores({ olderThanMs: 0 });
-    const abandonedStatus = await backupModule.getKnowledgeRestoreStatus(abandonedId);
+    await streamModule.cleanupIncompleteKnowledgeRestores({ olderThanMs: 0 });
+    const abandonedStatus = await streamModule.getKnowledgeRestoreStatus(abandonedId);
     const abandonedRead = upgradedDatabase.transaction(databaseModule.KNOWLEDGE_RESTORE_STAGING_STORE, 'readonly');
     const abandonedReadDone = databaseModule.transactionResult(abandonedRead);
     const abandonedRows = await databaseModule.requestResult(
