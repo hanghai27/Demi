@@ -1256,6 +1256,66 @@ test('rejects writes to reserved lifecycle metadata keys', async () => {
   assert.equal(await getKnowledgeMetadata(GENERATION_ACTIVE_POINTER_KEY), undefined);
 });
 
+test('legacy write barrier blocks every guarded legacy writer entry point', async () => {
+  const database = await openKnowledgeDatabase();
+  const seed = await putKnowledgeRecord({
+    id: 'barrier-matrix-seed',
+    question: 'Barrier matrix seed question',
+    answer: 'Seed content for guarded writer tests.',
+  }, { source: 'learned' });
+  const proposal = await createKnowledgeReviewProposal({
+    recordId: seed.id,
+    source: 'learned',
+    proposedRecord: { ...seed, answer: 'Proposed content.' },
+    similarity: 0.9,
+  });
+  const versions = await getKnowledgeVersions(seed.id, { source: 'learned' });
+  const staged = await stageKnowledgeRecordsRestore({ records: [] });
+  const token = await acquireLegacyKnowledgeWriteBarrier(database);
+
+  const writers: Array<[string, () => Promise<unknown>]> = [
+    ['putKnowledgeRecords', () => putKnowledgeRecords([{
+      id: 'barrier-matrix-bulk',
+      question: 'Bulk writer',
+      answer: 'Must be blocked.',
+    }], { source: 'learned' })],
+    ['putKnowledgeRecord', () => putKnowledgeRecord({
+      id: 'barrier-matrix-single',
+      question: 'Single writer',
+      answer: 'Must be blocked.',
+    }, { source: 'learned' })],
+    ['mergeKnowledgeHistory', () => mergeKnowledgeHistory({
+      versions,
+      reviews: [proposal],
+    })],
+    ['createKnowledgeReviewProposal', () => createKnowledgeReviewProposal({
+      recordId: seed.id,
+      source: 'learned',
+      proposedRecord: { ...seed, answer: 'Another proposal.' },
+    })],
+    ['resolveKnowledgeReviewProposal', () => resolveKnowledgeReviewProposal(proposal.proposalId, 'reject')],
+    ['deleteKnowledgeRecord', () => deleteKnowledgeRecord(seed.id, { source: 'learned' })],
+    ['replaceKnowledgeSource', () => replaceKnowledgeSource('learned', [])],
+    ['replaceKnowledgePack', () => replaceKnowledgePack('barrier-matrix', [])],
+    ['removeKnowledgePack', () => removeKnowledgePack('barrier-matrix')],
+    ['clearPretrainedEmbeddingIndex', () => clearPretrainedEmbeddingIndex({ batchSize: 1 })],
+    ['commitStagedKnowledgeRestore', () => commitStagedKnowledgeRestore(staged.restoreId)],
+  ];
+
+  try {
+    for (const [name, writer] of writers) {
+      await assert.rejects(writer(), /writes are paused/i, `${name} bypassed the legacy write barrier.`);
+    }
+  } finally {
+    await releaseLegacyKnowledgeWriteBarrier(database, token);
+  }
+
+  // Complete the empty staging session after releasing the barrier.
+  await commitStagedKnowledgeRestore(staged.restoreId, { replaceSources: [] });
+  assert.equal((await getKnowledgeRecordsByIds([seed.id], { source: 'learned' }))[0].answer,
+    'Seed content for guarded writer tests.');
+});
+
 test('keeps previous knowledge versions when a record is updated or deleted', async () => {
   await putKnowledgeRecord({
     id: 'versioned-entry',
