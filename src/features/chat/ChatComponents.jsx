@@ -132,12 +132,17 @@ export function ChatSidebar({
       if (!focusable.length) return;
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
+      const activeElement = document.activeElement;
+      if (event.shiftKey && (activeElement === first || event.target === first)) {
         event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+        last.focus({ preventScroll: true });
+      } else if (!event.shiftKey && (activeElement === last || event.target === last)) {
         event.preventDefault();
-        first.focus();
+        first.focus({ preventScroll: true });
+      } else if (!dialog.contains(activeElement)) {
+        // Recover focus if browser chrome or an external control moved it outside.
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus({ preventScroll: true });
       }
     };
 
