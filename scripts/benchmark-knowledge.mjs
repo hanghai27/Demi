@@ -1012,7 +1012,10 @@ try {
       },
       similarity: 0.91,
     });
-    const cutover = await databaseModule.enableGenerationCutover({ verifyChecksum: true });
+    const cutover = await databaseModule.enableGenerationCutover({
+      verifyChecksum: true,
+      dualWriteLegacy: true,
+    });
     if (!cutover.health?.ok) throw new Error('Native dual-write migration did not pass integrity verification.');
     const parityBeforeRestore = await databaseModule.verifyShadowParity({
       sampleQuery: 'Generation API parity record?',
@@ -1020,6 +1023,94 @@ try {
     });
     if (!parityBeforeRestore.inSync) {
       throw new Error('Generation API parity failed before restore: ' + parityBeforeRestore.diffs.join('; '));
+    }
+
+    // Exercise the public v13-compatible database API after cutover, not only
+    // the repository adapter. Dual-write is enabled here so the legacy snapshot
+    // remains a comparison oracle for each completed mutation.
+    const routedByIds = await databaseModule.getKnowledgeRecordsByIds(
+      ['parity-record'], { source: 'learned' }
+    );
+    const routedPage = await databaseModule.getKnowledgePage({
+      source: 'learned', limit: 10, approvedOnly: false,
+    });
+    const routedList = await databaseModule.listKnowledgeRecords({
+      source: 'learned', offset: 0, limit: 10,
+    });
+    const routedCount = await databaseModule.countKnowledgeRecords('learned');
+    const routedVersions = await databaseModule.getKnowledgeVersions(
+      'parity-record', { source: 'learned' }
+    );
+    const routedVersionPage = await databaseModule.getKnowledgeVersionPage({ limit: 10 });
+    const routedReviews = await databaseModule.getKnowledgeReviewProposals({ status: 'pending_review' });
+    const routedReviewPage = await databaseModule.getKnowledgeReviewPage({ limit: 10 });
+    const routedCandidates = await databaseModule.searchKnowledgeCandidates(
+      'Generation API parity record?', { maxCandidates: 20 }
+    );
+    const routedHybrid = await databaseModule.searchKnowledgeHybridCandidates(
+      'Generation API parity record?', { maxCandidates: 20 }
+    );
+    if (routedByIds.length !== 1 || routedByIds[0].id !== 'parity-record' ||
+      !routedPage.records.some((record) => record.id === 'parity-record') ||
+      !routedList.records.some((record) => record.id === 'parity-record') ||
+      routedCount < 1 || routedVersions.length < 1 || routedVersionPage.records.length < 1 ||
+      !routedReviews.some((proposal) => proposal.recordId === 'parity-record') ||
+      !routedReviewPage.records.some((proposal) => proposal.recordId === 'parity-record') ||
+      !routedCandidates.some((record) => record.id === 'parity-record') ||
+      !routedHybrid.some((record) => record.id === 'parity-record')) {
+      throw new Error('A public database read/search API diverged after generation cutover.');
+    }
+
+    await databaseModule.putKnowledgeRecord({
+      id: 'parity-record',
+      question: 'Generation API parity record?',
+      answer: 'Updated through the public routed API.',
+      status: 'approved',
+    }, { source: 'learned' });
+    const mutationProposal = await databaseModule.createKnowledgeReviewProposal({
+      recordId: 'parity-record',
+      source: 'learned',
+      proposedRecord: {
+        id: 'parity-record',
+        question: 'Generation API parity record?',
+        answer: 'A proposal created through the routed API.',
+        status: 'approved',
+      },
+      similarity: 0.88,
+    });
+    const mutationResolution = await databaseModule.resolveKnowledgeReviewProposal(
+      mutationProposal.proposalId,
+      'reject',
+    );
+    if (mutationResolution?.status !== 'rejected') {
+      throw new Error('Public review rejection did not preserve its legacy API result.');
+    }
+    await databaseModule.replaceKnowledgeSource('custom', [{
+      id: 'routed-custom',
+      question: 'Routed custom source replacement?',
+      answer: 'Source replacement must be scoped.',
+      status: 'approved',
+    }]);
+    await databaseModule.replaceKnowledgePack('routed-parity-pack', [{
+      id: 'routed-pack-record',
+      question: 'Routed pack replacement?',
+      answer: 'Pack replacement must be scoped.',
+      status: 'approved',
+    }]);
+    const routedPack = await databaseModule.searchKnowledgeCandidates(
+      'Routed pack replacement?', { source: 'pack', maxCandidates: 20 }
+    );
+    if (!routedPack.some((record) => record.id === 'routed-parity-pack:routed-pack-record')) {
+      throw new Error('Public pack replacement/search did not route to the active generation.');
+    }
+    await databaseModule.removeKnowledgePack('routed-parity-pack');
+    await databaseModule.deleteKnowledgeRecord('routed-custom', { source: 'custom' });
+    const parityAfterPublicMutations = await databaseModule.verifyShadowParity({
+      sampleQuery: 'Generation API parity record?',
+      pageSize: 2,
+    });
+    if (!parityAfterPublicMutations.inSync) {
+      throw new Error('Public API mutation parity failed: ' + parityAfterPublicMutations.diffs.join('; '));
     }
 
     const backupReader = streamModule.createKnowledgeBackupStream({ chunkSize: 2 }).getReader();
