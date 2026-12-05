@@ -869,8 +869,12 @@ async function restoreKnowledgeStreamToGenerationInternal(file, {
       expectedVersionCount,
       expectedReviewCount,
       sourceCounts: expectedSourceCounts,
+      beforeChecksumBatch: renewBarrier,
     });
-    const health = await lifecycle.verifyGenerationIntegrity(generationId, { verifyChecksum: true });
+    const health = await lifecycle.verifyGenerationIntegrity(generationId, {
+      verifyChecksum: true,
+      beforeChecksumBatch: renewBarrier,
+    });
     if (!health.ok) {
       throw new Error(`Generation restore integrity check failed: ${health.reason}.`);
     }
@@ -1055,8 +1059,18 @@ async function commitStagedRestoreToGeneration(database, restoreId, {
       expectedVersionCount,
       expectedReviewCount,
       sourceCounts: expectedSourceCounts,
+      beforeChecksumBatch: async () => {
+        await renewLegacyKnowledgeWriteBarrier(database, legacyBarrierToken);
+        await renewGenerationWriteBarrier(database, generationBarrierToken);
+      },
     });
-    const health = await lifecycle.verifyGenerationIntegrity(generationId, { verifyChecksum: true });
+    const health = await lifecycle.verifyGenerationIntegrity(generationId, {
+      verifyChecksum: true,
+      beforeChecksumBatch: async () => {
+        await renewLegacyKnowledgeWriteBarrier(database, legacyBarrierToken);
+        await renewGenerationWriteBarrier(database, generationBarrierToken);
+      },
+    });
     if (!health.ok) {
       throw new Error(`Generation restore integrity check failed: ${health.reason}.`);
     }
