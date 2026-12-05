@@ -1085,6 +1085,70 @@ try {
     if (mutationResolution?.status !== 'rejected') {
       throw new Error('Public review rejection did not preserve its legacy API result.');
     }
+
+    const acceptedProposal = await databaseModule.createKnowledgeReviewProposal({
+      recordId: 'parity-record',
+      source: 'learned',
+      proposedRecord: {
+        id: 'parity-record',
+        question: 'Generation API parity record?',
+        answer: 'Accepted through the generation API.',
+        status: 'approved',
+      },
+      similarity: 0.93,
+    });
+    const acceptedResolution = await databaseModule.resolveKnowledgeReviewProposal(
+      acceptedProposal.proposalId,
+      'accept',
+    );
+    if (acceptedResolution?.status !== 'accepted' ||
+      acceptedResolution.record?.answer !== 'Accepted through the generation API.') {
+      throw new Error('Generation review acceptance did not preserve the legacy API result.');
+    }
+
+    const staleProposal = await databaseModule.createKnowledgeReviewProposal({
+      recordId: 'parity-record',
+      source: 'learned',
+      proposedRecord: {
+        id: 'parity-record',
+        question: 'Generation API parity record?',
+        answer: 'This stale proposal must not overwrite newer user data.',
+        status: 'approved',
+      },
+      similarity: 0.9,
+    });
+    await databaseModule.putKnowledgeRecord({
+      id: 'parity-record',
+      question: 'Generation API parity record?',
+      answer: 'Newer user-authored value wins.',
+      status: 'approved',
+    }, { source: 'learned' });
+    const staleResolution = await databaseModule.resolveKnowledgeReviewProposal(
+      staleProposal.proposalId,
+      'accept',
+    );
+    const afterStaleResolution = (await databaseModule.getKnowledgeRecordsByIds(
+      ['parity-record'], { source: 'learned' }
+    ))[0];
+    if (staleResolution?.status !== 'stale' ||
+      afterStaleResolution?.answer !== 'Newer user-authored value wins.') {
+      throw new Error('Stale review acceptance overwrote a newer user-authored record.');
+    }
+
+    await databaseModule.setKnowledgeMetadata('generation-parity-user-metadata', {
+      owner: 'acceptance-test',
+      revision: 7,
+    });
+    const metadataRoundTrip = await databaseModule.getKnowledgeMetadata('generation-parity-user-metadata');
+    if (JSON.stringify(metadataRoundTrip) !== JSON.stringify({
+      owner: 'acceptance-test',
+      revision: 7,
+    })) {
+      throw new Error('Generation cutover changed public metadata semantics.');
+    }
+
+    await databaseModule.clearPretrainedEmbeddingIndex({ batchSize: 2 });
+
     await databaseModule.replaceKnowledgeSource('custom', [{
       id: 'routed-custom',
       question: 'Routed custom source replacement?',
