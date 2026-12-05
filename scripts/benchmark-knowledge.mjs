@@ -777,23 +777,41 @@ try {
       throw new Error('Native upgrade did not retain the legacy record version.');
     }
 
-    // Exercise the cross-tab write fence with Chromium's native IndexedDB.
+    // Exercise the cross-tab write fence with two independent native IndexedDB connections.
     const barrierDatabase = await databaseModule.openKnowledgeDatabase();
+    const secondConnectionRequest = globalThis.indexedDB.open(
+      databaseModule.KNOWLEDGE_DB_NAME,
+      databaseModule.KNOWLEDGE_DB_VERSION || 15
+    );
+    const secondConnection = await new Promise((resolve, reject) => {
+      secondConnectionRequest.onsuccess = () => resolve(secondConnectionRequest.result);
+      secondConnectionRequest.onerror = () => reject(secondConnectionRequest.error);
+    });
     const barrierToken = await barrierModule.acquireLegacyKnowledgeWriteBarrier(barrierDatabase);
     let nativeWriterBlocked = false;
     try {
-      await databaseModule.putKnowledgeRecord({
+      const blockedTransaction = barrierModule.createLegacyKnowledgeWriteTransaction(
+        secondConnection,
+        [databaseModule.KNOWLEDGE_STORE]
+      );
+      const blockedDone = databaseModule.transactionResult(blockedTransaction);
+      blockedTransaction.objectStore(databaseModule.KNOWLEDGE_STORE).put({
         id: 'native-barrier-blocked',
+        source: 'learned',
         question: 'Native barrier should block this write?',
         answer: 'A held migration lease must reject the writer.',
-      }, { source: 'learned' });
-    } catch (error) {
-      nativeWriterBlocked = /writes are paused/i.test(error?.message || '');
+      });
+      try {
+        await blockedDone;
+      } catch (error) {
+        nativeWriterBlocked = /writes are paused/i.test(error?.message || '');
+      }
     } finally {
       await barrierModule.releaseLegacyKnowledgeWriteBarrier(barrierDatabase, barrierToken);
+      secondConnection.close();
     }
     if (!nativeWriterBlocked) {
-      throw new Error('Native IndexedDB writer was not blocked by the durable migration barrier.');
+      throw new Error('A second native IndexedDB connection bypassed the durable migration barrier.');
     }
     const revisionBeforeNativeWrite = await barrierModule.getLegacyKnowledgeWriteRevision(barrierDatabase);
     await databaseModule.putKnowledgeRecord({
