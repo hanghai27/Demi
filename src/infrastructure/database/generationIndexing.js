@@ -211,6 +211,76 @@ export const GENERATION_INDEX_STORES = INDEX_FIELDS;
 // callers must opt into it from a future versionchange migration. v13 runtime
 // readers, writers, and restore transactions remain authoritative until parity
 // and Chromium recovery tests pass.
+export const GENERATION_WRITE_BARRIER_KEY = 'knowledge:generation-write-barrier';
+
+export async function acquireGenerationWriteBarrier(database, { leaseMs = 60 * 60 * 1000 } = {}) {
+  if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 60 * 60 * 1000) {
+    throw new RangeError('Generation write barrier lease must be between 30 seconds and one hour.');
+  }
+  const ownerId = globalThis.crypto?.randomUUID?.() ||
+    `generation-barrier-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const transaction = database.transaction('metadata', 'readwrite');
+  const completed = generationTransactionResult(transaction);
+  const store = transaction.objectStore('metadata');
+  const request = store.get(GENERATION_WRITE_BARRIER_KEY);
+  request.onsuccess = () => {
+    const current = request.result?.value;
+    if (current && (!Number.isFinite(current.expiresAt) || current.expiresAt > Date.now())) {
+      abortGenerationTransaction(transaction, 'Another generation restore already holds the write barrier.');
+      return;
+    }
+    const acquiredAt = Date.now();
+    store.put({
+      key: GENERATION_WRITE_BARRIER_KEY,
+      value: { ownerId, acquiredAt, renewedAt: acquiredAt, expiresAt: acquiredAt + leaseMs },
+      updatedAt: new Date(acquiredAt).toISOString(),
+    });
+  };
+  request.onerror = () => abortGenerationTransaction(transaction, 'Could not acquire the generation write barrier.');
+  await completed;
+  return { ownerId, leaseMs };
+}
+
+export async function renewGenerationWriteBarrier(database, token) {
+  if (!token?.ownerId || !Number.isInteger(token.leaseMs)) {
+    throw new TypeError('A valid generation write barrier token is required.');
+  }
+  const transaction = database.transaction('metadata', 'readwrite');
+  const completed = generationTransactionResult(transaction);
+  const store = transaction.objectStore('metadata');
+  const request = store.get(GENERATION_WRITE_BARRIER_KEY);
+  request.onsuccess = () => {
+    const current = request.result?.value;
+    if (!current || current.ownerId !== token.ownerId || current.expiresAt <= Date.now()) {
+      abortGenerationTransaction(transaction, 'Generation write barrier ownership was lost.');
+      return;
+    }
+    const renewedAt = Date.now();
+    store.put({
+      key: GENERATION_WRITE_BARRIER_KEY,
+      value: { ...current, renewedAt, expiresAt: renewedAt + token.leaseMs },
+      updatedAt: new Date(renewedAt).toISOString(),
+    });
+  };
+  request.onerror = () => abortGenerationTransaction(transaction, 'Could not renew the generation write barrier.');
+  await completed;
+  return true;
+}
+
+export async function releaseGenerationWriteBarrier(database, token) {
+  if (!token?.ownerId) return false;
+  const transaction = database.transaction('metadata', 'readwrite');
+  const completed = generationTransactionResult(transaction);
+  const store = transaction.objectStore('metadata');
+  const request = store.get(GENERATION_WRITE_BARRIER_KEY);
+  request.onsuccess = () => {
+    if (request.result?.value?.ownerId === token.ownerId) store.delete(GENERATION_WRITE_BARRIER_KEY);
+  };
+  request.onerror = () => abortGenerationTransaction(transaction, 'Could not release the generation write barrier.');
+  await completed;
+  return true;
+}
+
 export const GENERATION_STORE_NAMES = Object.freeze({
   manifests: 'knowledgeGenerations',
   records: 'knowledgeByGeneration',
@@ -427,11 +497,22 @@ function guardGenerationWritable(transaction, generationId, {
   allowActiveWrites = false,
   expectedPointerRevision = null,
   metadataStore = 'metadata',
+  bypassGenerationWriteBarrier = false,
 } = {}) {
   const request = transaction.objectStore(GENERATION_STORE_NAMES.manifests).get(generationId);
   request.onerror = () => abortGenerationTransaction(transaction, 'Failed to verify generation manifest.');
   request.onsuccess = () => {
     const manifest = request.result;
+    if (!bypassGenerationWriteBarrier && transaction.objectStoreNames.contains(metadataStore)) {
+      const barrierRequest = transaction.objectStore(metadataStore).get(GENERATION_WRITE_BARRIER_KEY);
+      barrierRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to verify generation write barrier.');
+      barrierRequest.onsuccess = () => {
+        const barrier = barrierRequest.result?.value;
+        if (barrier && (!Number.isFinite(barrier.expiresAt) || barrier.expiresAt > Date.now())) {
+          abortGenerationTransaction(transaction, 'Generation knowledge writes are paused for an atomic restore.');
+        }
+      };
+    }
     if (!manifest) {
       if (allowActiveWrites) {
         abortGenerationTransaction(transaction, `Generation "${generationId}" manifest is missing.`);
@@ -1901,6 +1982,7 @@ export class GenerationKnowledgeRepository {
     this.metadataStore = requireNonEmptyString(metadataStore, 'metadataStore');
     this.allowActiveWrites = Boolean(allowActiveWrites);
     this.expectedPointerRevision = expectedPointerRevision ?? null;
+    this.bypassGenerationWriteBarrier = Boolean(arguments[2]?.bypassGenerationWriteBarrier);
   }
 
   _hasMetadataStore() {
@@ -1909,9 +1991,7 @@ export class GenerationKnowledgeRepository {
 
   _writeStores(baseStores) {
     const stores = [...baseStores, GENERATION_STORE_NAMES.manifests];
-    if (this.allowActiveWrites && this._hasMetadataStore()) {
-      stores.push(this.metadataStore);
-    }
+    if (this._hasMetadataStore()) stores.push(this.metadataStore);
     return [...new Set(stores)];
   }
 
@@ -1928,6 +2008,7 @@ export class GenerationKnowledgeRepository {
       allowActiveWrites: this.allowActiveWrites,
       expectedPointerRevision: this.expectedPointerRevision,
       metadataStore: this.metadataStore,
+      bypassGenerationWriteBarrier: this.bypassGenerationWriteBarrier,
     });
   }
 
