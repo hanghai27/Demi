@@ -14,7 +14,7 @@ const tasks = [
 
 const startedAt = performance.now();
 const results = await Promise.all(tasks.map((task) => new Promise((resolve) => {
-  console.log(`\\n▶ Starting ${task.name}`);
+  console.log(`\n▶ Starting ${task.name}`);
   const child = spawn(process.execPath, task.args, {
     cwd: process.cwd(),
     env: process.env,
@@ -34,7 +34,7 @@ const results = await Promise.all(tasks.map((task) => new Promise((resolve) => {
 })));
 
 const failed = results.filter((result) => result.code !== 0);
-console.log(`\\nTest suites finished in ${((performance.now() - startedAt) / 1000).toFixed(1)}s.`);
+console.log(`\nTest suites finished in ${((performance.now() - startedAt) / 1000).toFixed(1)}s.`);
 if (failed.length) {
   console.error(`Failed suites: ${failed.map((result) => result.name).join(', ')}`);
   process.exitCode = 1;
