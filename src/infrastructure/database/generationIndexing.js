@@ -1080,11 +1080,12 @@ export class GenerationLifecycleManager {
     return readyManifest;
   }
 
-  /** @param {{ activatedAt?: string, cutoverConfig?: object, metadataEntries?: Array<{ key: string, value: unknown }> }} [options] */
+  /** @param {{ activatedAt?: string, cutoverConfig?: object, metadataEntries?: Array<{ key: string, value: unknown }>, metadataDeletes?: string[] }} [options] */
   async activateGeneration(generationId, {
     activatedAt = new Date().toISOString(),
     cutoverConfig = null,
     metadataEntries = [],
+    metadataDeletes = [],
   } = {}) {
     requireNonEmptyString(generationId, 'generationId');
     if (!Number.isFinite(Date.parse(activatedAt))) throw new TypeError('activatedAt must be a valid date string.');
@@ -1139,6 +1140,10 @@ export class GenerationLifecycleManager {
         }
         for (const entry of metadataEntries) {
           metadata.put({ key: entry.key, value: entry.value, updatedAt: activatedAt });
+        }
+        for (const key of metadataDeletes) {
+          if (typeof key !== 'string' || !key) throw new TypeError('metadataDeletes must contain non-empty keys.');
+          metadata.delete(key);
         }
       })
       .catch(() => transaction.abort());
