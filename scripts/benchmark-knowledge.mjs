@@ -902,6 +902,7 @@ try {
       barrierModule.LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY,
       barrierModule.LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
       'knowledge:active-generation',
+      'knowledge:generation-write-barrier',
     ]) {
       let rejected = false;
       try {
