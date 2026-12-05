@@ -160,7 +160,8 @@ export async function initializeDemi(options) {
     signal
   );
 
-  const cutover = await getGenerationCutoverConfig(database).catch(() => ({ mode: 'legacy' }));
+  // A metadata read failure is not proof that legacy routing is active; fail closed.
+  const cutover = await getGenerationCutoverConfig(database);
   if (cutover?.mode === 'generation') {
     await runStep(
       'generation-verify',
