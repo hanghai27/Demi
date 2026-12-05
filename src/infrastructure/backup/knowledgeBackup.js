@@ -23,6 +23,7 @@ import {
 } from '../database/generationIndexing.js';
 import {
   GENERATION_CLEANUP_PREFIX,
+  GENERATION_CUTOVER_KEY,
   LEGACY_KNOWLEDGE_DUAL_WRITE_KEY,
   checkStorageQuotaForBytes,
   createLegacyKnowledgeWriteTransaction,
@@ -1119,6 +1120,9 @@ export async function commitStagedKnowledgeRestore(restoreId, {
   }
   const database = await openKnowledgeDatabase();
   const cutover = await getGenerationCutoverConfig(database);
+  if (strategy === 'legacy' && cutover?.mode === 'generation') {
+    throw new Error('Không thể khôi phục trực tiếp vào kho legacy khi generation đang là nguồn dữ liệu hoạt động.');
+  }
   const useGeneration = strategy === 'generation' ||
     (strategy === 'auto' && cutover?.mode === 'generation');
   if (useGeneration) {
@@ -1154,6 +1158,7 @@ export async function commitStagedKnowledgeRestore(restoreId, {
   const staging = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
   const metadata = transaction.objectStore(KNOWLEDGE_METADATA_STORE);
   const journalRequest = metadata.get(`restore:${restoreId}`);
+  const cutoverRequest = metadata.get(GENERATION_CUTOVER_KEY);
   let abortRequested = false;
   const abortTransaction = () => {
     if (abortRequested) return;
@@ -1167,8 +1172,18 @@ export async function commitStagedKnowledgeRestore(restoreId, {
     }
   };
 
-  journalRequest.onsuccess = () => {
-    const journal = journalRequest.result?.value;
+  Promise.all([
+    requestResult(journalRequest),
+    requestResult(cutoverRequest),
+  ]).then(([journalEntry, cutoverEntry]) => {
+    const journal = journalEntry?.value;
+    // Re-check the routing flag in the same transaction as the legacy swap.
+    // This prevents an auto/legacy restore that observed stale routing state
+    // from committing into v13 after another tab has completed generation cutover.
+    if (cutoverEntry?.value?.mode === 'generation') {
+      abortTransaction();
+      return;
+    }
     if (!journal || journal.state !== 'staged') {
       abortTransaction();
       return;
@@ -1284,8 +1299,7 @@ export async function commitStagedKnowledgeRestore(restoreId, {
       };
       clearSource(0);
     };
-  };
-  journalRequest.onerror = abortTransaction;
+  }).catch(abortTransaction);
 
   // Keep the visible clear+insert swap atomic. Staging cleanup is not part of activation.
   await done;
