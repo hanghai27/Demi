@@ -1456,7 +1456,7 @@ export class GenerationLifecycleManager {
 
     // Phase 1: Establish dual-write anchor under short barrier lease.
     const startBarrier = await acquireLegacyKnowledgeWriteBarrier(this.database);
-    let dualWriteStartRevision = 0;
+    let dualWriteStartRevision;
     try {
       const manifest = await this.getManifest(generationId);
       if (manifest && ['ready', 'active', 'retained'].includes(manifest.state)) {
