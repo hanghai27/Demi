@@ -535,6 +535,7 @@ try {
     });
     const generationOpen = globalThis.indexedDB.open(generationDatabaseName, 1);
     generationOpen.onupgradeneeded = () => {
+      generationOpen.result.createObjectStore('metadata', { keyPath: 'key' });
       generationModule.createGenerationStores({
         database: generationOpen.result,
         transaction: generationOpen.transaction,
@@ -736,6 +737,26 @@ try {
         (await generationOne.searchByToken('native')).length !== 0 ||
         (await generationTwo.searchByToken('native')).length !== 1) {
         throw new Error('Native generation deletion or cross-generation isolation failed.');
+      }
+
+      // The cross-tab generation restore fence must reject writes from every
+      // ordinary repository while the restore owner can still build its snapshot.
+      const generationBarrier = await generationModule.acquireGenerationWriteBarrier(generationDatabase);
+      let generationWriterBlocked = false;
+      try {
+        await generationOne.putRecord({
+          id: 'blocked-during-generation-restore',
+          source: 'learned',
+          question: 'This write must wait for restore.',
+          answer: 'The generation barrier is active.',
+        });
+      } catch (error) {
+        generationWriterBlocked = /writes are paused/i.test(error?.message || '');
+      } finally {
+        await generationModule.releaseGenerationWriteBarrier(generationDatabase, generationBarrier);
+      }
+      if (!generationWriterBlocked) {
+        throw new Error('A generation writer bypassed the atomic restore barrier.');
       }
     } finally {
       generationDatabase.close();
@@ -970,10 +991,117 @@ try {
       throw new Error('Native transaction abort changed active IndexedDB data.');
     }
 
+    // Cut over a real v15 database and compare every record, version, and
+    // review page against the legacy stores before exercising generation restore.
+    await databaseModule.putKnowledgeRecord({
+      id: 'parity-record',
+      question: 'Generation API parity record?',
+      answer: 'This record must survive migration and restore.',
+      status: 'approved',
+    }, { source: 'learned' });
+    await databaseModule.createKnowledgeReviewProposal({
+      recordId: 'parity-record',
+      source: 'learned',
+      proposedRecord: {
+        id: 'parity-record',
+        question: 'Generation API parity record?',
+        answer: 'A reviewed replacement answer.',
+        status: 'approved',
+      },
+      similarity: 0.91,
+    });
+    const cutover = await databaseModule.enableGenerationCutover({ verifyChecksum: true });
+    if (!cutover.health?.ok) throw new Error('Native dual-write migration did not pass integrity verification.');
+    const parityBeforeRestore = await databaseModule.verifyShadowParity({
+      sampleQuery: 'Generation API parity record?',
+      pageSize: 2,
+    });
+    if (!parityBeforeRestore.inSync) {
+      throw new Error('Generation API parity failed before restore: ' + parityBeforeRestore.diffs.join('; '));
+    }
+
+    const backupReader = backupModule.createKnowledgeBackupStream({ chunkSize: 2 }).getReader();
+    const backupParts = [];
+    while (true) {
+      const { value, done } = await backupReader.read();
+      if (done) break;
+      backupParts.push(value);
+    }
+    const backupBlob = new Blob(backupParts, { type: 'application/x-ndjson' });
+    const validStage = await backupModule.stageKnowledgeRestore(backupBlob, { batchSize: 2 });
+    const generationRestore = await backupModule.commitStagedKnowledgeRestore(validStage.restoreId, {
+      strategy: 'auto',
+    });
+    if (!generationRestore.committed || !generationRestore.generationId) {
+      throw new Error('Staged streaming restore did not atomically activate its generation.');
+    }
+    const parityAfterRestore = await databaseModule.verifyShadowParity({
+      sampleQuery: 'Generation API parity record?',
+      pageSize: 2,
+    });
+    if (!parityAfterRestore.inSync) {
+      throw new Error('Generation API parity failed after restore: ' + parityAfterRestore.diffs.join('; '));
+    }
+
+    // Corrupt chunk data must be rejected before activation and leave no staged rows.
+    const backupText = await backupBlob.text();
+    const parsedChunk = backupText.split('\\n').find((line) => line.includes('"type":"chunk"'));
+    if (!parsedChunk) throw new Error('Generated streaming backup did not contain a chunk.');
+    const corruptText = backupText.replace(parsedChunk, parsedChunk.replace(/"checksum":"[a-f0-9]{64}"/, '"checksum":"' + '0'.repeat(64) + '"'));
+    let corruptRejected = false;
+    try {
+      await backupModule.stageKnowledgeRestore(new Blob([corruptText]), { batchSize: 2 });
+    } catch {
+      corruptRejected = true;
+    }
+    if (!corruptRejected) throw new Error('Corrupted streaming backup was accepted.');
+    const afterCorruptTx = upgradedDatabase.transaction(databaseModule.KNOWLEDGE_RESTORE_STAGING_STORE, 'readonly');
+    const afterCorruptDone = databaseModule.transactionResult(afterCorruptTx);
+    const stagedAfterCorrupt = await databaseModule.requestResult(
+      afterCorruptTx.objectStore(databaseModule.KNOWLEDGE_RESTORE_STAGING_STORE).count()
+    );
+    await afterCorruptDone;
+    if (stagedAfterCorrupt !== 0) throw new Error('Corrupted backup left orphaned staging records.');
+
+    // Simulate a tab being closed after the receiving marker and one staging batch
+    // are committed. Startup recovery must discard the abandoned restore safely.
+    const abandonedId = 'restore-abandoned-native-tab';
+    const abandonedTx = upgradedDatabase.transaction([
+      databaseModule.KNOWLEDGE_METADATA_STORE,
+      databaseModule.KNOWLEDGE_RESTORE_STAGING_STORE,
+    ], 'readwrite');
+    const abandonedDone = databaseModule.transactionResult(abandonedTx);
+    abandonedTx.objectStore(databaseModule.KNOWLEDGE_METADATA_STORE).put({
+      key: 'restore:' + abandonedId,
+      value: { restoreId: abandonedId, state: 'receiving', startedAt: '2000-01-01T00:00:00.000Z' },
+      updatedAt: '2000-01-01T00:00:00.000Z',
+    });
+    abandonedTx.objectStore(databaseModule.KNOWLEDGE_RESTORE_STAGING_STORE).put({
+      restoreId: abandonedId,
+      source: 'learned',
+      id: 'partial-record',
+      index: 0,
+      record: { id: 'partial-record', source: 'learned', question: 'Partial?', answer: 'No.' },
+    });
+    await abandonedDone;
+    await backupModule.cleanupIncompleteKnowledgeRestores({ olderThanMs: 0 });
+    const abandonedStatus = await backupModule.getKnowledgeRestoreStatus(abandonedId);
+    const abandonedRead = upgradedDatabase.transaction(databaseModule.KNOWLEDGE_RESTORE_STAGING_STORE, 'readonly');
+    const abandonedReadDone = databaseModule.transactionResult(abandonedRead);
+    const abandonedRows = await databaseModule.requestResult(
+      abandonedRead.objectStore(databaseModule.KNOWLEDGE_RESTORE_STAGING_STORE).index('restoreId')
+        .count(IDBKeyRange.only(abandonedId))
+    );
+    await abandonedReadDone;
+    if (abandonedStatus || abandonedRows !== 0) {
+      throw new Error('Startup recovery did not clean an abandoned mid-restore session.');
+    }
+
     await databaseModule.deleteKnowledgeDatabase();
     return {
       indexedDBFactory: Object.prototype.toString.call(globalThis.indexedDB),
       generationAdapterVerified: true,
+      generationWriteBarrierVerified: true,
       upgradedVersion: upgradedDatabase.version,
       legacyRecordPreserved: true,
       nativeWriteBarrierVerified: true,
@@ -982,6 +1110,11 @@ try {
       reservedMetadataKeysProtected: true,
       fullRestoreCommitted: true,
       abortedCommitRolledBack: true,
+      generationCutoverIntegrityVerified: true,
+      fullRecordHistoryReviewParityBeforeAndAfterRestore: true,
+      streamingGenerationRestoreCommitted: true,
+      corruptedBackupRejectedAndStagingCleaned: true,
+      abandonedRestoreRecovered: true,
     };
   });
 
