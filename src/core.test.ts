@@ -4372,7 +4372,8 @@ test('generation repository isolates version history and review proposals by gen
     assert.equal((await first.getReviewProposals({ status: 'pending_review' })).length, 0);
     assert.equal((await first.getReviewProposals({ status: 'rejected' })).length, 1);
     assert.equal((await first.getReviewProposals()).length, 1);
-    await assert.rejects(first.updateReviewStatus('review-1', 'accepted'), /aborted|abort/i);
+    await assert.rejects(first.updateReviewStatus('review-1', 'accepted'), /not pending/i);
+    assert.equal((await first.getReviewProposals({ status: 'rejected' }))[0].status, 'rejected');
     await assert.rejects(first.putVersions([{ ...version, content: { answer: 'conflict' } }]));
   } finally {
     database.close();
