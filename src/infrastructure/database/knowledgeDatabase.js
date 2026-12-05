@@ -767,6 +767,120 @@ export async function setKnowledgeMetadata(key, value) {
   return true;
 }
 
+
+/**
+ * Mirror the exact generation snapshot for one record into legacy stores.
+ * Preserve generation-created IDs and timestamps rather than replaying a
+ * mutation that would manufacture divergent history.
+ */
+async function mirrorGenerationRecordToLegacy(database, repo, source, recordId) {
+  const [generationRecord, versions, allReviews] = await Promise.all([
+    repo.getRecord(source, recordId),
+    repo.getVersions(source, recordId),
+    repo.getReviewProposals({}),
+  ]);
+  const reviews = allReviews.filter((proposal) => proposal.source === source && proposal.recordId === recordId);
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [
+    KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE,
+  ], { journalMutation: { op: 'untracked_legacy_tx' } });
+  const completed = transactionResult(transaction);
+  const recordsStore = transaction.objectStore(KNOWLEDGE_STORE);
+  const versionsStore = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
+  const reviewsStore = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE);
+  if (generationRecord) {
+    const { generationId: _generationId, ...legacyRecord } = generationRecord;
+    recordsStore.put(legacyRecord);
+  } else {
+    recordsStore.delete([source, recordId]);
+  }
+  const oldVersions = versionsStore.index('sourceRecord').getAllKeys([source, recordId]);
+  oldVersions.onsuccess = () => {
+    for (const key of oldVersions.result) versionsStore.delete(key);
+    for (const version of versions) {
+      const { generationId: _generationId, ...legacyVersion } = version;
+      versionsStore.put(legacyVersion);
+    }
+  };
+  oldVersions.onerror = () => abortTransactionSafely(transaction);
+  const oldReviews = reviewsStore.index('sourceRecord').getAllKeys([source, recordId]);
+  oldReviews.onsuccess = () => {
+    for (const key of oldReviews.result) reviewsStore.delete(key);
+    for (const proposal of reviews) {
+      const { generationId: _generationId, ...legacyProposal } = proposal;
+      reviewsStore.put(legacyProposal);
+    }
+  };
+  oldReviews.onerror = () => abortTransactionSafely(transaction);
+  await completed;
+}
+
+/** Reconcile a complete source while leaving all other sources untouched. */
+async function mirrorGenerationSourceToLegacy(database, repo, source) {
+  const generationRecords = [];
+  let afterId = null;
+  while (true) {
+    const page = await repo.getPage({ source, afterId, limit: 200, approvedOnly: false });
+    generationRecords.push(...page.records);
+    if (!page.hasMore || !page.nextCursor) break;
+    afterId = page.nextCursor;
+  }
+  const generationVersions = [];
+  let afterVersionKey = null;
+  while (true) {
+    const page = await repo.getVersionPage({ afterKey: afterVersionKey, limit: 500 });
+    generationVersions.push(...page.records.filter((item) => item.source === source));
+    if (!page.hasMore || !page.nextCursor) break;
+    afterVersionKey = page.nextCursor;
+  }
+  const generationReviews = [];
+  let afterReviewId = null;
+  while (true) {
+    const page = await repo.getReviewPage({ afterId: afterReviewId, limit: 500 });
+    generationReviews.push(...page.records.filter((item) => item.source === source));
+    if (!page.hasMore || !page.nextCursor) break;
+    afterReviewId = page.nextCursor;
+  }
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [
+    KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE,
+  ], { journalMutation: { op: 'untracked_legacy_tx' } });
+  const completed = transactionResult(transaction);
+  const recordsStore = transaction.objectStore(KNOWLEDGE_STORE);
+  const versionsStore = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
+  const reviewsStore = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE);
+  const currentRecords = recordsStore.index('source').getAll(source);
+  currentRecords.onsuccess = () => {
+    const oldRows = currentRecords.result;
+    const ids = new Set([...oldRows.map((item) => item.id), ...generationRecords.map((item) => item.id)]);
+    for (const record of oldRows) recordsStore.delete([source, record.id]);
+    for (const record of generationRecords) {
+      const { generationId: _generationId, ...legacyRecord } = record;
+      recordsStore.put(legacyRecord);
+    }
+    for (const recordId of ids) {
+      const oldVersions = versionsStore.index('sourceRecord').getAllKeys([source, recordId]);
+      oldVersions.onsuccess = () => {
+        for (const key of oldVersions.result) versionsStore.delete(key);
+        for (const version of generationVersions.filter((item) => item.recordId === recordId)) {
+          const { generationId: _generationId, ...legacyVersion } = version;
+          versionsStore.put(legacyVersion);
+        }
+      };
+      oldVersions.onerror = () => abortTransactionSafely(transaction);
+      const oldReviews = reviewsStore.index('sourceRecord').getAllKeys([source, recordId]);
+      oldReviews.onsuccess = () => {
+        for (const key of oldReviews.result) reviewsStore.delete(key);
+        for (const proposal of generationReviews.filter((item) => item.recordId === recordId)) {
+          const { generationId: _generationId, ...legacyProposal } = proposal;
+          reviewsStore.put(legacyProposal);
+        }
+      };
+      oldReviews.onerror = () => abortTransactionSafely(transaction);
+    }
+  };
+  currentRecords.onerror = () => abortTransactionSafely(transaction);
+  await completed;
+}
+
 export async function putKnowledgeRecord(record, { source = 'learned', bypassGenerationRouting = false } = {}) {
   const normalized = normalizeKnowledgeRecord(record, source);
   await addCachedPretrainedEmbeddings([normalized]);
@@ -775,7 +889,7 @@ export async function putKnowledgeRecord(record, { source = 'learned', bypassGen
   if (routing.active) {
     const written = await routing.writeRepo.putKnowledgeRecord(normalized, { source });
     if (routing.cutover.dualWriteLegacy) {
-      await putKnowledgeRecord(record, { source, bypassGenerationRouting: true });
+      await mirrorGenerationRecordToLegacy(database, routing.writeRepo, source, normalized.id);
     }
     return written;
   }
@@ -1015,7 +1129,7 @@ export async function createKnowledgeReviewProposal({
   if (routing.active) {
     const proposal = await routing.writeRepo.createReviewProposal({ recordId, source, proposedRecord, similarity });
     if (routing.cutover.dualWriteLegacy) {
-      await mergeKnowledgeHistory({ reviews: [proposal], bypassGenerationRouting: true });
+      await mirrorGenerationRecordToLegacy(database, routing.writeRepo, source, recordId);
     }
     return proposal;
   }
@@ -1082,9 +1196,11 @@ export async function resolveKnowledgeReviewProposal(proposalId, decision, { byp
   const database = await openKnowledgeDatabase();
   const routing = await readGenerationRouting(database, { bypassGenerationRouting });
   if (routing.active) {
+    const proposal = (await routing.writeRepo.getReviewProposals({}))
+      .find((item) => item.proposalId === proposalId);
     const resolution = await routing.writeRepo.resolveKnowledgeReviewProposal(proposalId, decision);
-    if (routing.cutover.dualWriteLegacy) {
-      await resolveKnowledgeReviewProposal(proposalId, decision, { bypassGenerationRouting: true }).catch(() => null);
+    if (routing.cutover.dualWriteLegacy && proposal) {
+      await mirrorGenerationRecordToLegacy(database, routing.writeRepo, proposal.source, proposal.recordId);
     }
     return resolution;
   }
@@ -1180,7 +1296,7 @@ export async function deleteKnowledgeRecord(id, { source = 'learned', bypassGene
   if (routing.active) {
     const result = await routing.writeRepo.deleteKnowledgeRecord(id, { source });
     if (routing.cutover.dualWriteLegacy) {
-      await deleteKnowledgeRecord(id, { source, bypassGenerationRouting: true });
+      await mirrorGenerationRecordToLegacy(database, routing.writeRepo, source, id);
     }
     return result;
   }
@@ -1228,7 +1344,7 @@ export async function replaceKnowledgeSource(source, records, { bypassGeneration
   if (routing.active) {
     const result = await routing.writeRepo.replaceKnowledgeSource(source, normalized);
     if (routing.cutover.dualWriteLegacy) {
-      await replaceKnowledgeSource(source, records, { bypassGenerationRouting: true });
+      await mirrorGenerationSourceToLegacy(database, routing.writeRepo, source);
     }
     return result;
   }
@@ -1295,7 +1411,7 @@ export async function replaceKnowledgePack(packId, records, { bypassGenerationRo
   if (routing.active) {
     const result = await routing.writeRepo.replaceKnowledgePack(packId, records);
     if (routing.cutover.dualWriteLegacy) {
-      await replaceKnowledgePack(packId, records, { bypassGenerationRouting: true });
+      await mirrorGenerationSourceToLegacy(database, routing.writeRepo, 'pack');
     }
     return result;
   }
@@ -1350,7 +1466,7 @@ export async function removeKnowledgePack(packId, { bypassGenerationRouting = fa
   if (routing.active) {
     const result = await routing.writeRepo.removeKnowledgePack(packId);
     if (routing.cutover.dualWriteLegacy) {
-      await removeKnowledgePack(packId, { bypassGenerationRouting: true });
+      await mirrorGenerationSourceToLegacy(database, routing.writeRepo, 'pack');
     }
     return result;
   }
