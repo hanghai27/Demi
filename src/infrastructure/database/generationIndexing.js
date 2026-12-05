@@ -24,10 +24,11 @@ import {
 } from '../../engines/retrieval/pretrainedEmbeddingMath.js';
 
 /**
- * Pure helpers for the proposed generation-scoped IndexedDB inverted stores.
+ * Generation-scoped IndexedDB storage, indexing, migration, and lifecycle layer.
  *
- * This module is intentionally not wired into the v13 database. It can be
- * parity-tested independently before any schema migration or production cutover.
+ * The physical stores are added by the v15 upgrade while v13 stores remain intact.
+ * Application routing is opt-in through the durable cutover metadata flag; keep
+ * legacy storage as the default until browser parity and recovery acceptance pass.
  */
 
 const INDEX_FIELDS = Object.freeze({
