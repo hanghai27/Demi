@@ -617,8 +617,9 @@ async function preserveUnreplacedSourcesAndLocalHistory({
   let afterKey = null;
   while (true) {
     const page = await getKnowledgeVersionPage({ afterKey, limit: 500, ...pinOpts });
-    if (page.records.length) {
-      const res = await repo.putVersions(page.records, { ignoreConflicts: true });
+    const retainedVersions = page.records.filter((version) => !replaceSources.includes(version.source));
+    if (retainedVersions.length) {
+      const res = await repo.putVersions(retainedVersions, { ignoreConflicts: true });
       preservedVersions += res.written;
     }
     if (!page.hasMore) break;
@@ -629,8 +630,9 @@ async function preserveUnreplacedSourcesAndLocalHistory({
   let afterReviewId = null;
   while (true) {
     const page = await getKnowledgeReviewPage({ afterId: afterReviewId, limit: 500, ...pinOpts });
-    if (page.records.length) {
-      const res = await repo.putReviewProposals(page.records, { ignoreConflicts: true });
+    const retainedReviews = page.records.filter((proposal) => !replaceSources.includes(proposal.source));
+    if (retainedReviews.length) {
+      const res = await repo.putReviewProposals(retainedReviews, { ignoreConflicts: true });
       preservedReviews += res.written;
     }
     if (!page.hasMore) break;
@@ -797,9 +799,7 @@ export async function restoreKnowledgeStreamToGeneration(file, {
           } else {
             const source = rawRecord?.source;
             if (!SOURCES.includes(source)) throw new Error('Backup chứa nguồn kiến thức không hợp lệ.');
-            if (!replaceSources.includes(source)) {
-              throw new Error(`Backup chứa nguồn "${source}" không nằm trong danh sách thay thế.`);
-            }
+            if (!replaceSources.includes(source)) continue;
             const normalized = normalizeKnowledgeRecord(rawRecord, source);
             expectedSourceCounts[source] += 1;
             recordBatch.push(normalized);
@@ -953,9 +953,7 @@ async function commitStagedRestoreToGeneration(database, restoreId, {
         } else if (stagedRecord.backupType === 'knowledge-review') {
           reviews.push(stagedRecord.proposal);
         } else {
-          if (!replaceSources.includes(stagedRecord.source)) {
-            throw new Error(`Staging chứa nguồn "${stagedRecord.source}" không nằm trong danh sách thay thế.`);
-          }
+          if (!replaceSources.includes(stagedRecord.source)) continue;
           expectedSourceCounts[stagedRecord.source] += 1;
           records.push(stagedRecord);
         }
@@ -1186,11 +1184,9 @@ export async function commitStagedKnowledgeRestore(restoreId, {
                 };
                 request.onerror = abortTransaction;
               } else {
-                if (!replaceSources.includes(stagedRecord.source)) {
-                  abortTransaction();
-                  return;
+                if (replaceSources.includes(stagedRecord.source)) {
+                  knowledge.put(stagedRecord);
                 }
-                knowledge.put(stagedRecord);
               }
             }
             batchProcessed = true;
