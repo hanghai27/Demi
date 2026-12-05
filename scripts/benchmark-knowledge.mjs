@@ -509,9 +509,24 @@ try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext();
   const page = await context.newPage();
+  const concurrentPage = await context.newPage();
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
+  concurrentPage.on('pageerror', (error) => pageErrors.push(error.message));
   await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
+  await concurrentPage.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
+  await page.exposeFunction('writeConcurrentKnowledgeDuringRestore', async () =>
+    concurrentPage.evaluate(async () => {
+      const db = await import('/src/infrastructure/database/knowledgeDatabase.js');
+      await db.putKnowledgeRecord({
+        id: 'concurrent-tab-learned',
+        question: 'Concurrent tab write during staged restore?',
+        answer: 'This acknowledged write must survive the restore.',
+        status: 'approved',
+      }, { source: 'learned' });
+      return true;
+    })
+  );
 
   const result = await page.evaluate(async () => {
     const databaseModule = await import('/src/infrastructure/database/knowledgeDatabase.js');
@@ -1186,11 +1201,25 @@ try {
     }
     const backupBlob = new Blob(backupParts, { type: 'application/x-ndjson' });
     const validStage = await streamModule.stageKnowledgeRestore(backupBlob, { batchSize: 2 });
+    // A second real browser tab acknowledges a write after staging but before
+    // activation. Because learned is not a selected restore source, that write
+    // must be carried into the new generation rather than being lost.
+    const concurrentWriteAcknowledged = await window.writeConcurrentKnowledgeDuringRestore();
+    if (!concurrentWriteAcknowledged) {
+      throw new Error('The concurrent browser tab did not acknowledge its write.');
+    }
     const generationRestore = await streamModule.commitStagedKnowledgeRestore(validStage.restoreId, {
       strategy: 'auto',
+      replaceSources: ['custom'],
     });
     if (!generationRestore.committed || !generationRestore.generationId) {
       throw new Error('Staged streaming restore did not atomically activate its generation.');
+    }
+    const concurrentRecord = (await databaseModule.getKnowledgeRecordsByIds(
+      ['concurrent-tab-learned'], { source: 'learned' }
+    ))[0];
+    if (concurrentRecord?.answer !== 'This acknowledged write must survive the restore.') {
+      throw new Error('A concurrent acknowledged write was lost during staged restore activation.');
     }
     const parityAfterRestore = await databaseModule.verifyShadowParity({
       sampleQuery: 'Generation API parity record?',
@@ -1297,7 +1326,7 @@ try {
       streamingGenerationRestoreCommitted: true,
       corruptedBackupRejectedAndStagingCleaned: true,
       quotaFailureSurfaced: true,
-      abandonedRestoreRecovered: true,
+      abandonedRestoreRecovered: true,\n      twoTabAcknowledgedWritePreserved: true,
     };
   });
 
