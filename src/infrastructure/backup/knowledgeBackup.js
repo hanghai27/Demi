@@ -843,30 +843,27 @@ export async function restoreKnowledgeStreamToGeneration(file, {
       expectedReviewCount,
       sourceCounts: expectedSourceCounts,
     });
-
-    const pointer = await lifecycle.activateGeneration(generationId);
-    await setGenerationCutoverConfig({
-      mode: 'generation',
-      activeGenerationId: generationId,
-      dualWriteLegacy,
-      reason,
-    });
+    const health = await lifecycle.verifyGenerationIntegrity(generationId, { verifyChecksum: true });
+    if (!health.ok) {
+      throw new Error(`Generation restore integrity check failed: ${health.reason}.`);
+    }
 
     const completedAt = new Date().toISOString();
-    const metaTx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-    const metaDone = transactionResult(metaTx);
-    metaTx.objectStore(KNOWLEDGE_METADATA_STORE).put({
-      key: 'restore:last-success',
-      value: {
-        restoreId: generationId,
-        generationId,
-        records: streamItems,
-        generationRecords: ready.recordCount,
-        completedAt,
-      },
-      updatedAt: completedAt,
+    const pointer = await lifecycle.activateGeneration(generationId, {
+      activatedAt: completedAt,
+      cutoverConfig: { mode: 'generation', activeGenerationId: generationId, dualWriteLegacy, reason },
+      metadataEntries: [{
+        key: 'restore:last-success',
+        value: {
+          restoreId: generationId,
+          generationId,
+          records: streamItems,
+          generationRecords: ready.recordCount,
+          completedAt,
+          checksum: health.checksum,
+        },
+      }],
     });
-    await metaDone;
 
     void lifecycle.cleanupOldGenerations({ retainCount }).catch(() => {
       // Retention sweep failures do not roll back an already-activated generation.
@@ -1006,30 +1003,38 @@ async function commitStagedRestoreToGeneration(database, restoreId, {
       expectedReviewCount,
       sourceCounts: expectedSourceCounts,
     });
-    const pointer = await lifecycle.activateGeneration(generationId);
-    await setGenerationCutoverConfig({
-      mode: 'generation',
-      activeGenerationId: generationId,
-      dualWriteLegacy,
-      reason: 'staged-restore',
-    });
+    const health = await lifecycle.verifyGenerationIntegrity(generationId, { verifyChecksum: true });
+    if (!health.ok) {
+      throw new Error(`Generation restore integrity check failed: ${health.reason}.`);
+    }
 
     const completedAt = new Date().toISOString();
-    const metaTx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-    const metaDone = transactionResult(metaTx);
-    const metaStore = metaTx.objectStore(KNOWLEDGE_METADATA_STORE);
-    metaStore.put({
-      key: 'restore:last-success',
-      value: { restoreId, generationId, records: journal.records, completedAt },
-      updatedAt: completedAt,
+    const pointer = await lifecycle.activateGeneration(generationId, {
+      activatedAt: completedAt,
+      cutoverConfig: {
+        mode: 'generation',
+        activeGenerationId: generationId,
+        dualWriteLegacy,
+        reason: 'staged-restore',
+      },
+      metadataEntries: [
+        {
+          key: 'restore:last-success',
+          value: {
+            restoreId,
+            generationId,
+            records: journal.records,
+            completedAt,
+            checksum: health.checksum,
+          },
+        },
+        {
+          key: `restore:cleanup:${restoreId}`,
+          value: { restoreId, state: 'cleanup', completedAt },
+        },
+      ],
+      metadataDeletes: [`restore:${restoreId}`],
     });
-    metaStore.put({
-      key: `restore:cleanup:${restoreId}`,
-      value: { restoreId, state: 'cleanup', completedAt },
-      updatedAt: completedAt,
-    });
-    metaStore.delete(`restore:${restoreId}`);
-    await metaDone;
 
     void cleanupCommittedRestore(database, restoreId).catch(() => {});
     void lifecycle.cleanupOldGenerations({ retainCount }).catch(() => {});
