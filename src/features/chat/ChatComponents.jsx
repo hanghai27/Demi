@@ -228,7 +228,7 @@ export function MessageBubble({ message, onTeachQuestion }) {
   return (
     <div data-sender={message.sender} data-streaming={message.isStreaming ? 'true' : 'false'} className={`flex items-end gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
       {!isUser && <div aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0B2545] text-amber-400 shadow-xs"><ShieldCheck className="h-4 w-4" /></div>}
-      <div className={`flex min-w-0 max-w-[84%] flex-col sm:max-w-[76%] ${isUser ? 'items-end' : 'items-start'}`}>
+      <div className={`flex w-max min-w-0 max-w-[84%] flex-col sm:max-w-[76%] ${isUser ? 'items-end' : 'items-start'}`}>
         <div className={`break-words rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line shadow-xs ${isUser ? 'rounded-br-sm bg-[#1652A8] text-white' : 'rounded-bl-sm border border-slate-200 bg-white text-slate-800'}`}>
           <span>{message.text}</span>
           {!isUser && message.knowledgeOrigin === 'user_learning' && !message.isStreaming && <span className="mt-2 block text-[10px] font-semibold uppercase tracking-wide text-amber-700">Kiến thức người dùng cung cấp</span>}
