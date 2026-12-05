@@ -642,11 +642,11 @@ The schema-v15 stores are registered additively while the v13 source stores rema
 
 ## Project handover and acceptance status
 
-The repository is constrained to **44 tracked project files** and **one Markdown document (`README.md`)**. Keep future documentation in this file unless the owner changes that constraint.
+The repository is constrained to **44 project files plus the existing `.gitignore`** (45 tracked blobs total) and **one Markdown document (`README.md`)**. Do not add files; keep future documentation in this file unless the owner changes that constraint.
 
 | Delivery item | Current state | Acceptance evidence still required |
 | --- | --- | --- |
-| Repository shape | 44 tracked files; README.md is the only Markdown file | Re-check the recursive Git tree before handover |
+| Repository shape | 44 project files plus the existing .gitignore (45 tracked blobs); README.md is the only Markdown file | Re-check the recursive Git tree before handover; add no files |
 | Dark/Light UI refresh | Theme tokens, light-mode sidebar contrast, and streaming stop-action contrast fixes are committed; responsive Chromium smoke passed on HEAD `0d02524` | Manual visual inspection on physical desktop/mobile devices remains useful |
 | Production schema | Additive IndexedDB schema v15 creates generation stores and preserves legacy v13 stores | Real Chromium upgrade/recovery evidence for v13 fixtures, blocked upgrade, interrupted upgrade, quota and corruption |
 | Generation repository | Application database APIs now route reads/writes through an explicit generation snapshot when the cutover flag is active; legacy remains the default | Table-driven parity for every public v13 API, including ordering, counts, ranking, pagination, metadata, history/review and edge cases |
