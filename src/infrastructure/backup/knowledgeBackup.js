@@ -1394,7 +1394,7 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
         m.generationId !== activeDualWriteId &&
         (
           m.state === 'deleting' ||
-          (['building'].includes(m.state) &&
+          (['building', 'validating', 'ready'].includes(m.state) &&
             ['streaming-restore', 'staged-restore'].includes(m.reason) &&
             Date.parse(m.createdAt || '') < cutoff)
         ))
