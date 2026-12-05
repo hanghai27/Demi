@@ -4,15 +4,27 @@ import {
   KNOWLEDGE_RESTORE_STAGING_STORE,
   KNOWLEDGE_STORE,
   KNOWLEDGE_VERSIONS_STORE,
+  getGenerationCutoverConfig,
   getKnowledgePage,
   getKnowledgeReviewPage,
   getKnowledgeVersionPage,
   normalizeKnowledgeRecord,
   openKnowledgeDatabase,
   requestResult,
+  setGenerationCutoverConfig,
   transactionResult,
 } from '../database/knowledgeDatabase.js';
-import { createLegacyKnowledgeWriteTransaction } from '../database/legacyKnowledgeWriteBarrier.js';
+import {
+  GENERATION_STORE_NAMES,
+  GenerationKnowledgeRepository,
+  GenerationLifecycleManager,
+} from '../database/generationIndexing.js';
+import {
+  GENERATION_CLEANUP_PREFIX,
+  LEGACY_KNOWLEDGE_DUAL_WRITE_KEY,
+  checkStorageQuotaForBytes,
+  createLegacyKnowledgeWriteTransaction,
+} from '../database/legacyKnowledgeWriteBarrier.js';
 
 const KNOWLEDGE_BACKUP_FORMAT = 'demi-knowledge-stream';
 const KNOWLEDGE_BACKUP_VERSION = 2;
@@ -42,6 +54,30 @@ async function* backupLines({ chunkSize = KNOWLEDGE_BACKUP_CHUNK_SIZE } = {}) {
   if (!Number.isInteger(chunkSize) || chunkSize < 1 || chunkSize > 1000) {
     throw new RangeError('chunkSize phải nằm trong khoảng 1–1.000.');
   }
+
+  const initialCutover = await getGenerationCutoverConfig().catch(() => ({ mode: 'legacy' }));
+  let pinnedGenerationId = initialCutover?.mode === 'generation' ? (initialCutover.activeGenerationId || null) : null;
+  let pinnedPointerRevision = null;
+  const assertSameSnapshot = (page) => {
+    if (initialCutover?.mode !== 'generation') {
+      if (page?.generationId) {
+        const error = new Error('Active storage switched to generation mode during backup export.');
+        error.code = 'GENERATION_CHANGED';
+        throw error;
+      }
+      return;
+    }
+    if (pinnedGenerationId === null && page?.generationId) {
+      pinnedGenerationId = page.generationId;
+    }
+    if (pinnedPointerRevision === null && page?.pointerRevision != null) {
+      pinnedPointerRevision = page.pointerRevision;
+    }
+  };
+  const pinOptions = () => (pinnedGenerationId
+    ? { expectedGenerationId: pinnedGenerationId, expectedPointerRevision: pinnedPointerRevision }
+    : {});
+
   yield line({
     type: 'header',
     format: KNOWLEDGE_BACKUP_FORMAT,
@@ -69,7 +105,8 @@ async function* backupLines({ chunkSize = KNOWLEDGE_BACKUP_CHUNK_SIZE } = {}) {
   for (const source of SOURCES) {
     let afterId = null;
     while (true) {
-      const page = await getKnowledgePage({ source, afterId, limit: 200 });
+      const page = await getKnowledgePage({ source, afterId, limit: 200, ...pinOptions() });
+      assertSameSnapshot(page);
       for (const record of page.records) {
         batch.push(record);
         if (batch.length >= chunkSize) {
@@ -83,7 +120,8 @@ async function* backupLines({ chunkSize = KNOWLEDGE_BACKUP_CHUNK_SIZE } = {}) {
   }
   let afterKey = null;
   while (true) {
-    const page = await getKnowledgeVersionPage({ afterKey, limit: 1000 });
+    const page = await getKnowledgeVersionPage({ afterKey, limit: 1000, ...pinOptions() });
+    assertSameSnapshot(page);
     for (const version of page.records) {
       batch.push({
         backupType: 'knowledge-version',
@@ -101,7 +139,8 @@ async function* backupLines({ chunkSize = KNOWLEDGE_BACKUP_CHUNK_SIZE } = {}) {
   }
   let afterId = null;
   while (true) {
-    const page = await getKnowledgeReviewPage({ afterId, limit: 1000 });
+    const page = await getKnowledgeReviewPage({ afterId, limit: 1000, ...pinOptions() });
+    assertSameSnapshot(page);
     for (const proposal of page.records) {
       batch.push({
         backupType: 'knowledge-review',
@@ -542,12 +581,480 @@ export async function discardStagedKnowledgeRestore(restoreId) {
   return true;
 }
 
+async function preserveUnreplacedSourcesAndLocalHistory({
+  repo,
+  replaceSources,
+  sourceCounts,
+  pinnedGenerationId,
+  pinnedPointerRevision,
+}) {
+  const bypassGenerationRouting = !pinnedGenerationId;
+  const pinOpts = pinnedGenerationId
+    ? { expectedGenerationId: pinnedGenerationId, expectedPointerRevision: pinnedPointerRevision }
+    : { bypassGenerationRouting: true };
+
+  let preservedRecords = 0;
+  for (const source of SOURCES) {
+    if (replaceSources.includes(source)) continue;
+    let afterId = null;
+    while (true) {
+      const page = await getKnowledgePage({ source, afterId, limit: 200, ...pinOpts });
+      if (page.records.length) {
+        const res = await repo.putRecords(page.records, {
+          source,
+          conflictPolicy: 'skip',
+          batchSize: Math.max(200, page.records.length),
+        });
+        preservedRecords += res.written;
+        sourceCounts[source] = (sourceCounts[source] || 0) + res.written;
+      }
+      if (!page.hasMore) break;
+      afterId = page.nextCursor;
+    }
+  }
+
+  let preservedVersions = 0;
+  let afterKey = null;
+  while (true) {
+    const page = await getKnowledgeVersionPage({ afterKey, limit: 500, ...pinOpts });
+    if (page.records.length) {
+      const res = await repo.putVersions(page.records, { ignoreConflicts: true });
+      preservedVersions += res.written;
+    }
+    if (!page.hasMore) break;
+    afterKey = page.nextCursor;
+  }
+
+  let preservedReviews = 0;
+  let afterReviewId = null;
+  while (true) {
+    const page = await getKnowledgeReviewPage({ afterId: afterReviewId, limit: 500, ...pinOpts });
+    if (page.records.length) {
+      const res = await repo.putReviewProposals(page.records, { ignoreConflicts: true });
+      preservedReviews += res.written;
+    }
+    if (!page.hasMore) break;
+    afterReviewId = page.nextCursor;
+  }
+
+  return { preservedRecords, preservedVersions, preservedReviews, bypassGenerationRouting };
+}
+
+/**
+ * Streaming restore directly into an isolated `'building'` generation without
+ * staging double-copies or blocking active reads/writes until atomic pointer switch.
+ *
+ * @param {Blob | File} file
+ * @param {{
+ *   batchSize?: number,
+ *   replaceSources?: ('bundled' | 'custom' | 'learned' | 'pack')[],
+ *   retainCount?: number,
+ *   dualWriteLegacy?: boolean,
+ *   reason?: string,
+ * }} [options]
+ */
+export async function restoreKnowledgeStreamToGeneration(file, {
+  batchSize = 250,
+  replaceSources = SOURCES,
+  retainCount = 1,
+  dualWriteLegacy = false,
+  reason = 'streaming-restore',
+} = {}) {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
+    throw new RangeError('batchSize phải nằm trong khoảng 1–1.000.');
+  }
+  if (!Array.isArray(replaceSources) ||
+    replaceSources.some((source) => !SOURCES.includes(source)) ||
+    new Set(replaceSources).size !== replaceSources.length) {
+    throw new TypeError('Nguồn kiến thức cần thay thế không hợp lệ.');
+  }
+  if (!Number.isInteger(retainCount) || retainCount < 0 || retainCount > 10) {
+    throw new RangeError('retainCount phải nằm trong khoảng 0–10.');
+  }
+
+  if (Number.isFinite(file?.size) && file.size > 0) {
+    await checkStorageQuotaForBytes(file.size * 2, { safetyFactor: 1.0 });
+  }
+
+  const database = await openKnowledgeDatabase();
+  const lifecycle = new GenerationLifecycleManager(database, {
+    metadataStore: KNOWLEDGE_METADATA_STORE,
+    batchSize: Math.min(batchSize, 500),
+  });
+  const [currentCutover, currentPointer] = await Promise.all([
+    getGenerationCutoverConfig(database),
+    lifecycle.getPointer(),
+  ]);
+  const pinnedGenerationId = currentCutover?.mode === 'generation' ? (currentPointer?.generationId || null) : null;
+  const pinnedPointerRevision = pinnedGenerationId ? (currentPointer?.revision ?? null) : null;
+
+  const generationId = `gen-restore-${Date.now().toString(36)}-${globalThis.crypto?.randomUUID?.()?.slice(0, 8) || Math.random().toString(36).slice(2, 8)}`;
+  await lifecycle.createGeneration({
+    generationId,
+    parentGenerationId: pinnedGenerationId,
+    reason,
+  });
+  const repo = new GenerationKnowledgeRepository(database, generationId, {
+    metadataStore: KNOWLEDGE_METADATA_STORE,
+  });
+
+  let header = null;
+  let end = null;
+  let chunkIndex = 0;
+  let streamItems = 0;
+  let chain = '0'.repeat(64);
+  let recordBatch = [];
+  let versionBatch = [];
+  let reviewBatch = [];
+  let expectedRecordCount = 0;
+  let expectedVersionCount = 0;
+  let expectedReviewCount = 0;
+  const expectedSourceCounts = Object.fromEntries(SOURCES.map((source) => [source, 0]));
+
+  const flushBatches = async () => {
+    if (recordBatch.length) {
+      const currentBatch = recordBatch;
+      recordBatch = [];
+      const res = await repo.putRecords(currentBatch, {
+        conflictPolicy: 'skip',
+        batchSize: Math.max(batchSize, currentBatch.length),
+      });
+      if (res.skipped > 0) {
+        throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.');
+      }
+      expectedRecordCount += res.written;
+    }
+    if (versionBatch.length) {
+      const currentBatch = versionBatch;
+      versionBatch = [];
+      const res = await repo.putVersions(currentBatch);
+      if (res.skipped > 0) {
+        throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.');
+      }
+      expectedVersionCount += res.written;
+    }
+    if (reviewBatch.length) {
+      const currentBatch = reviewBatch;
+      reviewBatch = [];
+      const res = await repo.putReviewProposals(currentBatch);
+      if (res.skipped > 0) {
+        throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.');
+      }
+      expectedReviewCount += res.written;
+    }
+  };
+
+  try {
+    for await (const rawLine of readLines(file)) {
+      let item;
+      try { item = JSON.parse(rawLine); }
+      catch { throw new Error('Backup chứa dòng JSON không hợp lệ.'); }
+
+      if (!header) {
+        if (item.type !== 'header' || item.format !== KNOWLEDGE_BACKUP_FORMAT ||
+          ![1, KNOWLEDGE_BACKUP_VERSION].includes(item.version) ||
+          !Array.isArray(item.sources) ||
+          SOURCES.some((source) => !item.sources.includes(source))) {
+          throw new Error('Định dạng hoặc phiên bản backup không được hỗ trợ.');
+        }
+        if (item.version === KNOWLEDGE_BACKUP_VERSION && item.includesHistory !== true) {
+          throw new Error('Backup streaming thiếu lịch sử phiên bản và rà soát.');
+        }
+        header = item;
+        continue;
+      }
+
+      if (item.type === 'chunk') {
+        if (end || item.index !== chunkIndex || !Array.isArray(item.records) ||
+          item.count !== item.records.length || item.records.length < 1 ||
+          item.records.length > 1000) {
+          throw new Error('Cấu trúc chunk backup không hợp lệ.');
+        }
+        const payload = JSON.stringify(item.records);
+        const checksum = await sha256(payload);
+        if (checksum !== item.checksum) throw new Error(`Checksum chunk ${chunkIndex} không khớp.`);
+        chain = await sha256(`${chain}:${chunkIndex}:${checksum}`);
+        if (chain !== item.chain) throw new Error(`Chuỗi checksum chunk ${chunkIndex} không khớp.`);
+
+        for (const rawRecord of item.records) {
+          streamItems += 1;
+          if (rawRecord?.backupType === 'knowledge-version' && header.version >= 2) {
+            if (rawRecord.source !== 'version' || !validVersionRecord(rawRecord.version) ||
+              rawRecord.id !== JSON.stringify([
+                rawRecord.version.source,
+                rawRecord.version.recordId,
+                rawRecord.version.versionId,
+              ])) {
+              throw new Error('Backup chứa phiên bản kiến thức không hợp lệ.');
+            }
+            versionBatch.push(rawRecord.version);
+          } else if (rawRecord?.backupType === 'knowledge-review' && header.version >= 2) {
+            if (rawRecord.source !== 'review' || !validReviewProposal(rawRecord.proposal) ||
+              rawRecord.id !== rawRecord.proposal.proposalId) {
+              throw new Error('Backup chứa đề xuất rà soát không hợp lệ.');
+            }
+            reviewBatch.push(rawRecord.proposal);
+          } else {
+            const source = rawRecord?.source;
+            if (!SOURCES.includes(source)) throw new Error('Backup chứa nguồn kiến thức không hợp lệ.');
+            if (!replaceSources.includes(source)) {
+              throw new Error(`Backup chứa nguồn "${source}" không nằm trong danh sách thay thế.`);
+            }
+            const normalized = normalizeKnowledgeRecord(rawRecord, source);
+            expectedSourceCounts[source] += 1;
+            recordBatch.push(normalized);
+          }
+          if (recordBatch.length + versionBatch.length + reviewBatch.length >= batchSize) {
+            await flushBatches();
+          }
+        }
+        chunkIndex += 1;
+        continue;
+      }
+
+      if (item.type === 'end') {
+        if (end) throw new Error('Backup chứa nhiều manifest kết thúc.');
+        end = item;
+        continue;
+      }
+      throw new Error('Backup chứa loại dòng không được hỗ trợ.');
+    }
+
+    if (!header || !end || end.chunks !== chunkIndex || end.records !== streamItems ||
+      end.rootChecksum !== chain) {
+      throw new Error('Manifest cuối backup không khớp; dữ liệu có thể bị thiếu hoặc bị sửa đổi.');
+    }
+    await flushBatches();
+
+    const preserved = await preserveUnreplacedSourcesAndLocalHistory({
+      repo,
+      replaceSources,
+      sourceCounts: expectedSourceCounts,
+      pinnedGenerationId,
+      pinnedPointerRevision,
+    });
+    expectedRecordCount += preserved.preservedRecords;
+    expectedVersionCount += preserved.preservedVersions;
+    expectedReviewCount += preserved.preservedReviews;
+
+    const ready = await lifecycle.markGenerationReady(generationId, {
+      expectedRecordCount,
+      expectedVersionCount,
+      expectedReviewCount,
+      sourceCounts: expectedSourceCounts,
+    });
+
+    const pointer = await lifecycle.activateGeneration(generationId);
+    await setGenerationCutoverConfig({
+      mode: 'generation',
+      activeGenerationId: generationId,
+      dualWriteLegacy,
+      reason,
+    });
+
+    const completedAt = new Date().toISOString();
+    const metaTx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
+    const metaDone = transactionResult(metaTx);
+    metaTx.objectStore(KNOWLEDGE_METADATA_STORE).put({
+      key: 'restore:last-success',
+      value: {
+        restoreId: generationId,
+        generationId,
+        records: streamItems,
+        generationRecords: ready.recordCount,
+        completedAt,
+      },
+      updatedAt: completedAt,
+    });
+    await metaDone;
+
+    void lifecycle.cleanupOldGenerations({ retainCount }).catch(() => {
+      // Retention sweep failures do not roll back an already-activated generation.
+    });
+
+    return {
+      committed: true,
+      generationId,
+      pointerRevision: pointer.revision,
+      records: ready.recordCount,
+      versionCount: ready.versionCount,
+      reviewCount: ready.reviewCount,
+      chunks: chunkIndex,
+      rootChecksum: chain,
+    };
+  } catch (error) {
+    await lifecycle.deleteGeneration(generationId).catch(() => {});
+    throw error;
+  }
+}
+
+async function commitStagedRestoreToGeneration(database, restoreId, {
+  replaceSources = SOURCES,
+  retainCount = 1,
+  dualWriteLegacy = false,
+} = {}) {
+  const lifecycle = new GenerationLifecycleManager(database, {
+    metadataStore: KNOWLEDGE_METADATA_STORE,
+    batchSize: 500,
+  });
+  const [currentCutover, currentPointer] = await Promise.all([
+    getGenerationCutoverConfig(database),
+    lifecycle.getPointer(),
+  ]);
+  const pinnedGenerationId = currentCutover?.mode === 'generation' ? (currentPointer?.generationId || null) : null;
+  const pinnedPointerRevision = pinnedGenerationId ? (currentPointer?.revision ?? null) : null;
+
+  const readMeta = database.transaction([KNOWLEDGE_METADATA_STORE, KNOWLEDGE_RESTORE_STAGING_STORE], 'readonly');
+  const readMetaDone = transactionResult(readMeta);
+  const journalEntry = await requestResult(
+    readMeta.objectStore(KNOWLEDGE_METADATA_STORE).get(`restore:${restoreId}`)
+  );
+  const journal = journalEntry?.value;
+  if (!journal || journal.state !== 'staged') {
+    await readMetaDone.catch(() => {});
+    throw new Error('Phiên khôi phục staging không hợp lệ hoặc chưa sẵn sàng.');
+  }
+  const stagedCount = await requestResult(
+    readMeta.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE).index('restoreId').count(IDBKeyRange.only(restoreId))
+  );
+  await readMetaDone;
+  if (stagedCount !== journal.records) {
+    throw new Error('Số lượng bản ghi trong staging không khớp với manifest.');
+  }
+
+  const generationId = `gen-staged-${Date.now().toString(36)}-${globalThis.crypto?.randomUUID?.()?.slice(0, 8) || Math.random().toString(36).slice(2, 8)}`;
+  await lifecycle.createGeneration({
+    generationId,
+    parentGenerationId: pinnedGenerationId,
+    reason: 'staged-restore',
+  });
+  const repo = new GenerationKnowledgeRepository(database, generationId, {
+    metadataStore: KNOWLEDGE_METADATA_STORE,
+  });
+
+  let expectedRecordCount = 0;
+  let expectedVersionCount = 0;
+  let expectedReviewCount = 0;
+  const expectedSourceCounts = Object.fromEntries(SOURCES.map((source) => [source, 0]));
+
+  try {
+    let range = IDBKeyRange.bound([restoreId, '', ''], [restoreId, '\uffff', '\uffff']);
+    while (true) {
+      const tx = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readonly');
+      const done = transactionResult(tx);
+      const rows = await requestResult(tx.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE).getAll(range, 500));
+      await done;
+      if (!rows.length) break;
+
+      const records = [];
+      const versions = [];
+      const reviews = [];
+      for (const row of rows) {
+        const stagedRecord = row.record;
+        if (stagedRecord.backupType === 'knowledge-version') {
+          versions.push(stagedRecord.version);
+        } else if (stagedRecord.backupType === 'knowledge-review') {
+          reviews.push(stagedRecord.proposal);
+        } else {
+          if (!replaceSources.includes(stagedRecord.source)) {
+            throw new Error(`Staging chứa nguồn "${stagedRecord.source}" không nằm trong danh sách thay thế.`);
+          }
+          expectedSourceCounts[stagedRecord.source] += 1;
+          records.push(stagedRecord);
+        }
+      }
+
+      if (records.length) {
+        const res = await repo.putRecords(records, { conflictPolicy: 'skip', batchSize: Math.max(250, records.length) });
+        if (res.skipped > 0) throw new Error('Staging chứa bản ghi bị trùng.');
+        expectedRecordCount += res.written;
+      }
+      if (versions.length) {
+        const res = await repo.putVersions(versions);
+        if (res.skipped > 0) throw new Error('Staging chứa phiên bản bị trùng.');
+        expectedVersionCount += res.written;
+      }
+      if (reviews.length) {
+        const res = await repo.putReviewProposals(reviews);
+        if (res.skipped > 0) throw new Error('Staging chứa đề xuất rà soát bị trùng.');
+        expectedReviewCount += res.written;
+      }
+
+      const last = rows[rows.length - 1];
+      range = IDBKeyRange.bound(
+        [restoreId, last.source, last.id],
+        [restoreId, '\uffff', '\uffff'],
+        true,
+        false
+      );
+    }
+
+    const preserved = await preserveUnreplacedSourcesAndLocalHistory({
+      repo,
+      replaceSources,
+      sourceCounts: expectedSourceCounts,
+      pinnedGenerationId,
+      pinnedPointerRevision,
+    });
+    expectedRecordCount += preserved.preservedRecords;
+    expectedVersionCount += preserved.preservedVersions;
+    expectedReviewCount += preserved.preservedReviews;
+
+    const ready = await lifecycle.markGenerationReady(generationId, {
+      expectedRecordCount,
+      expectedVersionCount,
+      expectedReviewCount,
+      sourceCounts: expectedSourceCounts,
+    });
+    const pointer = await lifecycle.activateGeneration(generationId);
+    await setGenerationCutoverConfig({
+      mode: 'generation',
+      activeGenerationId: generationId,
+      dualWriteLegacy,
+      reason: 'staged-restore',
+    });
+
+    const completedAt = new Date().toISOString();
+    const metaTx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
+    const metaDone = transactionResult(metaTx);
+    const metaStore = metaTx.objectStore(KNOWLEDGE_METADATA_STORE);
+    metaStore.put({
+      key: 'restore:last-success',
+      value: { restoreId, generationId, records: journal.records, completedAt },
+      updatedAt: completedAt,
+    });
+    metaStore.put({
+      key: `restore:cleanup:${restoreId}`,
+      value: { restoreId, state: 'cleanup', completedAt },
+      updatedAt: completedAt,
+    });
+    metaStore.delete(`restore:${restoreId}`);
+    await metaDone;
+
+    void cleanupCommittedRestore(database, restoreId).catch(() => {});
+    void lifecycle.cleanupOldGenerations({ retainCount }).catch(() => {});
+    return {
+      restoreId,
+      committed: true,
+      generationId,
+      pointerRevision: pointer.revision,
+      records: ready.recordCount,
+    };
+  } catch (error) {
+    await lifecycle.deleteGeneration(generationId).catch(() => {});
+    throw error;
+  }
+}
+
 /**
  * @param {string} restoreId
- * @param {{ replaceSources?: ('bundled' | 'custom' | 'learned' | 'pack')[] }} [options]
+ * @param {{ replaceSources?: ('bundled' | 'custom' | 'learned' | 'pack')[], strategy?: 'auto' | 'legacy' | 'generation', retainCount?: number, dualWriteLegacy?: boolean }} [options]
  */
 export async function commitStagedKnowledgeRestore(restoreId, {
   replaceSources = SOURCES,
+  strategy = 'auto',
+  retainCount = 1,
+  dualWriteLegacy = false,
 } = {}) {
   if (typeof restoreId !== 'string' || !restoreId.startsWith('restore-')) {
     throw new TypeError('Mã phiên khôi phục không hợp lệ.');
@@ -558,6 +1065,16 @@ export async function commitStagedKnowledgeRestore(restoreId, {
     throw new TypeError('Nguồn kiến thức cần thay thế không hợp lệ.');
   }
   const database = await openKnowledgeDatabase();
+  const cutover = await getGenerationCutoverConfig(database);
+  const useGeneration = strategy === 'generation' ||
+    (strategy === 'auto' && cutover?.mode === 'generation');
+  if (useGeneration) {
+    return commitStagedRestoreToGeneration(database, restoreId, {
+      replaceSources,
+      retainCount,
+      dualWriteLegacy,
+    });
+  }
   const transaction = createLegacyKnowledgeWriteTransaction(database, [
     KNOWLEDGE_STORE,
     KNOWLEDGE_VERSIONS_STORE,
@@ -744,7 +1261,7 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
     .filter(Boolean));
   const cleanupIds = new Set(all
     .map((entry) => entry.value)
-    .filter((value) => value?.state === 'cleanup')
+    .filter((value) => value?.state === 'cleanup' && value?.restoreId)
     .map((value) => value.restoreId)
     .filter(Boolean));
 
@@ -758,5 +1275,51 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
   for (const restoreId of cleanupIds) {
     await cleanupCommittedRestore(database, restoreId);
   }
-  return staleIds.size + cleanupIds.size;
+
+  let cleanedGenerations = 0;
+  if (database.objectStoreNames.contains(GENERATION_STORE_NAMES.manifests)) {
+    const lifecycle = new GenerationLifecycleManager(database, { metadataStore: KNOWLEDGE_METADATA_STORE });
+    const [pointer, manifests] = await Promise.all([
+      lifecycle.getPointer(),
+      lifecycle.listGenerations(),
+    ]);
+    const dualWriteEntry = all.find((entry) => entry.key === LEGACY_KNOWLEDGE_DUAL_WRITE_KEY)?.value;
+    const activeDualWriteId = dualWriteEntry?.active ? dualWriteEntry.generationId : null;
+    const activeId = pointer?.generationId || null;
+
+    const genCleanupIds = new Set(all
+      .filter((entry) => typeof entry.key === 'string' && entry.key.startsWith(GENERATION_CLEANUP_PREFIX))
+      .map((entry) => entry.value?.generationId || entry.key.slice(GENERATION_CLEANUP_PREFIX.length))
+      .filter(Boolean));
+
+    const manifestMap = new Map(manifests.map((m) => [m.generationId, m]));
+    const staleRestoreGenIds = manifests
+      .filter((m) =>
+        m.generationId !== activeId &&
+        m.generationId !== activeDualWriteId &&
+        (
+          m.state === 'deleting' ||
+          (['building'].includes(m.state) &&
+            ['streaming-restore', 'staged-restore'].includes(m.reason) &&
+            Date.parse(m.createdAt || '') < cutoff)
+        ))
+      .map((m) => m.generationId);
+
+    const targets = new Set([...genCleanupIds, ...staleRestoreGenIds]);
+    for (const genId of targets) {
+      if (genId === activeId || genId === activeDualWriteId) continue;
+      if (manifestMap.has(genId)) {
+        const deleted = await lifecycle.deleteGeneration(genId).catch(() => false);
+        if (deleted) cleanedGenerations += 1;
+      } else if (genCleanupIds.has(genId)) {
+        const tx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
+        const done = transactionResult(tx);
+        tx.objectStore(KNOWLEDGE_METADATA_STORE).delete(`${GENERATION_CLEANUP_PREFIX}${genId}`);
+        await done;
+        cleanedGenerations += 1;
+      }
+    }
+  }
+
+  return staleIds.size + cleanupIds.size + cleanedGenerations;
 }

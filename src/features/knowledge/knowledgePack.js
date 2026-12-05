@@ -6,12 +6,12 @@ import {
 } from '../../infrastructure/database/repositories.js';
 import {
   createKnowledgeExportReport,
+  downloadJsonFile,
   getKnowledgeOverrides,
   parseKnowledgeImport,
   resolveKnowledgeExportConflicts,
   saveCustomKnowledge,
 } from '../../utils/chatStorage.js';
-import { downloadJsonFile } from '../../utils/downloadJsonFile.js';
 import { normalizeText } from '../../utils/textNormalization.js';
 
 export const KNOWLEDGE_PACK_SCHEMA_VERSION = 1;

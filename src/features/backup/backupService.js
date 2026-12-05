@@ -3,25 +3,28 @@ import {
   getAllLearnedKnowledge,
 } from '../../infrastructure/database/repositories.js';
 import {
+  getGenerationCutoverConfig,
   getKnowledgeReviewPage,
   getKnowledgeVersionPage,
+  rollbackActiveGeneration,
 } from '../../infrastructure/database/knowledgeDatabase.js';
 import {
   commitStagedKnowledgeRestore,
   createKnowledgeBackupStream,
   discardStagedKnowledgeRestore,
+  restoreKnowledgeStreamToGeneration,
   stageKnowledgeRecordsRestore,
   stageKnowledgeRestore,
 } from '../../infrastructure/backup/knowledgeBackup.js';
 import {
   CUSTOM_KNOWLEDGE_KEY,
   createFullBackup,
+  downloadJsonFile,
   LEARNED_KEY,
   loadChatHistory,
   parseFullBackup,
   restoreFullBackup,
 } from '../../utils/chatStorage.js';
-import { downloadJsonFile } from '../../utils/downloadJsonFile.js';
 
 const MAX_IMPORT_SIZE_BYTES = 32 * 1024 * 1024;
 
@@ -67,17 +70,27 @@ export function exportStreamingBackup() {
   return createKnowledgeBackupStream();
 }
 
-export function stageStreamingBackup(file) {
-  return stageKnowledgeRestore(file);
+export function stageStreamingBackup(file, options) {
+  return stageKnowledgeRestore(file, options);
 }
 
-export async function commitStreamingBackup(restoreId) {
-  return commitStagedKnowledgeRestore(restoreId);
+export async function commitStreamingBackup(restoreId, options) {
+  return commitStagedKnowledgeRestore(restoreId, options);
 }
 
 export function discardStreamingBackup(restoreId) {
   return discardStagedKnowledgeRestore(restoreId);
 }
+
+export function restoreStreamingToGeneration(file, options) {
+  return restoreKnowledgeStreamToGeneration(file, options);
+}
+
+export function rollbackGenerationRestore(targetGenerationId = null) {
+  return rollbackActiveGeneration(targetGenerationId);
+}
+
+export { getGenerationCutoverConfig };
 
 /**
  * @param {{

@@ -1,10 +1,15 @@
 import { normalizeSearchText, normalizeText } from '../../utils/textNormalization.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from '../../engines/retrieval/offlineEmbedding.js';
-import { createGenerationStores, GENERATION_ACTIVE_POINTER_KEY } from './generationIndexing.js';
+import {
+  createGenerationStores,
+  GENERATION_ACTIVE_POINTER_KEY,
+  GenerationKnowledgeRepository,
+  GenerationLifecycleManager,
+} from './generationIndexing.js';
 import {
   createLegacyKnowledgeWriteTransaction,
-  LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY,
-  LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
+  GENERATION_CUTOVER_KEY,
+  isReservedKnowledgeMetadataKey,
 } from './legacyKnowledgeWriteBarrier.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
@@ -20,6 +25,52 @@ const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
 
 let databasePromise;
 let pretrainedEmbeddingMetadataPromise;
+let generationBroadcastChannel = null;
+const generationChangeListeners = new Set();
+
+export function onGenerationChange(listener) {
+  if (typeof listener !== 'function') throw new TypeError('listener must be a function.');
+  generationChangeListeners.add(listener);
+  return () => generationChangeListeners.delete(listener);
+}
+
+function attachGenerationBroadcastListener() {
+  if (typeof BroadcastChannel === 'undefined' || generationBroadcastChannel) return;
+  try {
+    generationBroadcastChannel = new BroadcastChannel('demi-generation');
+    generationBroadcastChannel.onmessage = (event) => {
+      for (const listener of generationChangeListeners) {
+        try { listener(event.data); } catch { /* listener failure must not break sync */ }
+      }
+    };
+  } catch {
+    generationBroadcastChannel = null;
+  }
+}
+
+function closeGenerationBroadcastListener() {
+  if (!generationBroadcastChannel) return;
+  try {
+    generationBroadcastChannel.close();
+  } catch {
+    // ignore close error
+  }
+  generationBroadcastChannel = null;
+}
+
+function emitGenerationBroadcast(message) {
+  for (const listener of generationChangeListeners) {
+    try { listener(message); } catch { /* ignore */ }
+  }
+  if (typeof BroadcastChannel === 'undefined') return;
+  try {
+    const channel = new BroadcastChannel('demi-generation');
+    channel.postMessage(message);
+    channel.close();
+  } catch {
+    // BroadcastChannel unavailable or closing
+  }
+}
 
 export function requestResult(request) {
   return new Promise((resolve, reject) => {
@@ -140,7 +191,7 @@ export function upgradeKnowledgeDatabase({
     store.createIndex('status', 'status', { unique: false });
   }
 
-  if (oldVersion < 14) {
+  if (oldVersion < 15) {
     createGenerationStores({ database, transaction });
   }
 
@@ -212,7 +263,9 @@ export function openKnowledgeDatabase() {
       }
 
       settled = true;
+      attachGenerationBroadcastListener();
       database.onversionchange = () => {
+        closeGenerationBroadcastListener();
         database.close();
         if (databasePromise === pendingPromise) databasePromise = undefined;
       };
@@ -368,8 +421,9 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
   const rawId = typeof record.id === 'string' ? record.id.trim() : '';
   if (!rawId) throw new Error('Bản ghi kiến thức cần ID không được để trống.');
   const packId = source === 'pack' && typeof record.packId === 'string' ? record.packId : null;
+  const packPrefix = packId ? `${packId}:` : '';
   const id = source === 'pack' && packId
-    ? `${packId}:${rawId}`
+    ? (rawId.startsWith(packPrefix) ? rawId : `${packId}:${rawId}`)
     : rawId;
   const question = typeof record.question === 'string' && record.question.trim()
     ? record.question.trim()
@@ -503,11 +557,59 @@ async function addCachedPretrainedEmbeddingsInBatches(records, batchSize = 16) {
  *   }) => void | Promise<void>,
  * }} [options]
  */
+async function readGenerationRouting(database, {
+  bypassGenerationRouting = false,
+  expectedGenerationId = null,
+  expectedPointerRevision = null,
+} = {}) {
+  if (bypassGenerationRouting || !database.objectStoreNames.contains(KNOWLEDGE_METADATA_STORE)) {
+    return { active: false, cutover: { mode: 'legacy', activeGenerationId: null, dualWriteLegacy: false }, pointer: null };
+  }
+  const tx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readonly');
+  const done = transactionResult(tx);
+  const store = tx.objectStore(KNOWLEDGE_METADATA_STORE);
+  const [cutoverEntry, pointer] = await Promise.all([
+    requestResult(store.get(GENERATION_CUTOVER_KEY)),
+    requestResult(store.get(GENERATION_ACTIVE_POINTER_KEY)),
+  ]);
+  await done;
+  const cutover = cutoverEntry?.value || { mode: 'legacy', activeGenerationId: null, dualWriteLegacy: false };
+  if (cutover.mode !== 'generation' || !pointer?.generationId) {
+    return { active: false, cutover, pointer: pointer || null };
+  }
+  if (expectedGenerationId != null && pointer.generationId !== expectedGenerationId) {
+    const error = new Error(`Active generation changed (expected ${expectedGenerationId}, got ${pointer.generationId}).`);
+    error.code = 'GENERATION_CHANGED';
+    throw error;
+  }
+  if (expectedPointerRevision != null && pointer.revision !== expectedPointerRevision) {
+    const error = new Error(`Active generation snapshot changed (expected revision ${expectedPointerRevision}, got ${pointer.revision}).`);
+    error.code = 'GENERATION_CHANGED';
+    throw error;
+  }
+  const pinRevision = expectedPointerRevision ?? pointer.revision;
+  return {
+    active: true,
+    cutover,
+    pointer,
+    readRepo: new GenerationKnowledgeRepository(database, pointer.generationId, {
+      metadataStore: KNOWLEDGE_METADATA_STORE,
+      expectedPointerRevision: pinRevision,
+    }),
+    writeRepo: new GenerationKnowledgeRepository(database, pointer.generationId, {
+      metadataStore: KNOWLEDGE_METADATA_STORE,
+      allowActiveWrites: true,
+      expectedPointerRevision: pointer.revision,
+    }),
+  };
+}
+
 export async function putKnowledgeRecords(records, {
   source = 'pack',
   batchSize = KNOWLEDGE_BATCH_SIZE,
   conflictPolicy = 'replace',
   onProgress,
+  bypassGenerationRouting = false,
 } = {}) {
   if (!Array.isArray(records)) {
     throw new TypeError('Danh sách kiến thức phải là một mảng.');
@@ -532,6 +634,20 @@ export async function putKnowledgeRecords(records, {
   }
 
   const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    const result = await routing.writeRepo.putRecords(normalized, {
+      source,
+      batchSize,
+      conflictPolicy,
+      onProgress,
+    });
+    if (routing.cutover.dualWriteLegacy) {
+      await putKnowledgeRecords(records, { source, batchSize, conflictPolicy, bypassGenerationRouting: true });
+    }
+    return result;
+  }
+
   const pretrainedMetadata = await getPretrainedEmbeddingMetadata();
   let written = 0;
   let skipped = 0;
@@ -540,7 +656,9 @@ export async function putKnowledgeRecords(records, {
   for (let offset = 0; offset < normalized.length; offset += batchSize) {
     const batch = normalized.slice(offset, offset + batchSize);
     if (pretrainedMetadata?.ready) await addCachedPretrainedEmbeddings(batch, pretrainedMetadata);
-    const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
+    const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE], {
+      journalMutation: { op: 'putRecords', records: batch, source, conflictPolicy },
+    });
     const completed = transactionResult(transaction);
     const store = transaction.objectStore(KNOWLEDGE_STORE);
     let batchWritten = 0;
@@ -586,7 +704,7 @@ export async function putKnowledgeRecords(records, {
   return { written, skipped, batches };
 }
 
-export async function getKnowledgeRecordsByIds(ids, { source = 'learned' } = {}) {
+export async function getKnowledgeRecordsByIds(ids, { source = 'learned', bypassGenerationRouting = false } = {}) {
   if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
     throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
   }
@@ -594,8 +712,13 @@ export async function getKnowledgeRecordsByIds(ids, { source = 'learned' } = {})
     throw new TypeError('Danh sách ID kiến thức không hợp lệ.');
   }
 
-  const uniqueIds = [...new Set(ids)];
   const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    return routing.readRepo.getKnowledgeRecordsByIds(ids, { source });
+  }
+
+  const uniqueIds = [...new Set(ids)];
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
@@ -624,17 +747,11 @@ async function getPretrainedEmbeddingMetadata() {
   return pretrainedEmbeddingMetadataPromise;
 }
 
-const RESERVED_KNOWLEDGE_METADATA_KEYS = new Set([
-  LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY,
-  LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
-  GENERATION_ACTIVE_POINTER_KEY,
-]);
-
 export async function setKnowledgeMetadata(key, value) {
   if (typeof key !== 'string' || !key.trim()) {
     throw new TypeError('Khóa metadata không hợp lệ.');
   }
-  if (RESERVED_KNOWLEDGE_METADATA_KEYS.has(key)) {
+  if (isReservedKnowledgeMetadataKey(key)) {
     throw new Error(`Metadata key "${key}" is reserved for database lifecycle management.`);
   }
   const database = await openKnowledgeDatabase();
@@ -650,11 +767,22 @@ export async function setKnowledgeMetadata(key, value) {
   return true;
 }
 
-export async function putKnowledgeRecord(record, { source = 'learned' } = {}) {
+export async function putKnowledgeRecord(record, { source = 'learned', bypassGenerationRouting = false } = {}) {
   const normalized = normalizeKnowledgeRecord(record, source);
   await addCachedPretrainedEmbeddings([normalized]);
   const database = await openKnowledgeDatabase();
-  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    const written = await routing.writeRepo.putKnowledgeRecord(normalized, { source });
+    if (routing.cutover.dualWriteLegacy) {
+      await putKnowledgeRecord(record, { source, bypassGenerationRouting: true });
+    }
+    return written;
+  }
+
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE], {
+    journalMutation: { op: 'putRecord', record: normalized, source },
+  });
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -673,11 +801,15 @@ export async function putKnowledgeRecord(record, { source = 'learned' } = {}) {
   return normalized;
 }
 
-export async function getKnowledgeVersions(recordId, { source = 'learned' } = {}) {
+export async function getKnowledgeVersions(recordId, { source = 'learned', bypassGenerationRouting = false } = {}) {
   if (typeof recordId !== 'string' || !recordId.trim()) {
     throw new TypeError('ID kiến thức cần xem phiên bản không hợp lệ.');
   }
   const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    return routing.readRepo.getKnowledgeVersions(recordId, { source });
+  }
   const transaction = database.transaction(KNOWLEDGE_VERSIONS_STORE, 'readonly');
   const completed = transactionResult(transaction);
   const request = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE)
@@ -687,13 +819,28 @@ export async function getKnowledgeVersions(recordId, { source = 'learned' } = {}
   return versions.sort((left, right) => left.recordedAt.localeCompare(right.recordedAt));
 }
 
-export async function getKnowledgeVersionPage({ afterKey = null, limit = 200 } = {}) {
+export async function getKnowledgeVersionPage({
+  afterKey = null,
+  limit = 200,
+  expectedGenerationId = null,
+  expectedPointerRevision = null,
+  bypassGenerationRouting = false,
+} = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
     (afterKey !== null && (!Array.isArray(afterKey) || afterKey.length !== 3 ||
       afterKey.some((part) => typeof part !== 'string')))) {
     throw new RangeError('Trang phiên bản kiến thức không hợp lệ.');
   }
   const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, {
+    bypassGenerationRouting,
+    expectedGenerationId,
+    expectedPointerRevision,
+  });
+  if (routing.active) {
+    return routing.readRepo.getVersionPage({ afterKey, limit });
+  }
+
   const transaction = database.transaction(KNOWLEDGE_VERSIONS_STORE, 'readonly');
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -724,8 +871,12 @@ export async function getKnowledgeVersionPage({ afterKey = null, limit = 200 } =
   return { records, nextCursor, hasMore };
 }
 
-export async function getKnowledgeReviewProposals({ status = 'pending_review' } = {}) {
+export async function getKnowledgeReviewProposals({ status = 'pending_review', bypassGenerationRouting = false } = {}) {
   const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    return routing.readRepo.getKnowledgeReviewProposals({ status });
+  }
   const transaction = database.transaction(KNOWLEDGE_REVIEWS_STORE, 'readonly');
   const completed = transactionResult(transaction);
   const request = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE).index('status').getAll(status);
@@ -734,12 +885,27 @@ export async function getKnowledgeReviewProposals({ status = 'pending_review' } 
   return proposals.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
 }
 
-export async function getKnowledgeReviewPage({ afterId = null, limit = 200 } = {}) {
+export async function getKnowledgeReviewPage({
+  afterId = null,
+  limit = 200,
+  expectedGenerationId = null,
+  expectedPointerRevision = null,
+  bypassGenerationRouting = false,
+} = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
     (afterId !== null && typeof afterId !== 'string')) {
     throw new RangeError('Trang đề xuất rà soát không hợp lệ.');
   }
   const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, {
+    bypassGenerationRouting,
+    expectedGenerationId,
+    expectedPointerRevision,
+  });
+  if (routing.active) {
+    return routing.readRepo.getReviewPage({ afterId, limit });
+  }
+
   const transaction = database.transaction(KNOWLEDGE_REVIEWS_STORE, 'readonly');
   const completed = transactionResult(transaction);
   const range = afterId ? IDBKeyRange.lowerBound(afterId, true) : undefined;
@@ -772,7 +938,7 @@ export async function getKnowledgeReviewPage({ afterId = null, limit = 200 } = {
 /**
  * @param {{ versions?: Record<string, unknown>[], reviews?: Record<string, unknown>[] }} [history]
  */
-export async function mergeKnowledgeHistory({ versions = [], reviews = [] } = {}) {
+export async function mergeKnowledgeHistory({ versions = [], reviews = [], bypassGenerationRouting = false } = {}) {
   const validVersions = Array.isArray(versions) && versions.every((version) =>
     version && typeof version.source === 'string' &&
     typeof version.recordId === 'string' && typeof version.versionId === 'string'
@@ -784,7 +950,18 @@ export async function mergeKnowledgeHistory({ versions = [], reviews = [] } = {}
     throw new TypeError('Lịch sử kiến thức trong backup không hợp lệ.');
   }
   const database = await openKnowledgeDatabase();
-  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE]);
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    const result = await routing.writeRepo.mergeKnowledgeHistory({ versions, reviews });
+    if (routing.cutover.dualWriteLegacy) {
+      await mergeKnowledgeHistory({ versions, reviews, bypassGenerationRouting: true });
+    }
+    return result;
+  }
+
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE], {
+    journalMutation: { op: 'mergeHistory', versions, reviews },
+  });
   const completed = transactionResult(transaction);
   const versionStore = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
   const reviewStore = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE);
@@ -809,7 +986,7 @@ export async function mergeKnowledgeHistory({ versions = [], reviews = [] } = {}
 }
 
 /**
- * @param {{ recordId: string, source?: string, proposedRecord: Record<string, unknown>, similarity?: number }} input
+ * @param {{ recordId: string, source?: string, proposedRecord: Record<string, unknown>, similarity?: number, bypassGenerationRouting?: boolean }} input
  * @returns {Promise<{
  *   proposalId: string,
  *   source: string,
@@ -827,13 +1004,25 @@ export async function createKnowledgeReviewProposal({
   source = 'learned',
   proposedRecord,
   similarity,
+  bypassGenerationRouting = false,
 }) {
   if (typeof recordId !== 'string' || !recordId.trim()) {
     throw new TypeError('ID kiến thức cần rà soát không hợp lệ.');
   }
   const proposed = normalizeKnowledgeRecord({ ...proposedRecord, id: recordId }, source);
   const database = await openKnowledgeDatabase();
-  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE]);
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    const proposal = await routing.writeRepo.createReviewProposal({ recordId, source, proposedRecord, similarity });
+    if (routing.cutover.dualWriteLegacy) {
+      await mergeKnowledgeHistory({ reviews: [proposal], bypassGenerationRouting: true });
+    }
+    return proposal;
+  }
+
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE], {
+    journalMutation: { op: 'createReviewProposal', source, recordId },
+  });
   const completed = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -884,16 +1073,26 @@ export async function createKnowledgeReviewProposal({
  *   undefined
  * >}
  */
-export async function resolveKnowledgeReviewProposal(proposalId, decision) {
+export async function resolveKnowledgeReviewProposal(proposalId, decision, { bypassGenerationRouting = false } = {}) {
   if (typeof proposalId !== 'string' || !proposalId.trim() ||
     !['accept', 'reject'].includes(decision)) {
     throw new TypeError('Quyết định rà soát kiến thức không hợp lệ.');
   }
 
+  const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    const resolution = await routing.writeRepo.resolveKnowledgeReviewProposal(proposalId, decision);
+    if (routing.cutover.dualWriteLegacy) {
+      await resolveKnowledgeReviewProposal(proposalId, decision, { bypassGenerationRouting: true }).catch(() => null);
+    }
+    return resolution;
+  }
+
   let acceptedRecord = null;
+  let proposalMeta = null;
   if (decision === 'accept') {
-    const readDatabase = await openKnowledgeDatabase();
-    const readTransaction = readDatabase.transaction(KNOWLEDGE_REVIEWS_STORE, 'readonly');
+    const readTransaction = database.transaction(KNOWLEDGE_REVIEWS_STORE, 'readonly');
     const readCompleted = transactionResult(readTransaction);
     const proposal = await requestResult(
       readTransaction.objectStore(KNOWLEDGE_REVIEWS_STORE).get(proposalId)
@@ -902,6 +1101,7 @@ export async function resolveKnowledgeReviewProposal(proposalId, decision) {
     if (!proposal || proposal.status !== 'pending_review') {
       throw new Error('Đề xuất không còn chờ rà soát.');
     }
+    proposalMeta = { source: proposal.source, recordId: proposal.recordId };
     acceptedRecord = normalizeKnowledgeRecord({
       ...proposal.proposedRecord,
       status: 'approved',
@@ -910,8 +1110,9 @@ export async function resolveKnowledgeReviewProposal(proposalId, decision) {
     await addCachedPretrainedEmbeddings([acceptedRecord]);
   }
 
-  const database = await openKnowledgeDatabase();
-  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE]);
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE], {
+    journalMutation: { op: 'resolveReviewProposal', proposalId, decision, ...(proposalMeta || {}) },
+  });
   const completed = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -966,7 +1167,7 @@ export async function resolveKnowledgeReviewProposal(proposalId, decision) {
   return resolution;
 }
 
-export async function deleteKnowledgeRecord(id, { source = 'learned' } = {}) {
+export async function deleteKnowledgeRecord(id, { source = 'learned', bypassGenerationRouting = false } = {}) {
   if (typeof id !== 'string' || !id.trim()) {
     throw new TypeError('ID kiến thức cần xóa không hợp lệ.');
   }
@@ -975,7 +1176,18 @@ export async function deleteKnowledgeRecord(id, { source = 'learned' } = {}) {
   }
 
   const database = await openKnowledgeDatabase();
-  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    const result = await routing.writeRepo.deleteKnowledgeRecord(id, { source });
+    if (routing.cutover.dualWriteLegacy) {
+      await deleteKnowledgeRecord(id, { source, bypassGenerationRouting: true });
+    }
+    return result;
+  }
+
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE], {
+    journalMutation: { op: 'deleteRecord', source, recordId: id },
+  });
   const completed = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -997,7 +1209,7 @@ export async function deleteKnowledgeRecord(id, { source = 'learned' } = {}) {
   return true;
 }
 
-export async function replaceKnowledgeSource(source, records) {
+export async function replaceKnowledgeSource(source, records, { bypassGenerationRouting = false } = {}) {
   if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
     throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
   }
@@ -1011,9 +1223,20 @@ export async function replaceKnowledgeSource(source, records) {
     if (ids.has(record.id)) throw new Error(`ID bị trùng trong nguồn ${source}: ${record.id}.`);
     ids.add(record.id);
   }
-  await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
-  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    const result = await routing.writeRepo.replaceKnowledgeSource(source, normalized);
+    if (routing.cutover.dualWriteLegacy) {
+      await replaceKnowledgeSource(source, records, { bypassGenerationRouting: true });
+    }
+    return result;
+  }
+
+  await addCachedPretrainedEmbeddingsInBatches(normalized);
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE], {
+    journalMutation: { op: 'replaceSource', source, records: normalized },
+  });
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -1050,7 +1273,7 @@ export async function replaceKnowledgeSource(source, records) {
   return { written: normalized.length };
 }
 
-export async function replaceKnowledgePack(packId, records) {
+export async function replaceKnowledgePack(packId, records, { bypassGenerationRouting = false } = {}) {
   if (typeof packId !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,100}$/i.test(packId)) {
     throw new Error('Mã gói kiến thức không hợp lệ.');
   }
@@ -1067,9 +1290,20 @@ export async function replaceKnowledgePack(packId, records) {
     ids.add(record.id);
   }
 
-  await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
-  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    const result = await routing.writeRepo.replaceKnowledgePack(packId, records);
+    if (routing.cutover.dualWriteLegacy) {
+      await replaceKnowledgePack(packId, records, { bypassGenerationRouting: true });
+    }
+    return result;
+  }
+
+  await addCachedPretrainedEmbeddingsInBatches(normalized);
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE], {
+    journalMutation: { op: 'replacePack', packId, records: normalized },
+  });
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -1109,10 +1343,21 @@ export async function replaceKnowledgePack(packId, records) {
   return { packId, written: normalized.length };
 }
 
-export async function removeKnowledgePack(packId) {
+export async function removeKnowledgePack(packId, { bypassGenerationRouting = false } = {}) {
   if (typeof packId !== 'string' || !packId.trim()) return false;
   const database = await openKnowledgeDatabase();
-  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    const result = await routing.writeRepo.removeKnowledgePack(packId);
+    if (routing.cutover.dualWriteLegacy) {
+      await removeKnowledgePack(packId, { bypassGenerationRouting: true });
+    }
+    return result;
+  }
+
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE], {
+    journalMutation: { op: 'removePack', packId },
+  });
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -1138,7 +1383,7 @@ export async function removeKnowledgePack(packId) {
 }
 
 /**
- * @param {{ limitPerTerm?: number, maxCandidates?: number, maxIndexedTerms?: number, source?: 'bundled' | 'custom' | 'learned' | 'pack' | null }} options
+ * @param {{ limitPerTerm?: number, maxCandidates?: number, maxIndexedTerms?: number, source?: 'bundled' | 'custom' | 'learned' | 'pack' | null, bypassGenerationRouting?: boolean }} options
  */
 export async function searchKnowledgeCandidates(query, options = {}) {
   const {
@@ -1146,6 +1391,7 @@ export async function searchKnowledgeCandidates(query, options = {}) {
     maxCandidates = 1200,
     maxIndexedTerms = 6,
     source = null,
+    bypassGenerationRouting = false,
   } = options;
   const normalizedQuery = normalizeText(query);
   if (!normalizedQuery) return [];
@@ -1159,6 +1405,15 @@ export async function searchKnowledgeCandidates(query, options = {}) {
   }
 
   const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    return routing.readRepo.searchKnowledgeCandidates(query, {
+      limitPerTerm,
+      maxCandidates,
+      maxIndexedTerms,
+      source,
+    });
+  }
   const queryTokens = uniqueStrings(
     normalizedQuery.split(' ').filter(Boolean),
     12
@@ -1262,12 +1517,18 @@ export async function searchKnowledgeCandidates(query, options = {}) {
  * @param {{ source?: 'bundled' | 'custom' | 'learned' | 'pack' | null, limit?: number, candidateLimit?: number, minScore?: number }} options
  */
 export async function searchPretrainedKnowledgeVectors(query, {
-  source,
-  limit,
-  candidateLimit,
-  minScore,
-}) {
+  source = null,
+  limit = 20,
+  candidateLimit = 500,
+  minScore = 0.05,
+  bypassGenerationRouting = false,
+} = {}) {
   try {
+    const database = await openKnowledgeDatabase();
+    const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+    if (routing.active) {
+      return await routing.readRepo.searchPretrainedKnowledgeVectors(query, { source, limit, candidateLimit, minScore });
+    }
     const metadata = await getPretrainedEmbeddingMetadata();
     if (!metadata?.ready) return null;
     const embedding = await import('../../engines/retrieval/pretrainedEmbedding.js');
@@ -1276,7 +1537,6 @@ export async function searchPretrainedKnowledgeVectors(query, {
     const keys = embedding.pretrainedEmbeddingKeys(queryVector);
     if (!keys.length) return null;
 
-    const database = await openKnowledgeDatabase();
     const countTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
     const countDone = transactionResult(countTransaction);
     const index = countTransaction.objectStore(KNOWLEDGE_STORE).index('pretrainedVectorKeys');
@@ -1325,6 +1585,7 @@ export async function searchKnowledgeVectors(query, {
   limit = 20,
   candidateLimit = 500,
   minScore = 0.05,
+  bypassGenerationRouting = false,
 } = {}) {
   if (typeof query !== 'string' || !query.trim()) return [];
   if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
@@ -1336,13 +1597,18 @@ export async function searchKnowledgeVectors(query, {
     throw new RangeError('Tham số Vector Search không hợp lệ.');
   }
 
-  const pretrained = await searchPretrainedKnowledgeVectors(query, { source, limit, candidateLimit, minScore });
+  const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    return routing.readRepo.searchKnowledgeVectors(query, { source, limit, candidateLimit, minScore });
+  }
+
+  const pretrained = await searchPretrainedKnowledgeVectors(query, { source, limit, candidateLimit, minScore, bypassGenerationRouting: true });
   if (pretrained?.length) return pretrained;
 
   const queryVector = embedTextOffline(query);
   const vectorKeys = getOfflineVectorKeys(query, 12);
   if (!vectorKeys.length) return [];
-  const database = await openKnowledgeDatabase();
   const countTransaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
   const countDone = transactionResult(countTransaction);
   const vectorIndex = countTransaction.objectStore(KNOWLEDGE_STORE).index('vectorKeys');
@@ -1391,13 +1657,23 @@ export async function searchKnowledgeVectors(query, {
 export async function rebuildPretrainedEmbeddingIndex({
   batchSize = 32,
   onProgress,
+  bypassGenerationRouting = false,
 } = {}) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 128) {
     throw new RangeError('Kích thước lô embedding phải từ 1 đến 128.');
   }
-  const embedding = await import('../../engines/retrieval/pretrainedEmbedding.js');
   const database = await openKnowledgeDatabase();
-  const total = await countKnowledgeRecords();
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    const result = await routing.writeRepo.rebuildPretrainedEmbeddingIndex({ batchSize, onProgress });
+    if (routing.cutover.dualWriteLegacy) {
+      await rebuildPretrainedEmbeddingIndex({ batchSize, bypassGenerationRouting: true });
+    }
+    return result;
+  }
+
+  const embedding = await import('../../engines/retrieval/pretrainedEmbedding.js');
+  const total = await countKnowledgeRecords(null, { bypassGenerationRouting: true });
   let processed = 0;
   let skipped = 0;
   let afterKey = null;
@@ -1415,7 +1691,9 @@ export async function rebuildPretrainedEmbeddingIndex({
     const vectors = await embedding.embedTextsPretrained(records.map(getPretrainedEmbeddingInput));
     if (!vectors) throw new Error('Mô hình embedding chưa được cài đặt trong bộ nhớ cache của trình duyệt.');
 
-    const write = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
+    const write = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE], {
+      journalMutation: { op: 'rebuildEmbedding', batchSize },
+    });
     const writeDone = transactionResult(write);
     const store = write.objectStore(KNOWLEDGE_STORE);
     for (let index = 0; index < records.length; index += 1) {
@@ -1452,13 +1730,24 @@ export async function rebuildPretrainedEmbeddingIndex({
 export async function clearPretrainedEmbeddingIndex({
   batchSize = KNOWLEDGE_BATCH_SIZE,
   onProgress,
+  bypassGenerationRouting = false,
 } = {}) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
     throw new RangeError('Kích thước lô xóa embedding phải từ 1 đến 1000.');
   }
 
   const database = await openKnowledgeDatabase();
-  const total = await countKnowledgeRecords();
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    const result = await routing.writeRepo.clearPretrainedEmbeddingIndex({ batchSize, onProgress });
+    pretrainedEmbeddingMetadataPromise = Promise.resolve(undefined);
+    if (routing.cutover.dualWriteLegacy) {
+      await clearPretrainedEmbeddingIndex({ batchSize, bypassGenerationRouting: true });
+    }
+    return result;
+  }
+
+  const total = await countKnowledgeRecords(null, { bypassGenerationRouting: true });
   await setKnowledgeMetadata('pretrained-embedding-v1', { ready: false, indexed: 0 });
 
   let processed = 0;
@@ -1473,7 +1762,9 @@ export async function clearPretrainedEmbeddingIndex({
     await completed;
     if (!records.length) break;
 
-    const write = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
+    const write = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE], {
+      journalMutation: { op: 'clearEmbedding', batchSize },
+    });
     const writeDone = transactionResult(write);
     const store = write.objectStore(KNOWLEDGE_STORE);
     for (const snapshot of records) {
@@ -1504,14 +1795,23 @@ export async function clearPretrainedEmbeddingIndex({
 }
 
 export async function searchKnowledgeHybridCandidates(query, options = {}) {
+  const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, {
+    bypassGenerationRouting: Boolean(options?.bypassGenerationRouting),
+  });
+  if (routing.active) {
+    return routing.readRepo.searchHybridCandidates(query, options);
+  }
+
   const maxCandidates = options.maxCandidates || 1200;
   const vectorLimit = Math.min(maxCandidates, 200);
   const lexicalLimit = Math.max(1, maxCandidates - vectorLimit);
   const [lexical, vector] = await Promise.all([
-    searchKnowledgeCandidates(query, { ...options, maxCandidates: lexicalLimit }),
+    searchKnowledgeCandidates(query, { ...options, maxCandidates: lexicalLimit, bypassGenerationRouting: true }),
     searchKnowledgeVectors(query, {
       limit: vectorLimit,
       candidateLimit: Math.min(options.limitPerTerm || 500, 1000),
+      bypassGenerationRouting: true,
     }),
   ]);
   const merged = new Map();
@@ -1528,6 +1828,9 @@ export async function getKnowledgePage({
   afterId = null,
   limit = 50,
   query = '',
+  expectedGenerationId = null,
+  expectedPointerRevision = null,
+  bypassGenerationRouting = false,
 } = {}) {
   if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
     throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
@@ -1539,8 +1842,17 @@ export async function getKnowledgePage({
     throw new RangeError('Kích thước trang phải từ 1 đến 200.');
   }
 
-  const normalizedQuery = normalizeText(query);
   const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, {
+    bypassGenerationRouting,
+    expectedGenerationId,
+    expectedPointerRevision,
+  });
+  if (routing.active) {
+    return routing.readRepo.getPage({ source, afterId, limit, query });
+  }
+
+  const normalizedQuery = normalizeText(query);
   const records = [];
 
   if (normalizedQuery) {
@@ -1642,11 +1954,13 @@ export async function getKnowledgePage({
     limit,
   };
 }
+
 export async function listKnowledgeRecords({
   source = 'learned',
   offset = 0,
   limit = 50,
   query = '',
+  bypassGenerationRouting = false,
 } = {}) {
   if (!['bundled', 'custom', 'learned', 'pack'].includes(source)) {
     throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
@@ -1654,6 +1968,12 @@ export async function listKnowledgeRecords({
   if (!Number.isInteger(offset) || offset < 0 ||
     !Number.isInteger(limit) || limit < 1 || limit > 200) {
     throw new RangeError('Phân trang yêu cầu offset không âm và limit từ 1 đến 200.');
+  }
+
+  const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    return routing.readRepo.listRecords({ source, offset, limit, query });
   }
 
   const normalizedQuery = normalizeText(query);
@@ -1667,6 +1987,7 @@ export async function listKnowledgeRecords({
         afterId,
         limit: 200,
         query: normalizedQuery,
+        bypassGenerationRouting: true,
       });
       for (const record of page.records) {
         if (total >= offset && results.length < limit) results.push(record);
@@ -1684,7 +2005,6 @@ export async function listKnowledgeRecords({
     };
   }
 
-  const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
   const completed = transactionResult(transaction);
   const index = transaction.objectStore(KNOWLEDGE_STORE).index('source');
@@ -1714,7 +2034,7 @@ export async function listKnowledgeRecords({
   } catch (error) {
     await completed.catch(() => {});
     throw error;
-  };
+  }
 
   return {
     records,
@@ -1725,11 +2045,15 @@ export async function listKnowledgeRecords({
   };
 }
 
-export async function countKnowledgeRecords(source = null) {
+export async function countKnowledgeRecords(source = null, { bypassGenerationRouting = false } = {}) {
   if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
     throw new Error(`Nguồn kiến thức không hợp lệ: ${source}.`);
   }
   const database = await openKnowledgeDatabase();
+  const routing = await readGenerationRouting(database, { bypassGenerationRouting });
+  if (routing.active) {
+    return routing.readRepo.countKnowledgeRecords(source);
+  }
   const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
@@ -1741,7 +2065,188 @@ export async function countKnowledgeRecords(source = null) {
   return count;
 }
 
+export async function getGenerationCutoverConfig(databaseArg = null) {
+  const database = databaseArg || await openKnowledgeDatabase();
+  if (!database.objectStoreNames.contains(KNOWLEDGE_METADATA_STORE)) {
+    return { mode: 'legacy', activeGenerationId: null, dualWriteLegacy: false };
+  }
+  const tx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readonly');
+  const done = transactionResult(tx);
+  const entry = await requestResult(tx.objectStore(KNOWLEDGE_METADATA_STORE).get(GENERATION_CUTOVER_KEY));
+  await done;
+  return entry?.value || { mode: 'legacy', activeGenerationId: null, dualWriteLegacy: false };
+}
+
+export async function setGenerationCutoverConfig(config) {
+  const database = await openKnowledgeDatabase();
+  const next = {
+    mode: config?.mode === 'generation' ? 'generation' : 'legacy',
+    activeGenerationId: config?.activeGenerationId || null,
+    dualWriteLegacy: Boolean(config?.dualWriteLegacy),
+    ...(config?.reason ? { reason: config.reason } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  const tx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
+  const done = transactionResult(tx);
+  tx.objectStore(KNOWLEDGE_METADATA_STORE).put({
+    key: GENERATION_CUTOVER_KEY,
+    value: next,
+    updatedAt: next.updatedAt,
+  });
+  await done;
+  emitGenerationBroadcast({ type: 'generation-cutover-changed', ...next });
+  return next;
+}
+
+export async function enableGenerationCutover({
+  generationId = null,
+  dualWriteLegacy = false,
+  useDualWrite = true,
+  verifyChecksum = true,
+  onProgress,
+} = {}) {
+  const database = await openKnowledgeDatabase();
+  const lifecycle = new GenerationLifecycleManager(database, { metadataStore: KNOWLEDGE_METADATA_STORE });
+  let targetId = generationId;
+  if (!targetId) {
+    targetId = `gen-cutover-${Date.now().toString(36)}-${globalThis.crypto?.randomUUID?.()?.slice(0, 8) || 'init'}`;
+    if (useDualWrite) {
+      await lifecycle.migrateLegacyWithDualWrite({ generationId: targetId, activate: false, onProgress });
+    } else {
+      await lifecycle.migrateLegacyKnowledgeSnapshot({ generationId: targetId, activate: false, onProgress });
+    }
+  }
+  const manifest = await lifecycle.getManifest(targetId);
+  if (!manifest) {
+    throw new Error(`Không tìm thấy generation "${targetId}" để kích hoạt cutover.`);
+  }
+  const health = await lifecycle.verifyGenerationIntegrity(targetId, { verifyChecksum });
+  if (!health.ok) {
+    throw new Error(`Generation "${targetId}" không đạt kiểm tra toàn vẹn: ${health.reason}.`);
+  }
+  let pointer = await lifecycle.getPointer();
+  if (manifest.state === 'ready') {
+    pointer = await lifecycle.activateGeneration(targetId);
+  } else if (manifest.state === 'retained') {
+    pointer = await lifecycle.rollbackGeneration(targetId);
+  } else if (manifest.state !== 'active' || pointer?.generationId !== targetId) {
+    throw new Error(`Không thể bật cutover cho generation ở trạng thái "${manifest.state}".`);
+  }
+  const cutover = await setGenerationCutoverConfig({
+    mode: 'generation',
+    activeGenerationId: targetId,
+    dualWriteLegacy,
+  });
+  return { cutover, pointer, health };
+}
+
+export async function disableGenerationCutover({ reason = 'manual-rollback' } = {}) {
+  return setGenerationCutoverConfig({
+    mode: 'legacy',
+    activeGenerationId: null,
+    dualWriteLegacy: false,
+    reason,
+  });
+}
+
+export async function rollbackActiveGeneration(targetGenerationId = null) {
+  const database = await openKnowledgeDatabase();
+  const lifecycle = new GenerationLifecycleManager(database, { metadataStore: KNOWLEDGE_METADATA_STORE });
+  const manifests = await lifecycle.listGenerations();
+  const target = targetGenerationId
+    ? manifests.find((m) => m.generationId === targetGenerationId)
+    : manifests
+        .filter((m) => m.state === 'retained')
+        .sort((a, b) =>
+          String(b.retainedAt || b.activatedAt || b.createdAt || '').localeCompare(
+            String(a.retainedAt || a.activatedAt || a.createdAt || '')
+          )
+        )[0];
+
+  if (!target || target.state !== 'retained') {
+    throw new Error('Không có generation dự phòng ở trạng thái retained để rollback.');
+  }
+  const health = await lifecycle.verifyGenerationIntegrity(target.generationId, { verifyChecksum: true });
+  if (!health.ok) {
+    throw new Error(`Generation rollback "${target.generationId}" không hợp lệ: ${health.reason}.`);
+  }
+  const pointer = await lifecycle.rollbackGeneration(target.generationId);
+  const currentCutover = await getGenerationCutoverConfig(database);
+  const cutover = await setGenerationCutoverConfig({
+    mode: 'generation',
+    activeGenerationId: target.generationId,
+    dualWriteLegacy: Boolean(currentCutover?.dualWriteLegacy),
+    reason: 'generation-rollback',
+  });
+  return { activeGenerationId: target.generationId, pointer, cutover, health };
+}
+
+export async function getGenerationCutoverStatus({ verifyChecksum = false } = {}) {
+  const database = await openKnowledgeDatabase();
+  const lifecycle = new GenerationLifecycleManager(database, { metadataStore: KNOWLEDGE_METADATA_STORE });
+  const [cutover, pointer, manifests] = await Promise.all([
+    getGenerationCutoverConfig(database),
+    lifecycle.getPointer(),
+    lifecycle.listGenerations(),
+  ]);
+  const activeHealth = pointer?.generationId
+    ? await lifecycle.verifyGenerationIntegrity(pointer.generationId, { verifyChecksum })
+    : null;
+  return { cutover, pointer, manifests, activeHealth };
+}
+
+export async function verifyShadowParity({ sampleQuery = '' } = {}) {
+  const database = await openKnowledgeDatabase();
+  const lifecycle = new GenerationLifecycleManager(database, { metadataStore: KNOWLEDGE_METADATA_STORE });
+  const pointer = await lifecycle.getPointer();
+  if (!pointer?.generationId) {
+    return { inSync: false, diffs: ['missing_active_generation'], legacyCounts: {}, generationCounts: {} };
+  }
+  const sources = ['bundled', 'custom', 'learned', 'pack'];
+  const repo = new GenerationKnowledgeRepository(database, pointer.generationId, {
+    metadataStore: KNOWLEDGE_METADATA_STORE,
+    expectedPointerRevision: pointer.revision,
+  });
+
+  const [legacyTotal, genTotal, ...sourcePairs] = await Promise.all([
+    countKnowledgeRecords(null, { bypassGenerationRouting: true }),
+    repo.countKnowledgeRecords(null),
+    ...sources.map(async (source) => [
+      source,
+      await countKnowledgeRecords(source, { bypassGenerationRouting: true }),
+      await repo.countKnowledgeRecords(source),
+    ]),
+  ]);
+
+  const diffs = [];
+  const legacyCounts = { total: legacyTotal };
+  const generationCounts = { total: genTotal };
+  if (legacyTotal !== genTotal) {
+    diffs.push(`total: legacy=${legacyTotal} vs generation=${genTotal}`);
+  }
+  for (const [source, legacyCount, genCount] of sourcePairs) {
+    legacyCounts[source] = legacyCount;
+    generationCounts[source] = genCount;
+    if (legacyCount !== genCount) {
+      diffs.push(`${source}: legacy=${legacyCount} vs generation=${genCount}`);
+    }
+  }
+  if (sampleQuery) {
+    const [legacyMatches, genMatches] = await Promise.all([
+      searchKnowledgeCandidates(sampleQuery, { bypassGenerationRouting: true }),
+      repo.searchKnowledgeCandidates(sampleQuery),
+    ]);
+    const legacyIds = legacyMatches.map((r) => `${r.source}:${r.id}`);
+    const genIds = genMatches.map((r) => `${r.source}:${r.id}`);
+    if (JSON.stringify(legacyIds) !== JSON.stringify(genIds)) {
+      diffs.push(`search("${sampleQuery}"): legacy=[${legacyIds.join(',')}] vs gen=[${genIds.join(',')}]`);
+    }
+  }
+  return { inSync: diffs.length === 0, diffs, legacyCounts, generationCounts, generationId: pointer.generationId };
+}
+
 export async function deleteKnowledgeDatabase() {
+  closeGenerationBroadcastListener();
   if (databasePromise) {
     try {
       (await databasePromise).close();

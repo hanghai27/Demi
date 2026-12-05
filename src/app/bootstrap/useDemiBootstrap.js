@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createKnowledgeSearchClient } from '../../infrastructure/workers/workerClients.js';
 import {
+  disableGenerationCutover,
+  getGenerationCutoverConfig,
+  getGenerationCutoverStatus,
   getKnowledgeMetadata,
   openKnowledgeDatabase,
   replaceKnowledgeSource,
+  rollbackActiveGeneration,
 } from '../../infrastructure/database/knowledgeDatabase.js';
 import {
   getCustomKnowledgeCount,
@@ -156,6 +160,30 @@ export async function initializeDemi(options) {
     timeoutMs,
     signal
   );
+
+  const cutover = await getGenerationCutoverConfig(database).catch(() => ({ mode: 'legacy' }));
+  if (cutover?.mode === 'generation') {
+    await runStep(
+      'generation-verify',
+      'Kiểm tra toàn vẹn generation đang hoạt động',
+      async (stepSignal) => {
+        const status = await getGenerationCutoverStatus({ verifyChecksum: false });
+        throwIfAborted(stepSignal);
+        if (!status.activeHealth?.ok) {
+          console.warn('Demi: generation đang hoạt động gặp lỗi toàn vẹn; đang tự động khôi phục.', status.activeHealth?.reason);
+          try {
+            await rollbackActiveGeneration();
+          } catch (rollbackError) {
+            console.warn('Demi: không thể rollback sang generation dự phòng; quay về kho legacy v13.', rollbackError);
+            await disableGenerationCutover({ reason: 'startup-integrity-fallback' });
+          }
+        }
+      },
+      onProgress,
+      timeoutMs,
+      signal
+    );
+  }
 
   await runStep(
     'repositories',

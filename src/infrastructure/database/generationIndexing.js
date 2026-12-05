@@ -1,5 +1,16 @@
 import { normalizeSearchText, normalizeText } from '../../utils/textNormalization.js';
-import { acquireLegacyKnowledgeWriteBarrier, getLegacyKnowledgeWriteRevision, renewLegacyKnowledgeWriteBarrier, releaseLegacyKnowledgeWriteBarrier } from './legacyKnowledgeWriteBarrier.js';
+import {
+  acquireLegacyKnowledgeWriteBarrier,
+  checkStorageQuotaForBytes,
+  GENERATION_CLEANUP_PREFIX,
+  GENERATION_JOURNAL_PREFIX,
+  GENERATION_MIGRATION_PREFIX,
+  getLegacyKnowledgeWriteRevision,
+  isReservedKnowledgeMetadataKey,
+  LEGACY_KNOWLEDGE_DUAL_WRITE_KEY,
+  releaseLegacyKnowledgeWriteBarrier,
+  renewLegacyKnowledgeWriteBarrier,
+} from './legacyKnowledgeWriteBarrier.js';
 import {
   cosineSimilarity,
   embedTextOffline,
@@ -308,12 +319,25 @@ function generationTransactionResult(transaction) {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(
-      transaction.error || new Error('Generation IndexedDB transaction aborted.')
+      transaction.__generationError || transaction.error || new Error('Generation IndexedDB transaction aborted.')
     );
     transaction.onerror = () => reject(
-      transaction.error || new Error('Generation IndexedDB transaction failed.')
+      transaction.__generationError || transaction.error || new Error('Generation IndexedDB transaction failed.')
     );
   });
+}
+
+function abortGenerationTransaction(transaction, message, code = null) {
+  if (!transaction.__generationError) {
+    const error = new Error(message);
+    if (code) error.code = code;
+    transaction.__generationError = error;
+  }
+  try {
+    transaction.abort();
+  } catch (error) {
+    if (error?.name !== 'InvalidStateError') throw error;
+  }
 }
 
 function generationRequestResult(request) {
@@ -393,18 +417,102 @@ async function calculateGenerationSnapshotChecksum(database, generationId, { onB
 
 /**
  * A generation becomes an immutable snapshot once its checksum and counts are
- * marked ready. The manifest read participates in the same read-write
- * transaction as the mutation, so activation cannot race a late write.
+ * marked ready. Live production writes must opt into allowActiveWrites and pass
+ * an explicit pointer/state check in the same IndexedDB transaction so late
+ * mutations cannot race activation or mutate retained/validating snapshots.
  */
-function guardGenerationWritable(transaction, generationId) {
+function guardGenerationWritable(transaction, generationId, {
+  allowActiveWrites = false,
+  expectedPointerRevision = null,
+  metadataStore = 'metadata',
+} = {}) {
   const request = transaction.objectStore(GENERATION_STORE_NAMES.manifests).get(generationId);
-  request.onerror = () => transaction.abort();
+  request.onerror = () => abortGenerationTransaction(transaction, 'Failed to verify generation manifest.');
   request.onsuccess = () => {
-    // Only a managed generation with a manifest can be activated. Keep
-    // low-level repository use on isolated stores backward-compatible, but
-    // freeze every managed snapshot after its building phase.
-    if (request.result && request.result.state !== 'building') transaction.abort();
+    const manifest = request.result;
+    if (!manifest) {
+      if (allowActiveWrites) {
+        abortGenerationTransaction(transaction, `Generation "${generationId}" manifest is missing.`);
+      }
+      return;
+    }
+    if (manifest.state === 'building') return;
+    if (!allowActiveWrites || manifest.state !== 'active') {
+      abortGenerationTransaction(transaction, `Generation "${generationId}" is immutable in state "${manifest.state}".`);
+      return;
+    }
+    if (!transaction.objectStoreNames.contains(metadataStore)) {
+      abortGenerationTransaction(transaction, `Metadata store "${metadataStore}" is required for active generation writes.`);
+      return;
+    }
+    const pointerRequest = transaction.objectStore(metadataStore).get(GENERATION_ACTIVE_POINTER_KEY);
+    pointerRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to verify active generation pointer.');
+    pointerRequest.onsuccess = () => {
+      const pointer = pointerRequest.result;
+      if (!pointer || pointer.generationId !== generationId) {
+        abortGenerationTransaction(
+          transaction,
+          `Active generation pointer changed away from "${generationId}".`,
+          'GENERATION_CHANGED',
+        );
+        return;
+      }
+      if (expectedPointerRevision != null && pointer.revision !== expectedPointerRevision) {
+        abortGenerationTransaction(
+          transaction,
+          `Active generation pointer revision changed (expected ${expectedPointerRevision}, got ${pointer.revision}).`,
+          'GENERATION_CHANGED',
+        );
+        return;
+      }
+      if (!manifest.liveMutated) {
+        transaction.objectStore(GENERATION_STORE_NAMES.manifests).put({
+          ...manifest,
+          liveMutated: true,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    };
   };
+}
+
+function guardGenerationReadSnapshot(transaction, {
+  metadataStore = 'metadata',
+  generationId,
+  expectedPointerRevision = null,
+} = {}) {
+  if (expectedPointerRevision == null || !transaction.objectStoreNames.contains(metadataStore)) {
+    return;
+  }
+  const pointerRequest = transaction.objectStore(metadataStore).get(GENERATION_ACTIVE_POINTER_KEY);
+  pointerRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to verify pinned generation snapshot.');
+  pointerRequest.onsuccess = () => {
+    const pointer = pointerRequest.result;
+    if (!pointer || pointer.generationId !== generationId || pointer.revision !== expectedPointerRevision) {
+      abortGenerationTransaction(
+        transaction,
+        `Generation "${generationId}" snapshot changed during multi-page read.`,
+        'GENERATION_CHANGED',
+      );
+    }
+  };
+}
+
+function getGenerationEmbeddingInput(record) {
+  return [
+    record.question || '',
+    record.answer || '',
+    ...(Array.isArray(record.aliases) ? record.aliases : []),
+    ...(Array.isArray(record.keywords) ? record.keywords : []),
+  ].join(' ');
+}
+
+function mergeGenerationPretrainedEmbedding(current, snapshot, embeddingFields) {
+  if (!current || !snapshot ||
+    getGenerationEmbeddingInput(current) !== getGenerationEmbeddingInput(snapshot)) {
+    return null;
+  }
+  return { ...current, ...embeddingFields };
 }
 
 
@@ -1058,6 +1166,568 @@ export class GenerationLifecycleManager {
     return pointer;
   }
 
+  async getPointer() {
+    if (!this.database.objectStoreNames.contains(this.metadataStore)) return null;
+    const transaction = this.database.transaction(this.metadataStore, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const pointer = await generationRequestResult(
+      transaction.objectStore(this.metadataStore).get(GENERATION_ACTIVE_POINTER_KEY)
+    );
+    await completed;
+    return pointer || null;
+  }
+
+  async listGenerations() {
+    const transaction = this.database.transaction(GENERATION_STORE_NAMES.manifests, 'readonly');
+    const completed = generationTransactionResult(transaction);
+    const manifests = await generationRequestResult(
+      transaction.objectStore(GENERATION_STORE_NAMES.manifests).getAll()
+    );
+    await completed;
+    return manifests.sort((left, right) =>
+      String(left.createdAt || '').localeCompare(String(right.createdAt || ''))
+    );
+  }
+
+  async verifyGenerationIntegrity(generationId, { verifyChecksum = true } = {}) {
+    requireNonEmptyString(generationId, 'generationId');
+    const manifest = await this.getManifest(generationId);
+    if (!manifest) {
+      return { ok: false, generationId, reason: 'missing_manifest' };
+    }
+    if (!['ready', 'active', 'retained', 'building', 'validating'].includes(manifest.state)) {
+      return { ok: false, generationId, state: manifest.state, reason: 'invalid_state' };
+    }
+    if (manifest.state === 'active') {
+      const pointer = await this.getPointer();
+      if (!pointer || pointer.generationId !== generationId) {
+        return { ok: false, generationId, state: manifest.state, reason: 'pointer_mismatch' };
+      }
+    }
+    const sources = ['bundled', 'custom', 'learned', 'pack'];
+    const transaction = this.database.transaction([
+      GENERATION_STORE_NAMES.records,
+      GENERATION_STORE_NAMES.versions,
+      GENERATION_STORE_NAMES.reviews,
+    ], 'readonly');
+    const done = generationTransactionResult(transaction);
+    const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+    const reviewsStore = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
+    const counts = await Promise.all([
+      ...sources.map((source) => generationRequestResult(
+        recordsStore.index('generationSource').count([generationId, source])
+      )),
+      ...sources.map((source) => generationRequestResult(
+        versionsStore.index('generationSource').count([generationId, source])
+      )),
+      generationRequestResult(reviewsStore.index('generationStatus').count(
+        IDBKeyRange.bound([generationId, ''], [generationId, '\uffff'])
+      )),
+    ]);
+    await done;
+    const actualSourceCounts = Object.fromEntries(
+      sources.map((source, index) => [source, counts[index]])
+    );
+    const actualRecordCount = Object.values(actualSourceCounts).reduce((a, b) => a + b, 0);
+    const actualVersionCount = counts.slice(sources.length, sources.length * 2).reduce((a, b) => a + b, 0);
+    const actualReviewCount = counts.at(-1);
+    const enforceCounts = ['ready', 'active', 'retained'].includes(manifest.state) && !manifest.liveMutated;
+    if (enforceCounts && (
+      actualRecordCount !== manifest.recordCount ||
+      actualVersionCount !== manifest.versionCount ||
+      actualReviewCount !== manifest.reviewCount
+    )) {
+      return {
+        ok: false,
+        generationId,
+        state: manifest.state,
+        reason: 'count_mismatch',
+        expected: {
+          recordCount: manifest.recordCount,
+          versionCount: manifest.versionCount,
+          reviewCount: manifest.reviewCount,
+        },
+        actual: {
+          recordCount: actualRecordCount,
+          versionCount: actualVersionCount,
+          reviewCount: actualReviewCount,
+          sourceCounts: actualSourceCounts,
+        },
+      };
+    }
+
+    let actualChecksum = manifest.checksum || null;
+    if (verifyChecksum && manifest.checksum && enforceCounts) {
+      actualChecksum = await calculateGenerationSnapshotChecksum(this.database, generationId);
+      if (actualChecksum !== manifest.checksum) {
+        return {
+          ok: false,
+          generationId,
+          state: manifest.state,
+          reason: 'checksum_mismatch',
+          expectedChecksum: manifest.checksum,
+          actualChecksum,
+        };
+      }
+    }
+    return {
+      ok: true,
+      generationId,
+      state: manifest.state,
+      liveMutated: Boolean(manifest.liveMutated),
+      recordCount: actualRecordCount,
+      versionCount: actualVersionCount,
+      reviewCount: actualReviewCount,
+      sourceCounts: actualSourceCounts,
+      checksum: actualChecksum,
+    };
+  }
+
+  /**
+   * Non-blocking dual-write migration using the replayable legacy mutation journal.
+   * Holds the write barrier only briefly at startup (to set the high-water anchor)
+   * and at final catch-up + verification, allowing tabs to continue writing while
+   * bulk copy runs.
+   */
+  async migrateLegacyWithDualWrite({
+    generationId,
+    activate = false,
+    checkQuota = true,
+    onProgress,
+  } = {}) {
+    requireNonEmptyString(generationId, 'generationId');
+    if (onProgress !== undefined && typeof onProgress !== 'function') {
+      throw new TypeError('onProgress must be a function when provided.');
+    }
+
+    const legacyStores = ['knowledge', 'knowledgeVersions', 'knowledgeReviews'];
+    for (const storeName of legacyStores) {
+      if (!this.database.objectStoreNames.contains(storeName)) {
+        throw new Error('Legacy knowledge store is missing: ' + storeName);
+      }
+    }
+
+    if (checkQuota) {
+      const estimateTx = this.database.transaction(legacyStores, 'readonly');
+      const estimateDone = generationTransactionResult(estimateTx);
+      const [recCount, verCount, revCount] = await Promise.all([
+        generationRequestResult(estimateTx.objectStore('knowledge').count()),
+        generationRequestResult(estimateTx.objectStore('knowledgeVersions').count()),
+        generationRequestResult(estimateTx.objectStore('knowledgeReviews').count()),
+      ]);
+      await estimateDone;
+      // Approximate per-record footprint with postings + history (~2.5 KB/record).
+      await checkStorageQuotaForBytes(recCount * 2560 + verCount * 1024 + revCount * 1024);
+    }
+
+    const checkpointKey = `${GENERATION_MIGRATION_PREFIX}${generationId}`;
+    const repository = new GenerationKnowledgeRepository(this.database, generationId, {
+      metadataStore: this.metadataStore,
+    });
+
+    // Phase 1: Establish dual-write anchor under short barrier lease.
+    const startBarrier = await acquireLegacyKnowledgeWriteBarrier(this.database);
+    let dualWriteStartRevision = 0;
+    try {
+      const manifest = await this.getManifest(generationId);
+      if (manifest && ['ready', 'active', 'retained'].includes(manifest.state)) {
+        if (activate && manifest.state === 'ready') {
+          await this.activateGeneration(generationId);
+        }
+        return {
+          generationId,
+          state: activate ? 'active' : manifest.state,
+          recordCount: manifest.recordCount,
+          versionCount: manifest.versionCount,
+          reviewCount: manifest.reviewCount,
+          checksum: manifest.checksum,
+          resumed: true,
+        };
+      }
+      dualWriteStartRevision = await getLegacyKnowledgeWriteRevision(this.database);
+      if (!manifest) {
+        await this.createGeneration({
+          generationId,
+          reason: 'dual-write-migration',
+        });
+      } else if (!['building', 'validating'].includes(manifest.state)) {
+        throw new Error('Generation is not resumable from state: ' + manifest.state);
+      }
+
+      const initTx = this.database.transaction(this.metadataStore, 'readwrite');
+      const initDone = generationTransactionResult(initTx);
+      const metaStore = initTx.objectStore(this.metadataStore);
+      const existingDualWrite = await generationRequestResult(metaStore.get(LEGACY_KNOWLEDGE_DUAL_WRITE_KEY));
+      if (!existingDualWrite?.value?.active || existingDualWrite.value.generationId !== generationId) {
+        metaStore.put({
+          key: LEGACY_KNOWLEDGE_DUAL_WRITE_KEY,
+          value: {
+            generationId,
+            active: true,
+            startRevision: dualWriteStartRevision,
+            appliedRevision: dualWriteStartRevision,
+            startedAt: new Date().toISOString(),
+          },
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      await initDone;
+    } finally {
+      await releaseLegacyKnowledgeWriteBarrier(this.database, startBarrier);
+    }
+
+    // Phase 2: Resumable unblocked bulk snapshot copy.
+    const metaRead = this.database.transaction(this.metadataStore, 'readonly');
+    const metaReadDone = generationTransactionResult(metaRead);
+    const existingCp = await generationRequestResult(metaRead.objectStore(this.metadataStore).get(checkpointKey));
+    const dwRecord = await generationRequestResult(metaRead.objectStore(this.metadataStore).get(LEGACY_KNOWLEDGE_DUAL_WRITE_KEY));
+    await metaReadDone;
+
+    let checkpoint = existingCp?.value?.generationId === generationId
+      ? existingCp.value
+      : {
+        generationId,
+        phase: 0,
+        afterKey: null,
+        copied: { records: 0, versions: 0, reviews: 0 },
+        appliedRevision: dwRecord?.value?.appliedRevision ?? dualWriteStartRevision,
+      };
+    const phases = [
+      { storeName: 'knowledge', target: 'records' },
+      { storeName: 'knowledgeVersions', target: 'versions' },
+      { storeName: 'knowledgeReviews', target: 'reviews' },
+    ];
+    const persistCheckpoint = async () => {
+      const tx = this.database.transaction(this.metadataStore, 'readwrite');
+      const done = generationTransactionResult(tx);
+      tx.objectStore(this.metadataStore).put({
+        key: checkpointKey,
+        value: checkpoint,
+        updatedAt: new Date().toISOString(),
+      });
+      await done;
+    };
+
+    await persistCheckpoint();
+    while (checkpoint.phase < phases.length) {
+      const phase = phases[checkpoint.phase];
+      const tx = this.database.transaction(phase.storeName, 'readonly');
+      const done = generationTransactionResult(tx);
+      const store = tx.objectStore(phase.storeName);
+      const range = checkpoint.afterKey === null
+        ? undefined
+        : IDBKeyRange.lowerBound(checkpoint.afterKey, true);
+      const [rows, keys] = await Promise.all([
+        generationRequestResult(store.getAll(range, this.batchSize)),
+        generationRequestResult(store.getAllKeys(range, this.batchSize)),
+      ]);
+      await done;
+      if (!rows.length) {
+        checkpoint.phase += 1;
+        checkpoint.afterKey = null;
+        await persistCheckpoint();
+        continue;
+      }
+      if (phase.target === 'records') {
+        await repository.putRecords(rows);
+      } else if (phase.target === 'versions') {
+        await repository.putVersions(rows);
+      } else {
+        await repository.putReviewProposals(rows);
+      }
+      checkpoint.afterKey = keys.at(-1);
+      checkpoint.copied[phase.target] += rows.length;
+      await persistCheckpoint();
+      await onProgress?.({
+        generationId,
+        phase: phase.target,
+        copied: checkpoint.copied[phase.target],
+        phaseIndex: checkpoint.phase,
+      });
+    }
+
+    // Phase 3: Short write-barrier fence to drain & replay every journal entry up to high-water revision.
+    const finalBarrier = await acquireLegacyKnowledgeWriteBarrier(this.database);
+    const renewFinal = () => renewLegacyKnowledgeWriteBarrier(this.database, finalBarrier);
+    try {
+      const highWaterRevision = await getLegacyKnowledgeWriteRevision(this.database);
+      const journalTx = this.database.transaction(this.metadataStore, 'readonly');
+      const journalDone = generationTransactionResult(journalTx);
+      const journalRange = IDBKeyRange.bound(
+        GENERATION_JOURNAL_PREFIX,
+        `${GENERATION_JOURNAL_PREFIX}\uffff`,
+        false,
+        false,
+      );
+      const journalRows = await generationRequestResult(journalTx.objectStore(this.metadataStore).getAll(journalRange));
+      await journalDone;
+
+      const sortedEntries = journalRows
+        .map((row) => ({ key: row.key, value: row.value }))
+        .filter((item) => item.value && item.value.revision > checkpoint.appliedRevision && item.value.revision <= highWaterRevision)
+        .sort((a, b) => a.value.revision - b.value.revision);
+
+      let needsFullReconcile = false;
+      for (const { value: entry } of sortedEntries) {
+        await renewFinal();
+        if (entry.op === 'untracked_legacy_tx' || entry.op === 'commitRestore' || entry.op === 'rebuildEmbedding' || entry.op === 'clearEmbedding') {
+          needsFullReconcile = true;
+          break;
+        }
+        await this._replayJournalEntry(repository, entry);
+        checkpoint.appliedRevision = entry.revision;
+      }
+
+      if (needsFullReconcile || sortedEntries.length > 0) {
+        await renewFinal();
+        if (needsFullReconcile) {
+          await this._reconcileLegacySnapshotIntoGeneration(repository, renewFinal);
+          checkpoint.appliedRevision = highWaterRevision;
+        } else {
+          // Verify high-water parity against legacy counts; reconcile if concurrent phase-2 writes touched copied rows.
+          const verifyTx = this.database.transaction(legacyStores, 'readonly');
+          const verifyDone = generationTransactionResult(verifyTx);
+          const [legacyRecs, legacyVers, legacyRevs] = await Promise.all([
+            generationRequestResult(verifyTx.objectStore('knowledge').count()),
+            generationRequestResult(verifyTx.objectStore('knowledgeVersions').count()),
+            generationRequestResult(verifyTx.objectStore('knowledgeReviews').count()),
+          ]);
+          await verifyDone;
+          const genRecs = await repository.countRecords();
+          if (genRecs !== legacyRecs) {
+            await this._reconcileLegacySnapshotIntoGeneration(repository, renewFinal);
+          } else {
+            // Check version/review counts match or reconcile missing history rows cleanly.
+            const genHistoryTx = this.database.transaction([
+              GENERATION_STORE_NAMES.versions,
+              GENERATION_STORE_NAMES.reviews,
+            ], 'readonly');
+            const genHistoryDone = generationTransactionResult(genHistoryTx);
+            const [genVers, genRevs] = await Promise.all([
+              generationRequestResult(genHistoryTx.objectStore(GENERATION_STORE_NAMES.versions)
+                .index('generationSource').count(IDBKeyRange.bound([generationId, ''], [generationId, '\uffff']))),
+              generationRequestResult(genHistoryTx.objectStore(GENERATION_STORE_NAMES.reviews)
+                .index('generationStatus').count(IDBKeyRange.bound([generationId, ''], [generationId, '\uffff']))),
+            ]);
+            await genHistoryDone;
+            if (genVers !== legacyVers || genRevs !== legacyRevs) {
+              await this._reconcileLegacySnapshotIntoGeneration(repository, renewFinal);
+            }
+          }
+        }
+      }
+
+      const sources = ['bundled', 'custom', 'learned', 'pack'];
+      const countTx = this.database.transaction(legacyStores, 'readonly');
+      const countDone = generationTransactionResult(countTx);
+      const [expectedRecordCount, expectedVersionCount, expectedReviewCount, ...sourceCountsList] = await Promise.all([
+        generationRequestResult(countTx.objectStore('knowledge').count()),
+        generationRequestResult(countTx.objectStore('knowledgeVersions').count()),
+        generationRequestResult(countTx.objectStore('knowledgeReviews').count()),
+        ...sources.map((src) => generationRequestResult(
+          countTx.objectStore('knowledge').index('source').count(src)
+        )),
+      ]);
+      await countDone;
+
+      const ready = await this.markGenerationReady(generationId, {
+        expectedRecordCount,
+        expectedVersionCount,
+        expectedReviewCount,
+        sourceCounts: Object.fromEntries(sources.map((src, i) => [src, sourceCountsList[i]])),
+        beforeChecksumBatch: renewFinal,
+      });
+
+      const cleanupTx = this.database.transaction(this.metadataStore, 'readwrite');
+      const cleanupDone = generationTransactionResult(cleanupTx);
+      const cleanupStore = cleanupTx.objectStore(this.metadataStore);
+      cleanupStore.delete(LEGACY_KNOWLEDGE_DUAL_WRITE_KEY);
+      cleanupStore.delete(checkpointKey);
+      for (const row of journalRows) {
+        if (row.value?.revision <= highWaterRevision) {
+          cleanupStore.delete(row.key);
+        }
+      }
+      await cleanupDone;
+
+      if (activate) {
+        await renewFinal();
+        await this.activateGeneration(generationId);
+      }
+
+      return {
+        generationId,
+        state: activate ? 'active' : ready.state,
+        recordCount: ready.recordCount,
+        versionCount: ready.versionCount,
+        reviewCount: ready.reviewCount,
+        checksum: ready.checksum,
+        highWaterRevision,
+        replayedEntries: sortedEntries.length,
+        resumed: Boolean(existingCp),
+      };
+    } finally {
+      await releaseLegacyKnowledgeWriteBarrier(this.database, finalBarrier);
+    }
+  }
+
+  async _replayJournalEntry(repository, entry) {
+    switch (entry.op) {
+      case 'putRecord':
+        await repository.putRecord(entry.record, { source: entry.source || entry.record?.source || 'learned' });
+        break;
+      case 'putRecords':
+        await repository.putRecords(entry.records || [], {
+          source: entry.source || 'pack',
+          conflictPolicy: entry.conflictPolicy || 'replace',
+        });
+        break;
+      case 'deleteRecord':
+        await repository.deleteRecord(entry.source || 'learned', entry.recordId);
+        break;
+      case 'replaceSource':
+        await repository.replaceSource(entry.source, entry.records || []);
+        break;
+      case 'replacePack':
+        await repository.replacePack(entry.packId, entry.records || []);
+        break;
+      case 'removePack':
+        await repository.removePack(entry.packId);
+        break;
+      case 'mergeHistory':
+        await repository.mergeHistory({ versions: entry.versions || [], reviews: entry.reviews || [] });
+        break;
+      case 'createReviewProposal':
+        await this._reconcileLegacyRecordVersionsReviews(repository, entry.source || 'learned', entry.recordId);
+        break;
+      case 'resolveReviewProposal':
+        await this._reconcileLegacyRecordVersionsReviews(repository, entry.source || 'learned', entry.recordId);
+        break;
+      default:
+        break;
+    }
+  }
+
+  async _reconcileLegacyRecordVersionsReviews(repository, source, recordId) {
+    const tx = this.database.transaction(['knowledge', 'knowledgeVersions', 'knowledgeReviews'], 'readonly');
+    const done = generationTransactionResult(tx);
+    const [rec, vers, revs] = await Promise.all([
+      recordId ? generationRequestResult(tx.objectStore('knowledge').get([source, recordId])) : Promise.resolve(null),
+      recordId ? generationRequestResult(tx.objectStore('knowledgeVersions').index('sourceRecord').getAll([source, recordId])) : Promise.resolve([]),
+      recordId ? generationRequestResult(tx.objectStore('knowledgeReviews').index('sourceRecord').getAll([source, recordId])) : Promise.resolve([]),
+    ]);
+    await done;
+    if (rec) {
+      await repository.putRecords([rec]);
+    } else if (recordId) {
+      await repository.deleteRecord(source, recordId);
+    }
+    if (vers.length) {
+      const delTx = this.database.transaction([GENERATION_STORE_NAMES.versions, GENERATION_STORE_NAMES.manifests], 'readwrite');
+      const delDone = generationTransactionResult(delTx);
+      guardGenerationWritable(delTx, repository.generationId);
+      const vStore = delTx.objectStore(GENERATION_STORE_NAMES.versions);
+      const existing = await generationRequestResult(vStore.index('generationRecord').getAllKeys([repository.generationId, source, recordId]));
+      for (const k of existing) vStore.delete(k);
+      for (const v of vers) vStore.put({ ...v, generationId: repository.generationId });
+      await delDone;
+    }
+    if (revs.length) {
+      const rTx = this.database.transaction([GENERATION_STORE_NAMES.reviews, GENERATION_STORE_NAMES.manifests], 'readwrite');
+      const rDone = generationTransactionResult(rTx);
+      guardGenerationWritable(rTx, repository.generationId);
+      const rStore = rTx.objectStore(GENERATION_STORE_NAMES.reviews);
+      for (const r of revs) rStore.put({ ...r, generationId: repository.generationId });
+      await rDone;
+    }
+  }
+
+  async _reconcileLegacySnapshotIntoGeneration(repository, renewBarrier) {
+    const generationId = repository.generationId;
+    const stores = [
+      GENERATION_STORE_NAMES.records,
+      ...GENERATION_POSTING_STORES,
+      GENERATION_STORE_NAMES.versions,
+      GENERATION_STORE_NAMES.reviews,
+    ];
+    for (const storeName of stores) {
+      while (true) {
+        await renewBarrier?.();
+        const tx = this.database.transaction(storeName, 'readwrite');
+        const done = generationTransactionResult(tx);
+        const store = tx.objectStore(storeName);
+        const keys = await generationRequestResult(store.getAllKeys(generationStoreRange(storeName, generationId), this.batchSize));
+        for (const key of keys) store.delete(key);
+        await done;
+        if (keys.length < this.batchSize) break;
+      }
+    }
+    for (const [legacyStore, target] of [
+      ['knowledge', 'records'],
+      ['knowledgeVersions', 'versions'],
+      ['knowledgeReviews', 'reviews'],
+    ]) {
+      let afterKey = null;
+      while (true) {
+        await renewBarrier?.();
+        const tx = this.database.transaction(legacyStore, 'readonly');
+        const done = generationTransactionResult(tx);
+        const store = tx.objectStore(legacyStore);
+        const range = afterKey === null ? undefined : IDBKeyRange.lowerBound(afterKey, true);
+        const [rows, keys] = await Promise.all([
+          generationRequestResult(store.getAll(range, this.batchSize)),
+          generationRequestResult(store.getAllKeys(range, this.batchSize)),
+        ]);
+        await done;
+        if (!rows.length) break;
+        if (target === 'records') await repository.putRecords(rows);
+        else if (target === 'versions') await repository.putVersions(rows);
+        else await repository.putReviewProposals(rows);
+        afterKey = keys.at(-1);
+        if (rows.length < this.batchSize) break;
+      }
+    }
+  }
+
+  async cleanupOldGenerations({ retainCount = 1 } = {}) {
+    if (!Number.isInteger(retainCount) || retainCount < 0 || retainCount > 10) {
+      throw new RangeError('retainCount must be an integer between 0 and 10.');
+    }
+    const [pointer, manifests] = await Promise.all([
+      this.getPointer(),
+      this.listGenerations(),
+    ]);
+    const activeId = pointer?.generationId || null;
+
+    // Never delete active, in-progress building/validating, or newest retained generations.
+    const deleting = manifests.filter((m) => m.state === 'deleting' && m.generationId !== activeId);
+    const retained = manifests
+      .filter((m) => ['retained', 'ready'].includes(m.state) && m.generationId !== activeId)
+      .sort((a, b) =>
+        String(b.retainedAt || b.activatedAt || b.createdAt || '').localeCompare(
+          String(a.retainedAt || a.activatedAt || a.createdAt || '')
+        )
+      );
+    const toDelete = [...deleting, ...retained.slice(retainCount)];
+    const deleted = [];
+    for (const manifest of toDelete) {
+      if (this.database.objectStoreNames.contains(this.metadataStore)) {
+        const markerTx = this.database.transaction(this.metadataStore, 'readwrite');
+        const markerDone = generationTransactionResult(markerTx);
+        markerTx.objectStore(this.metadataStore).put({
+          key: `${GENERATION_CLEANUP_PREFIX}${manifest.generationId}`,
+          value: { generationId: manifest.generationId, state: 'cleanup', startedAt: new Date().toISOString() },
+          updatedAt: new Date().toISOString(),
+        });
+        await markerDone;
+      }
+      const removed = await this.deleteGeneration(manifest.generationId);
+      if (removed) deleted.push(manifest.generationId);
+    }
+    return { deleted, retainedCount: Math.min(retainCount, retained.length) };
+  }
+
   async deleteGeneration(generationId) {
     requireNonEmptyString(generationId, 'generationId');
     const transaction = this.database.transaction(
@@ -1067,14 +1737,20 @@ export class GenerationLifecycleManager {
     const completed = generationTransactionResult(transaction);
     const metadata = transaction.objectStore(this.metadataStore);
     const manifests = transaction.objectStore(GENERATION_STORE_NAMES.manifests);
-    const [pointer, manifest] = await Promise.all([
+    const [pointer, manifest, dualWrite] = await Promise.all([
       generationRequestResult(metadata.get(GENERATION_ACTIVE_POINTER_KEY)),
       generationRequestResult(manifests.get(generationId)),
+      generationRequestResult(metadata.get(LEGACY_KNOWLEDGE_DUAL_WRITE_KEY)),
     ]);
     if (pointer?.generationId === generationId) {
       transaction.abort();
       await completed.catch(() => {});
       throw new Error('Cannot delete the active generation.');
+    }
+    if (dualWrite?.value?.active && dualWrite.value.generationId === generationId) {
+      transaction.abort();
+      await completed.catch(() => {});
+      throw new Error('Cannot delete a generation while a dual-write migration targets it.');
     }
     if (!manifest) {
       transaction.abort();
@@ -1105,29 +1781,79 @@ export class GenerationLifecycleManager {
         if (keys.length < this.batchSize) break;
       }
     }
-    const removeManifest = this.database.transaction(GENERATION_STORE_NAMES.manifests, 'readwrite');
+    const removeManifest = this.database.transaction(
+      this.database.objectStoreNames.contains(this.metadataStore)
+        ? [GENERATION_STORE_NAMES.manifests, this.metadataStore]
+        : [GENERATION_STORE_NAMES.manifests],
+      'readwrite',
+    );
     const removeDone = generationTransactionResult(removeManifest);
     removeManifest.objectStore(GENERATION_STORE_NAMES.manifests).delete(generationId);
+    if (this.database.objectStoreNames.contains(this.metadataStore)) {
+      removeManifest.objectStore(this.metadataStore).delete(`${GENERATION_CLEANUP_PREFIX}${generationId}`);
+      removeManifest.objectStore(this.metadataStore).delete(`${GENERATION_MIGRATION_PREFIX}${generationId}`);
+    }
     await removeDone;
     return true;
   }
 }
 
 /**
- * Explicit-snapshot repository for the additive generation stores.
- *
- * This adapter is deliberately not wired into knowledgeDatabase.js yet. It
- * provides atomic canonical-record + inverted-index writes for parity tests
- * while the v13 production repository remains authoritative.
+ * Explicit-snapshot & active-generation repository for the generation-scoped stores.
+ * Enforces immutability of validating/ready/retained snapshots by default while
+ * allowing authorized live coordinator writes when `allowActiveWrites` is true
+ * and the active generation pointer matches inside the same IDB transaction.
  */
 export class GenerationKnowledgeRepository {
-  constructor(database, generationId, { metadataStore = 'metadata' } = {}) {
+  constructor(database, generationId, {
+    metadataStore = 'metadata',
+    allowActiveWrites = false,
+    expectedPointerRevision = null,
+  } = {}) {
     if (!database || typeof database.transaction !== 'function') {
       throw new TypeError('database must be an open IndexedDB database.');
     }
     this.database = database;
     this.generationId = requireNonEmptyString(generationId, 'generationId');
     this.metadataStore = requireNonEmptyString(metadataStore, 'metadataStore');
+    this.allowActiveWrites = Boolean(allowActiveWrites);
+    this.expectedPointerRevision = expectedPointerRevision ?? null;
+  }
+
+  _hasMetadataStore() {
+    return Boolean(this.database.objectStoreNames?.contains?.(this.metadataStore));
+  }
+
+  _writeStores(baseStores) {
+    const stores = [...baseStores, GENERATION_STORE_NAMES.manifests];
+    if (this.allowActiveWrites && this._hasMetadataStore()) {
+      stores.push(this.metadataStore);
+    }
+    return [...new Set(stores)];
+  }
+
+  _readStores(baseStores) {
+    const stores = [...baseStores];
+    if (this.expectedPointerRevision != null && this._hasMetadataStore()) {
+      stores.push(this.metadataStore);
+    }
+    return [...new Set(stores)];
+  }
+
+  _guardWrite(transaction) {
+    guardGenerationWritable(transaction, this.generationId, {
+      allowActiveWrites: this.allowActiveWrites,
+      expectedPointerRevision: this.expectedPointerRevision,
+      metadataStore: this.metadataStore,
+    });
+  }
+
+  _guardRead(transaction) {
+    guardGenerationReadSnapshot(transaction, {
+      metadataStore: this.metadataStore,
+      generationId: this.generationId,
+      expectedPointerRevision: this.expectedPointerRevision,
+    });
   }
 
   normalizeKnowledgeRecord(record, source = 'pack') {
@@ -1136,6 +1862,7 @@ export class GenerationKnowledgeRepository {
 
   async getKnowledgeMetadata(key) {
     requireNonEmptyString(key, 'metadata key');
+    if (!this._hasMetadataStore()) return undefined;
     const transaction = this.database.transaction(this.metadataStore, 'readonly');
     const completed = generationTransactionResult(transaction);
     const value = await generationRequestResult(
@@ -1147,8 +1874,8 @@ export class GenerationKnowledgeRepository {
 
   async setKnowledgeMetadata(key, value) {
     requireNonEmptyString(key, 'metadata key');
-    if (key === GENERATION_ACTIVE_POINTER_KEY) {
-      throw new Error('The active generation pointer is reserved for GenerationLifecycleManager.');
+    if (isReservedKnowledgeMetadataKey(key)) {
+      throw new Error(`Metadata key "${key}" is reserved for database lifecycle management.`);
     }
     const transaction = this.database.transaction(this.metadataStore, 'readwrite');
     const completed = generationTransactionResult(transaction);
@@ -1161,16 +1888,61 @@ export class GenerationKnowledgeRepository {
     return true;
   }
 
-  async putRecords(records) {
+  async _getPretrainedMetadata() {
+    return this.getKnowledgeMetadata('pretrained-embedding-v1').catch(() => null);
+  }
+
+  async _addCachedPretrainedEmbeddings(records, knownMetadata = null) {
+    try {
+      const metadata = knownMetadata || await this._getPretrainedMetadata();
+      if (!metadata?.ready || !records.length) return;
+      const embedding = await import('../../engines/retrieval/pretrainedEmbedding.js');
+      const vectors = await embedding.embedTextsPretrained(records.map(getGenerationEmbeddingInput));
+      if (!vectors) return;
+      for (let i = 0; i < records.length; i += 1) {
+        const vector = vectors[i];
+        records[i].pretrainedEmbedding = embedding.quantizePretrainedEmbedding(vector);
+        records[i].pretrainedVectorKeys = embedding.pretrainedEmbeddingKeys(vector);
+        records[i].pretrainedEmbeddingVersion = embedding.PRETRAINED_EMBEDDING_VERSION;
+      }
+    } catch {
+      // Fall back cleanly to deterministic lexical/subword indexes if model cache unavailable.
+    }
+  }
+
+  async _addCachedPretrainedEmbeddingsInBatches(records, batchSize = 16) {
+    const metadata = await this._getPretrainedMetadata();
+    if (!metadata?.ready || !records.length) return;
+    for (let offset = 0; offset < records.length; offset += batchSize) {
+      await this._addCachedPretrainedEmbeddings(records.slice(offset, offset + batchSize), metadata);
+    }
+  }
+
+  async putRecords(records, {
+    source: fallbackSource = 'pack',
+    batchSize = 250,
+    conflictPolicy = 'replace',
+    onProgress,
+  } = {}) {
     if (!Array.isArray(records)) {
       throw new TypeError('records must be an array.');
     }
+    if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2000) {
+      throw new RangeError('batchSize must be between 1 and 2000.');
+    }
+    if (!['replace', 'skip'].includes(conflictPolicy)) {
+      throw new Error('conflictPolicy must be "replace" or "skip".');
+    }
+    if (onProgress !== undefined && typeof onProgress !== 'function') {
+      throw new TypeError('onProgress must be a function.');
+    }
+
     const seen = new Set();
     const prepared = records.map((record) => {
       if (!record || typeof record !== 'object' || Array.isArray(record)) {
         throw new TypeError('Every generation record must be an object.');
       }
-      const source = requireNonEmptyString(record.source || 'pack', 'record.source');
+      const source = requireNonEmptyString(record.source || fallbackSource || 'pack', 'record.source');
       const normalized = normalizeGenerationRecord(record, source, record.id);
       const recordId = normalized.id;
       const identity = JSON.stringify([source, recordId]);
@@ -1179,46 +1951,89 @@ export class GenerationKnowledgeRepository {
       }
       seen.add(identity);
       const canonical = { ...normalized, generationId: this.generationId };
-      return {
-        canonical,
-        recordKey: getGenerationRecordIndexKey({
-          generationId: this.generationId,
-          source,
-          recordId,
-        }),
-        postings: buildGenerationIndexRows(canonical, {
-          generationId: this.generationId,
-        }),
-      };
+      return canonical;
     });
 
-    if (prepared.length === 0) return { written: 0 };
-    const storeNames = [
-      GENERATION_STORE_NAMES.records,
-      ...GENERATION_POSTING_STORES,
-      GENERATION_STORE_NAMES.manifests,
-    ];
-    const transaction = this.database.transaction(storeNames, 'readwrite');
-    const completed = generationTransactionResult(transaction);
-    guardGenerationWritable(transaction, this.generationId);
-    const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    if (prepared.length === 0) return { written: 0, skipped: 0, batches: 0 };
+    const pretrainedMetadata = await this._getPretrainedMetadata();
+    let written = 0;
+    let skipped = 0;
+    let batches = 0;
 
-    for (const item of prepared) {
-      recordsStore.put(item.canonical);
-      for (const storeName of GENERATION_POSTING_STORES) {
-        const postingStore = transaction.objectStore(storeName);
-        const oldRows = postingStore.index('record').getAll(
-          IDBKeyRange.only(item.recordKey)
-        );
-        oldRows.onsuccess = () => {
-          for (const oldRow of oldRows.result) postingStore.delete(oldRow.key);
-          for (const row of item.postings[storeName]) postingStore.put(row);
-        };
+    for (let offset = 0; offset < prepared.length; offset += batchSize) {
+      const batch = prepared.slice(offset, offset + batchSize);
+      if (pretrainedMetadata?.ready) {
+        const needsEmbedding = batch.filter((record) => !record.pretrainedEmbedding);
+        if (needsEmbedding.length) {
+          await this._addCachedPretrainedEmbeddings(needsEmbedding, pretrainedMetadata);
+        }
+      }
+
+      const storeNames = this._writeStores([
+        GENERATION_STORE_NAMES.records,
+        ...GENERATION_POSTING_STORES,
+      ]);
+      const transaction = this.database.transaction(storeNames, 'readwrite');
+      const completed = generationTransactionResult(transaction);
+      this._guardWrite(transaction);
+      const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
+      let batchWritten = 0;
+      let batchSkipped = 0;
+
+      for (const canonical of batch) {
+        const recordKey = getGenerationRecordIndexKey({
+          generationId: this.generationId,
+          source: canonical.source,
+          recordId: canonical.id,
+        });
+        const postings = buildGenerationIndexRows(canonical, { generationId: this.generationId });
+
+        if (conflictPolicy === 'replace') {
+          recordsStore.put(canonical);
+          batchWritten += 1;
+          for (const storeName of GENERATION_POSTING_STORES) {
+            const postingStore = transaction.objectStore(storeName);
+            const oldRows = postingStore.index('record').getAll(IDBKeyRange.only(recordKey));
+            oldRows.onerror = () => abortGenerationTransaction(transaction, 'Failed to read existing generation postings.');
+            oldRows.onsuccess = () => {
+              for (const oldRow of oldRows.result) postingStore.delete(oldRow.key);
+              for (const row of postings[storeName]) postingStore.put(row);
+            };
+          }
+        } else {
+          const lookup = recordsStore.get([this.generationId, canonical.source, canonical.id]);
+          lookup.onerror = () => abortGenerationTransaction(transaction, 'Failed to check existing record in generation.');
+          lookup.onsuccess = () => {
+            if (lookup.result) {
+              batchSkipped += 1;
+              return;
+            }
+            recordsStore.add(canonical);
+            batchWritten += 1;
+            for (const storeName of GENERATION_POSTING_STORES) {
+              const postingStore = transaction.objectStore(storeName);
+              for (const row of postings[storeName]) postingStore.put(row);
+            }
+          };
+        }
+      }
+
+      await completed;
+      written += batchWritten;
+      skipped += batchSkipped;
+      batches += 1;
+      if (typeof onProgress === 'function') {
+        await onProgress({
+          written,
+          skipped,
+          total: prepared.length,
+          batchesCompleted: batches,
+          nextOffset: offset + batch.length,
+        });
       }
     }
 
-    await completed;
-    return { written: prepared.length };
+    return { written, skipped, batches };
   }
 
   /**
@@ -1236,29 +2051,31 @@ export class GenerationKnowledgeRepository {
     const normalized = normalizeGenerationRecord(record, source, record.id);
     const recordId = normalized.id;
     const canonical = { ...normalized, generationId: this.generationId, source };
+    if (!canonical.pretrainedEmbedding) {
+      await this._addCachedPretrainedEmbeddings([canonical]);
+    }
     const recordKey = getGenerationRecordIndexKey({
       generationId: this.generationId,
       source,
       recordId,
     });
-    const storeNames = [
+    const storeNames = this._writeStores([
       GENERATION_STORE_NAMES.records,
       ...GENERATION_POSTING_STORES,
       GENERATION_STORE_NAMES.versions,
-      GENERATION_STORE_NAMES.manifests,
-    ];
+    ]);
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
-    guardGenerationWritable(transaction, this.generationId);
+    this._guardWrite(transaction);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
     const currentRequest = recordsStore.get([this.generationId, source, recordId]);
-    currentRequest.onerror = () => transaction.abort();
+    currentRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to read current generation record.');
     currentRequest.onsuccess = () => {
       const current = currentRequest.result || null;
       const versionsRequest = versionsStore.index('generationRecord')
         .getAll([this.generationId, source, recordId]);
-      versionsRequest.onerror = () => transaction.abort();
+      versionsRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to read generation versions.');
       versionsRequest.onsuccess = () => {
         queueGenerationVersionChange(
           versionsStore,
@@ -1275,7 +2092,7 @@ export class GenerationKnowledgeRepository {
     for (const storeName of GENERATION_POSTING_STORES) {
       const postingStore = transaction.objectStore(storeName);
       const oldRows = postingStore.index('record').getAll(IDBKeyRange.only(recordKey));
-      oldRows.onerror = () => transaction.abort();
+      oldRows.onerror = () => abortGenerationTransaction(transaction, 'Failed to clean old generation postings.');
       oldRows.onsuccess = () => {
         for (const row of oldRows.result) postingStore.delete(row.key);
         const rows = buildGenerationIndexRows(canonical, {
@@ -1311,8 +2128,12 @@ export class GenerationKnowledgeRepository {
       if (!queryTokens.length) {
         return { records: [], nextCursor: null, hasMore: false, limit, generationId: this.generationId };
       }
-      const countTransaction = this.database.transaction(GENERATION_STORE_NAMES.tokens, 'readonly');
+      const countTransaction = this.database.transaction(
+        this._readStores([GENERATION_STORE_NAMES.tokens]),
+        'readonly',
+      );
       const countDone = generationTransactionResult(countTransaction);
+      this._guardRead(countTransaction);
       const tokenIndex = countTransaction.objectStore(GENERATION_STORE_NAMES.tokens)
         .index('generationValueSource');
       const counts = await Promise.all(queryTokens.map(async (token) => ({
@@ -1323,7 +2144,14 @@ export class GenerationKnowledgeRepository {
       const rarest = counts.filter((item) => item.count > 0)
         .sort((left, right) => left.count - right.count || left.token.localeCompare(right.token))[0];
       if (!rarest) {
-        return { records: [], nextCursor: null, hasMore: false, limit, generationId: this.generationId };
+        return {
+          records: [],
+          nextCursor: null,
+          hasMore: false,
+          limit,
+          generationId: this.generationId,
+          ...(this.expectedPointerRevision != null ? { pointerRevision: this.expectedPointerRevision } : {}),
+        };
       }
 
       const records = [];
@@ -1339,11 +2167,15 @@ export class GenerationKnowledgeRepository {
           scanAfterId !== null,
           false,
         );
-        const transaction = this.database.transaction([
-          GENERATION_STORE_NAMES.records,
-          GENERATION_STORE_NAMES.tokens,
-        ], 'readonly');
+        const transaction = this.database.transaction(
+          this._readStores([
+            GENERATION_STORE_NAMES.records,
+            GENERATION_STORE_NAMES.tokens,
+          ]),
+          'readonly',
+        );
         const completed = generationTransactionResult(transaction);
+        this._guardRead(transaction);
         const postings = await generationRequestResult(
           transaction.objectStore(GENERATION_STORE_NAMES.tokens)
             .index('generationValueSourceRecord').getAll(range, candidateBatchSize)
@@ -1383,11 +2215,16 @@ export class GenerationKnowledgeRepository {
         hasMore,
         limit,
         generationId: this.generationId,
+        ...(this.expectedPointerRevision != null ? { pointerRevision: this.expectedPointerRevision } : {}),
       };
     }
 
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
+    const transaction = this.database.transaction(
+      this._readStores([GENERATION_STORE_NAMES.records]),
+      'readonly',
+    );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const lower = afterId === null
       ? [this.generationId, source, '']
@@ -1437,6 +2274,7 @@ export class GenerationKnowledgeRepository {
       hasMore,
       limit,
       generationId: this.generationId,
+      ...(this.expectedPointerRevision != null ? { pointerRevision: this.expectedPointerRevision } : {}),
     };
   }
 
@@ -1538,7 +2376,7 @@ export class GenerationKnowledgeRepository {
   async _replaceRecordsByIndex(indexName, indexKey, records, source) {
     if (!Array.isArray(records)) throw new TypeError('records must be an array.');
     const seen = new Set();
-    const prepared = records.map((record) => {
+    const canonicalList = records.map((record) => {
       if (!record || typeof record !== 'object' || Array.isArray(record)) {
         throw new TypeError('Every replacement record must be an object.');
       }
@@ -1546,25 +2384,28 @@ export class GenerationKnowledgeRepository {
       const recordId = normalized.id;
       if (seen.has(recordId)) throw new Error(`Duplicate record identity in replacement: ${recordId}.`);
       seen.add(recordId);
-      const canonical = { ...normalized, generationId: this.generationId, source };
-      return {
-        canonical,
-        postings: buildGenerationIndexRows(canonical, { generationId: this.generationId }),
-      };
+      return { ...normalized, generationId: this.generationId, source };
     });
+    const needsEmbedding = canonicalList.filter((record) => !record.pretrainedEmbedding);
+    if (needsEmbedding.length) {
+      await this._addCachedPretrainedEmbeddingsInBatches(needsEmbedding);
+    }
+    const prepared = canonicalList.map((canonical) => ({
+      canonical,
+      postings: buildGenerationIndexRows(canonical, { generationId: this.generationId }),
+    }));
 
-    const storeNames = [
+    const storeNames = this._writeStores([
       GENERATION_STORE_NAMES.records,
       ...GENERATION_POSTING_STORES,
       GENERATION_STORE_NAMES.versions,
-      GENERATION_STORE_NAMES.manifests,
-    ];
+    ]);
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
-    guardGenerationWritable(transaction, this.generationId);
+    this._guardWrite(transaction);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const currentRequest = recordsStore.index(indexName).getAll(IDBKeyRange.only(indexKey));
-    currentRequest.onerror = () => transaction.abort();
+    currentRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to load records for replacement.');
     currentRequest.onsuccess = () => {
       const currentRecords = currentRequest.result;
       const currentById = new Map(currentRecords.map((record) => [record.id, record]));
@@ -1578,7 +2419,7 @@ export class GenerationKnowledgeRepository {
         const next = nextItem?.canonical || null;
         const versionsRequest = versionsStore.index('generationRecord')
           .getAll([this.generationId, source, id]);
-        versionsRequest.onerror = () => transaction.abort();
+        versionsRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to read versions during replacement.');
         versionsRequest.onsuccess = () => {
           queueGenerationVersionChange(
             versionsStore,
@@ -1599,7 +2440,7 @@ export class GenerationKnowledgeRepository {
         for (const storeName of GENERATION_POSTING_STORES) {
           const postingStore = transaction.objectStore(storeName);
           const oldRows = postingStore.index('record').getAll(IDBKeyRange.only(recordKey));
-          oldRows.onerror = () => transaction.abort();
+          oldRows.onerror = () => abortGenerationTransaction(transaction, 'Failed to update postings during replacement.');
           oldRows.onsuccess = () => {
             for (const row of oldRows.result) postingStore.delete(row.key);
             if (nextItem) {
@@ -1645,19 +2486,18 @@ export class GenerationKnowledgeRepository {
 
   async removePack(packId) {
     if (typeof packId !== 'string' || !packId.trim()) return false;
-    const storeNames = [
+    const storeNames = this._writeStores([
       GENERATION_STORE_NAMES.records,
       ...GENERATION_POSTING_STORES,
       GENERATION_STORE_NAMES.versions,
-      GENERATION_STORE_NAMES.manifests,
-    ];
+    ]);
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
-    guardGenerationWritable(transaction, this.generationId);
+    this._guardWrite(transaction);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const recordsRequest = recordsStore.index('generationPackSource')
       .getAll([this.generationId, packId, 'pack']);
-    recordsRequest.onerror = () => transaction.abort();
+    recordsRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to locate pack records.');
     recordsRequest.onsuccess = () => {
       const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
       for (const record of recordsRequest.result) {
@@ -1669,7 +2509,7 @@ export class GenerationKnowledgeRepository {
         recordsStore.delete([this.generationId, 'pack', record.id]);
         const versionsRequest = versionsStore.index('generationRecord')
           .getAll([this.generationId, 'pack', record.id]);
-        versionsRequest.onerror = () => transaction.abort();
+        versionsRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to read pack versions.');
         versionsRequest.onsuccess = () => {
           for (const version of versionsRequest.result) {
             if (version.status === 'active') {
@@ -1680,7 +2520,7 @@ export class GenerationKnowledgeRepository {
         for (const storeName of GENERATION_POSTING_STORES) {
           const postingStore = transaction.objectStore(storeName);
           const oldRows = postingStore.index('record').getAll(IDBKeyRange.only(recordKey));
-          oldRows.onerror = () => transaction.abort();
+          oldRows.onerror = () => abortGenerationTransaction(transaction, 'Failed to clear pack postings.');
           oldRows.onsuccess = () => {
             for (const row of oldRows.result) postingStore.delete(row.key);
           };
@@ -1702,22 +2542,21 @@ export class GenerationKnowledgeRepository {
       source,
       recordId,
     });
-    const storeNames = [
+    const storeNames = this._writeStores([
       GENERATION_STORE_NAMES.records,
       ...GENERATION_POSTING_STORES,
       GENERATION_STORE_NAMES.versions,
-      GENERATION_STORE_NAMES.manifests,
-    ];
+    ]);
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
-    guardGenerationWritable(transaction, this.generationId);
+    this._guardWrite(transaction);
     transaction.objectStore(GENERATION_STORE_NAMES.records)
       .delete([this.generationId, source, recordId]);
 
     const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
     const versionsRequest = versionsStore.index('generationRecord')
       .getAll([this.generationId, source, recordId]);
-    versionsRequest.onerror = () => transaction.abort();
+    versionsRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to read record versions.');
     versionsRequest.onsuccess = () => {
       for (const version of versionsRequest.result) {
         if (version.status === 'active') {
@@ -2128,7 +2967,7 @@ export class GenerationKnowledgeRepository {
     return this._searchByPosting(GENERATION_STORE_NAMES.pretrainedVectors, vectorKey, options);
   }
 
-  async putVersions(versions) {
+  async putVersions(versions, { ignoreConflicts = false } = {}) {
     if (!Array.isArray(versions)) throw new TypeError('versions must be an array.');
     const prepared = versions.map((version) => {
       if (!version || typeof version !== 'object' || Array.isArray(version)) {
@@ -2151,24 +2990,31 @@ export class GenerationKnowledgeRepository {
       if (seen.has(key)) throw new Error('Duplicate version identity in generation batch.');
       seen.add(key);
     }
-    if (!prepared.length) return { written: 0 };
-    const transaction = this.database.transaction([GENERATION_STORE_NAMES.versions, GENERATION_STORE_NAMES.manifests], 'readwrite');
+    if (!prepared.length) return { written: 0, skipped: 0 };
+    const transaction = this.database.transaction(this._writeStores([GENERATION_STORE_NAMES.versions]), 'readwrite');
     const completed = generationTransactionResult(transaction);
-    guardGenerationWritable(transaction, this.generationId);
+    this._guardWrite(transaction);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.versions);
+    let written = 0;
+    let skipped = 0;
     for (const version of prepared) {
       const key = [this.generationId, version.source, version.recordId, version.versionId];
       const request = store.get(key);
       request.onsuccess = () => {
-        if (request.result && JSON.stringify(request.result) !== JSON.stringify(version)) {
-          transaction.abort();
+        if (request.result) {
+          if (!ignoreConflicts && JSON.stringify(request.result) !== JSON.stringify(version)) {
+            abortGenerationTransaction(transaction, 'Conflicting version entry.');
+            return;
+          }
+          skipped += 1;
           return;
         }
-        if (!request.result) store.add(version);
+        store.add(version);
+        written += 1;
       };
     }
     await completed;
-    return { written: prepared.length };
+    return { written, skipped };
   }
 
   async getVersions(source, recordId) {
@@ -2195,8 +3041,12 @@ export class GenerationKnowledgeRepository {
         afterKey.some((part) => typeof part !== 'string' || !part)))) {
       throw new RangeError('Invalid generation version page cursor or limit.');
     }
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.versions, 'readonly');
+    const transaction = this.database.transaction(
+      this._readStores([GENERATION_STORE_NAMES.versions]),
+      'readonly',
+    );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.versions);
     const lower = afterKey === null
       ? IDBKeyRange.lowerBound([this.generationId, '', '', ''])
@@ -2243,6 +3093,7 @@ export class GenerationKnowledgeRepository {
       hasMore,
       limit,
       generationId: this.generationId,
+      ...(this.expectedPointerRevision != null ? { pointerRevision: this.expectedPointerRevision } : {}),
     };
   }
 
@@ -2252,8 +3103,12 @@ export class GenerationKnowledgeRepository {
       (afterId !== null && (typeof afterId !== 'string' || !afterId))) {
       throw new RangeError('Invalid generation review page cursor or limit.');
     }
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.reviews, 'readonly');
+    const transaction = this.database.transaction(
+      this._readStores([GENERATION_STORE_NAMES.reviews]),
+      'readonly',
+    );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
     const lower = afterId === null
       ? IDBKeyRange.lowerBound([this.generationId, ''])
@@ -2300,6 +3155,7 @@ export class GenerationKnowledgeRepository {
       hasMore,
       limit,
       generationId: this.generationId,
+      ...(this.expectedPointerRevision != null ? { pointerRevision: this.expectedPointerRevision } : {}),
     };
   }
 
@@ -2323,29 +3179,33 @@ export class GenerationKnowledgeRepository {
       ...proposal,
       generationId: this.generationId,
     }));
-    const transaction = this.database.transaction([
-      GENERATION_STORE_NAMES.versions,
-      GENERATION_STORE_NAMES.reviews,
-      GENERATION_STORE_NAMES.manifests,
-    ], 'readwrite');
+    const transaction = this.database.transaction(
+      this._writeStores([
+        GENERATION_STORE_NAMES.versions,
+        GENERATION_STORE_NAMES.reviews,
+      ]),
+      'readwrite',
+    );
     const completed = generationTransactionResult(transaction);
-    guardGenerationWritable(transaction, this.generationId);
+    this._guardWrite(transaction);
     const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
     const reviewsStore = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
 
     for (const version of preparedVersions) {
       const key = [this.generationId, version.source, version.recordId, version.versionId];
       const request = versionsStore.get(key);
-      request.onerror = () => transaction.abort();
+      request.onerror = () => abortGenerationTransaction(transaction, 'Failed to read version during history merge.');
       request.onsuccess = () => {
         const existing = request.result;
         if (!existing) versionsStore.add(version);
-        else if (JSON.stringify(existing) !== JSON.stringify(version)) transaction.abort();
+        else if (JSON.stringify(existing) !== JSON.stringify(version)) {
+          abortGenerationTransaction(transaction, 'Conflicting version record during history merge.');
+        }
       };
     }
     for (const proposal of preparedReviews) {
       const request = reviewsStore.get([this.generationId, proposal.proposalId]);
-      request.onerror = () => transaction.abort();
+      request.onerror = () => abortGenerationTransaction(transaction, 'Failed to read review during history merge.');
       request.onsuccess = () => {
         if (!request.result) reviewsStore.add(proposal);
       };
@@ -2354,7 +3214,7 @@ export class GenerationKnowledgeRepository {
     return true;
   }
 
-  async putReviewProposals(proposals) {
+  async putReviewProposals(proposals, { ignoreConflicts = false } = {}) {
     if (!Array.isArray(proposals)) throw new TypeError('proposals must be an array.');
     const prepared = proposals.map((proposal) => {
       if (!proposal || typeof proposal !== 'object' || Array.isArray(proposal)) {
@@ -2372,24 +3232,34 @@ export class GenerationKnowledgeRepository {
       if (seen.has(proposal.proposalId)) throw new Error('Duplicate proposal identity in generation batch.');
       seen.add(proposal.proposalId);
     }
-    if (!prepared.length) return { written: 0 };
-    const transaction = this.database.transaction([GENERATION_STORE_NAMES.reviews, GENERATION_STORE_NAMES.manifests], 'readwrite');
+    if (!prepared.length) return { written: 0, skipped: 0 };
+    const transaction = this.database.transaction(
+      this._writeStores([GENERATION_STORE_NAMES.reviews]),
+      'readwrite',
+    );
     const completed = generationTransactionResult(transaction);
-    guardGenerationWritable(transaction, this.generationId);
+    this._guardWrite(transaction);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
+    let written = 0;
+    let skipped = 0;
     for (const proposal of prepared) {
       const key = [this.generationId, proposal.proposalId];
       const request = store.get(key);
       request.onsuccess = () => {
-        if (request.result && JSON.stringify(request.result) !== JSON.stringify(proposal)) {
-          transaction.abort();
+        if (request.result) {
+          if (!ignoreConflicts && JSON.stringify(request.result) !== JSON.stringify(proposal)) {
+            abortGenerationTransaction(transaction, 'Conflicting review proposal.');
+            return;
+          }
+          skipped += 1;
           return;
         }
-        if (!request.result) store.add(proposal);
+        store.add(proposal);
+        written += 1;
       };
     }
     await completed;
-    return { written: prepared.length };
+    return { written, skipped };
   }
 
   async getReviewProposals({ status } = {}) {
@@ -2437,31 +3307,30 @@ export class GenerationKnowledgeRepository {
       ...proposedRecord,
       id: recordId,
     }, source, recordId);
-    const storeNames = [
+    const storeNames = this._writeStores([
       GENERATION_STORE_NAMES.records,
       GENERATION_STORE_NAMES.versions,
       GENERATION_STORE_NAMES.reviews,
-      GENERATION_STORE_NAMES.manifests,
-    ];
+    ]);
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
-    guardGenerationWritable(transaction, this.generationId);
+    this._guardWrite(transaction);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
     const reviewsStore = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
     let createdProposal;
 
     const currentRequest = recordsStore.get([this.generationId, source, recordId]);
-    currentRequest.onerror = () => transaction.abort();
+    currentRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to read target record for proposal.');
     currentRequest.onsuccess = () => {
       const current = currentRequest.result;
       if (!current) {
-        transaction.abort();
+        abortGenerationTransaction(transaction, 'Cannot create proposal for missing record.');
         return;
       }
       const versionsRequest = versionsStore.index('generationRecord')
         .getAll([this.generationId, source, recordId]);
-      versionsRequest.onerror = () => transaction.abort();
+      versionsRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to read versions for proposal.');
       versionsRequest.onsuccess = () => {
         const currentSignature = JSON.stringify(generationRecordSnapshot(current));
         let base = versionsRequest.result.find((version) =>
@@ -2508,9 +3377,9 @@ export class GenerationKnowledgeRepository {
 
   /**
    * Accepts a review proposal as one atomic generation mutation.
-   * Canonical data, every derived posting, version history, and review status
-   * commit together. A proposal based on a changed/missing record is marked
-   * stale without changing the record or its indexes.
+   * Canonical data, every derived posting, pretrained embedding (when ready),
+   * version history, and review status commit together. A proposal based on
+   * a changed/missing record is marked stale without changing the record or postings.
    */
   async acceptReviewProposal(proposalId, {
     reviewedAt = new Date().toISOString(),
@@ -2521,39 +3390,63 @@ export class GenerationKnowledgeRepository {
       throw new TypeError('reviewedAt must be a valid date string.');
     }
 
-    const storeNames = [
+    // Precompute optional pretrained embedding outside the IDB write transaction.
+    let precomputedAccepted = null;
+    const readTx = this.database.transaction(GENERATION_STORE_NAMES.reviews, 'readonly');
+    const readDone = generationTransactionResult(readTx);
+    const initialProposal = await generationRequestResult(
+      readTx.objectStore(GENERATION_STORE_NAMES.reviews).get([this.generationId, proposalId])
+    );
+    await readDone;
+    if (initialProposal && initialProposal.status === 'pending_review' &&
+      typeof initialProposal.source === 'string' && initialProposal.source &&
+      typeof initialProposal.recordId === 'string' && initialProposal.recordId &&
+      initialProposal.proposedRecord && typeof initialProposal.proposedRecord === 'object' &&
+      !Array.isArray(initialProposal.proposedRecord)) {
+      precomputedAccepted = {
+        ...normalizeGenerationRecord({
+          ...initialProposal.proposedRecord,
+          id: initialProposal.recordId,
+          status: 'approved',
+          updatedAt: reviewedAt,
+        }, initialProposal.source, initialProposal.recordId),
+        generationId: this.generationId,
+      };
+      await this._addCachedPretrainedEmbeddings([precomputedAccepted]);
+    }
+
+    const storeNames = this._writeStores([
       GENERATION_STORE_NAMES.records,
       ...GENERATION_POSTING_STORES,
       GENERATION_STORE_NAMES.versions,
       GENERATION_STORE_NAMES.reviews,
-      GENERATION_STORE_NAMES.manifests,
-    ];
+    ]);
     const transaction = this.database.transaction(storeNames, 'readwrite');
     const completed = generationTransactionResult(transaction);
-    guardGenerationWritable(transaction, this.generationId);
+    this._guardWrite(transaction);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const versionsStore = transaction.objectStore(GENERATION_STORE_NAMES.versions);
     const reviewsStore = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
     let resolution;
 
     const proposalRequest = reviewsStore.get([this.generationId, proposalId]);
-    proposalRequest.onerror = () => transaction.abort();
+    proposalRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to read review proposal.');
     proposalRequest.onsuccess = () => {
       const proposal = proposalRequest.result;
       if (!proposal || proposal.status !== 'pending_review') {
-        transaction.abort();
+        abortGenerationTransaction(transaction, 'Review proposal is not pending.');
         return;
       }
 
       if (typeof proposal.source !== 'string' || !proposal.source ||
         typeof proposal.recordId !== 'string' || !proposal.recordId) {
-        transaction.abort();
+        abortGenerationTransaction(transaction, 'Review proposal identity is invalid.');
         return;
       }
       const source = proposal.source;
       const recordId = proposal.recordId;
       const currentRequest = recordsStore.get([this.generationId, source, recordId]);
-      currentRequest.onerror = () => transaction.abort();
+      currentRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to read current record.');
       currentRequest.onsuccess = () => {
         const current = currentRequest.result;
         const originalSnapshot = generationRecordSnapshot(proposal.originalRecord);
@@ -2568,11 +3461,11 @@ export class GenerationKnowledgeRepository {
         if (!proposed || typeof proposed !== 'object' || Array.isArray(proposed) ||
           proposed.source !== undefined && proposed.source !== source ||
           proposed.id !== undefined && proposed.id !== recordId) {
-          transaction.abort();
+          abortGenerationTransaction(transaction, 'Proposed record payload is invalid.');
           return;
         }
 
-        const acceptedRecord = {
+        const acceptedRecord = precomputedAccepted || {
           ...normalizeGenerationRecord({
             ...proposed,
             id: recordId,
@@ -2583,7 +3476,7 @@ export class GenerationKnowledgeRepository {
         };
         const versionsRequest = versionsStore.index('generationRecord')
           .getAll([this.generationId, source, recordId]);
-        versionsRequest.onerror = () => transaction.abort();
+        versionsRequest.onerror = () => abortGenerationTransaction(transaction, 'Failed to read versions during proposal acceptance.');
         versionsRequest.onsuccess = () => {
           const versions = versionsRequest.result;
           const currentSnapshot = generationRecordSnapshot(current);
@@ -2644,7 +3537,7 @@ export class GenerationKnowledgeRepository {
             const postingStore = transaction.objectStore(storeName);
             const oldRows = postingStore.index('record')
               .getAll(IDBKeyRange.only(recordKey));
-            oldRows.onerror = () => transaction.abort();
+            oldRows.onerror = () => abortGenerationTransaction(transaction, 'Failed to update postings during proposal acceptance.');
             oldRows.onsuccess = () => {
               for (const row of oldRows.result) postingStore.delete(row.key);
               const rows = buildGenerationIndexRows(acceptedRecord, {
@@ -2671,6 +3564,7 @@ export class GenerationKnowledgeRepository {
     const embedding = await import('../../engines/retrieval/pretrainedEmbedding.js');
     const total = await this.countRecords();
     let processed = 0;
+    let skipped = 0;
 
     for (const source of ['bundled', 'custom', 'learned', 'pack']) {
       let afterId = null;
@@ -2682,29 +3576,67 @@ export class GenerationKnowledgeRepository {
           approvedOnly: false,
         });
         if (!page.records.length) break;
-        const vectors = await embedding.embedTextsPretrained(page.records.map((record) => [
-          record.question,
-          record.answer,
-          ...(record.aliases || []),
-          ...(record.keywords || []),
-        ].join(' ')));
+        const vectors = await embedding.embedTextsPretrained(page.records.map(getGenerationEmbeddingInput));
         if (!vectors) {
           throw new Error('Pretrained embedding model is not available in the browser cache.');
         }
-        const updated = page.records.map((record, index) => ({
-          ...record,
-          pretrainedEmbedding: embedding.quantizePretrainedEmbedding(vectors[index]),
-          pretrainedVectorKeys: embedding.pretrainedEmbeddingKeys(vectors[index]),
-          pretrainedEmbeddingVersion: embedding.PRETRAINED_EMBEDDING_VERSION,
-        }));
-        await this.putRecords(updated);
-        processed += updated.length;
+
+        const writeTx = this.database.transaction(
+          this._writeStores([
+            GENERATION_STORE_NAMES.records,
+            GENERATION_STORE_NAMES.pretrainedVectors,
+          ]),
+          'readwrite',
+        );
+        const writeDone = generationTransactionResult(writeTx);
+        this._guardWrite(writeTx);
+        const recordsStore = writeTx.objectStore(GENERATION_STORE_NAMES.records);
+        const postingStore = writeTx.objectStore(GENERATION_STORE_NAMES.pretrainedVectors);
+
+        for (let index = 0; index < page.records.length; index += 1) {
+          const snapshot = page.records[index];
+          const embeddingFields = {
+            pretrainedEmbedding: embedding.quantizePretrainedEmbedding(vectors[index]),
+            pretrainedVectorKeys: embedding.pretrainedEmbeddingKeys(vectors[index]),
+            pretrainedEmbeddingVersion: embedding.PRETRAINED_EMBEDDING_VERSION,
+          };
+          const currentRequest = recordsStore.get([this.generationId, snapshot.source, snapshot.id]);
+          currentRequest.onerror = () => abortGenerationTransaction(writeTx, 'Failed to re-read record during embedding rebuild.');
+          currentRequest.onsuccess = () => {
+            const updated = mergeGenerationPretrainedEmbedding(
+              currentRequest.result,
+              snapshot,
+              embeddingFields,
+            );
+            if (!updated) {
+              skipped += 1;
+              return;
+            }
+            recordsStore.put(updated);
+            const recordKey = getGenerationRecordIndexKey({
+              generationId: this.generationId,
+              source: snapshot.source,
+              recordId: snapshot.id,
+            });
+            const oldRows = postingStore.index('record').getAll(IDBKeyRange.only(recordKey));
+            oldRows.onerror = () => abortGenerationTransaction(writeTx, 'Failed to update pretrained vector postings.');
+            oldRows.onsuccess = () => {
+              for (const row of oldRows.result) postingStore.delete(row.key);
+              const nextRows = buildGenerationIndexRows(updated, {
+                generationId: this.generationId,
+              })[GENERATION_STORE_NAMES.pretrainedVectors];
+              for (const row of nextRows) postingStore.put(row);
+            };
+            processed += 1;
+          };
+        }
+        await writeDone;
         afterId = page.nextCursor;
-        if (typeof onProgress === 'function') onProgress({ processed, total });
+        if (typeof onProgress === 'function') onProgress({ processed, total, skipped });
         if (!page.hasMore || !afterId) break;
       }
     }
-    return { processed, total };
+    return { processed, total, skipped };
   }
 
   async clearPretrainedEmbeddingIndex({ batchSize = 250, onProgress } = {}) {
@@ -2712,6 +3644,9 @@ export class GenerationKnowledgeRepository {
       throw new RangeError('batchSize must be between 1 and 1000.');
     }
     const total = await this.countRecords();
+    if (this._hasMetadataStore()) {
+      await this.setKnowledgeMetadata('pretrained-embedding-v1', { ready: false, indexed: 0 });
+    }
     let processed = 0;
 
     for (const source of ['bundled', 'custom', 'learned', 'pack']) {
@@ -2724,19 +3659,52 @@ export class GenerationKnowledgeRepository {
           approvedOnly: false,
         });
         if (!page.records.length) break;
-        const updated = page.records.map((record) => {
-          const next = { ...record };
-          delete next.pretrainedEmbedding;
-          delete next.pretrainedVectorKeys;
-          delete next.pretrainedEmbeddingVersion;
-          return next;
-        });
-        await this.putRecords(updated);
-        processed += updated.length;
+        const writeTx = this.database.transaction(
+          this._writeStores([
+            GENERATION_STORE_NAMES.records,
+            GENERATION_STORE_NAMES.pretrainedVectors,
+          ]),
+          'readwrite',
+        );
+        const writeDone = generationTransactionResult(writeTx);
+        this._guardWrite(writeTx);
+        const recordsStore = writeTx.objectStore(GENERATION_STORE_NAMES.records);
+        const postingStore = writeTx.objectStore(GENERATION_STORE_NAMES.pretrainedVectors);
+
+        for (const snapshot of page.records) {
+          const currentRequest = recordsStore.get([this.generationId, snapshot.source, snapshot.id]);
+          currentRequest.onerror = () => abortGenerationTransaction(writeTx, 'Failed to re-read record during embedding clear.');
+          currentRequest.onsuccess = () => {
+            const current = currentRequest.result;
+            if (!current) return;
+            delete current.pretrainedEmbedding;
+            delete current.pretrainedVectorKeys;
+            delete current.pretrainedEmbeddingVersion;
+            recordsStore.put(current);
+            const recordKey = getGenerationRecordIndexKey({
+              generationId: this.generationId,
+              source: snapshot.source,
+              recordId: snapshot.id,
+            });
+            const oldRows = postingStore.index('record').getAll(IDBKeyRange.only(recordKey));
+            oldRows.onerror = () => abortGenerationTransaction(writeTx, 'Failed to delete pretrained vector postings.');
+            oldRows.onsuccess = () => {
+              for (const row of oldRows.result) postingStore.delete(row.key);
+            };
+          };
+        }
+        await writeDone;
+        processed += page.records.length;
         afterId = page.nextCursor;
         if (typeof onProgress === 'function') onProgress({ processed, total });
         if (!page.hasMore || !afterId) break;
       }
+    }
+    if (this._hasMetadataStore()) {
+      const metaTx = this.database.transaction(this.metadataStore, 'readwrite');
+      const metaDone = generationTransactionResult(metaTx);
+      metaTx.objectStore(this.metadataStore).delete('pretrained-embedding-v1');
+      await metaDone;
     }
     return { processed, total };
   }
@@ -2746,7 +3714,7 @@ export class GenerationKnowledgeRepository {
 
   async putKnowledgeRecords(records, options = {}) {
     const source = options.source || 'pack';
-    return this.putRecords(records.map((record) => ({ ...record, source })));
+    return this.putRecords(records, { ...options, source });
   }
 
   async putKnowledgeRecord(record, { source = 'learned' } = {}) {
@@ -2855,16 +3823,19 @@ export class GenerationKnowledgeRepository {
     if (!Number.isFinite(Date.parse(reviewedAt))) {
       throw new TypeError('reviewedAt must be a valid date string.');
     }
-    const transaction = this.database.transaction([GENERATION_STORE_NAMES.reviews, GENERATION_STORE_NAMES.manifests], 'readwrite');
+    const transaction = this.database.transaction(
+      this._writeStores([GENERATION_STORE_NAMES.reviews]),
+      'readwrite',
+    );
     const completed = generationTransactionResult(transaction);
-    guardGenerationWritable(transaction, this.generationId);
+    this._guardWrite(transaction);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.reviews);
     const request = store.get([this.generationId, proposalId]);
     let updated;
     request.onsuccess = () => {
       const proposal = request.result;
       if (!proposal || proposal.status !== 'pending_review') {
-        transaction.abort();
+        abortGenerationTransaction(transaction, 'Review proposal is not pending.');
         return;
       }
       updated = { ...proposal, status, reviewedAt };

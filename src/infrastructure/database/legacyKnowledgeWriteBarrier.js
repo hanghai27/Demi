@@ -1,6 +1,61 @@
 export const LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY = 'knowledge:legacy-write-barrier-v1';
 const DEFAULT_BARRIER_LEASE_MS = 10 * 60 * 1000;
 export const LEGACY_KNOWLEDGE_WRITE_REVISION_KEY = 'knowledge:legacy-write-revision-v1';
+export const LEGACY_KNOWLEDGE_DUAL_WRITE_KEY = 'knowledge:generation-dual-write-v1';
+export const GENERATION_CUTOVER_KEY = 'knowledge:generation-cutover-v1';
+export const GENERATION_JOURNAL_PREFIX = 'knowledge:generation-journal:';
+export const GENERATION_MIGRATION_PREFIX = 'knowledge:generation-migration:';
+export const GENERATION_CLEANUP_PREFIX = 'knowledge:generation-cleanup:';
+
+const RESERVED_EXACT_METADATA_KEYS = new Set([
+  LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY,
+  LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
+  LEGACY_KNOWLEDGE_DUAL_WRITE_KEY,
+  GENERATION_CUTOVER_KEY,
+  'knowledge:active-generation',
+]);
+
+const RESERVED_PREFIX_METADATA_KEYS = [
+  GENERATION_MIGRATION_PREFIX,
+  GENERATION_JOURNAL_PREFIX,
+  GENERATION_CLEANUP_PREFIX,
+  'knowledge:generation-cutover:',
+  'knowledge:generation-dual-write:',
+  'restore:',
+];
+
+export function isReservedKnowledgeMetadataKey(key) {
+  if (typeof key !== 'string') return false;
+  if (RESERVED_EXACT_METADATA_KEYS.has(key)) return true;
+  return RESERVED_PREFIX_METADATA_KEYS.some((prefix) => key.startsWith(prefix));
+}
+
+export function formatGenerationJournalKey(revision) {
+  const numeric = Number(revision);
+  if (!Number.isSafeInteger(numeric) || numeric < 1) {
+    throw new RangeError('Journal revision must be a positive safe integer.');
+  }
+  return `${GENERATION_JOURNAL_PREFIX}${String(numeric).padStart(12, '0')}`;
+}
+
+export async function checkStorageQuotaForBytes(requiredBytes = 0, { safetyFactor = 1.1 } = {}) {
+  const estimate = await globalThis.navigator?.storage?.estimate?.().catch(() => null);
+  if (!estimate || !Number.isFinite(estimate.quota) || !Number.isFinite(estimate.usage)) {
+    return { supported: false, quota: null, usage: null, available: null };
+  }
+  const available = Math.max(0, estimate.quota - estimate.usage);
+  const needed = Math.ceil(Math.max(0, requiredBytes) * safetyFactor);
+  if (needed > 0 && available < needed) {
+    const error = new DOMException(
+      `Không đủ dung lượng trình duyệt để sao lưu/migration (${available} bytes khả dụng, cần ${needed} bytes).`,
+      'QuotaExceededError',
+    );
+    Object.assign(error, { requiredBytes: needed, availableBytes: available });
+    throw error;
+  }
+  return { supported: true, quota: estimate.quota, usage: estimate.usage, available };
+}
+
 function transactionPromise(transaction) {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
@@ -17,9 +72,20 @@ function abortWithBarrierError(transaction, message) {
 function makeOwnerId() {
   return globalThis.crypto?.randomUUID?.() || 'legacy-writer-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
 }
-export function createLegacyKnowledgeWriteTransaction(database, storeNames) {
+
+/**
+ * Opens an IndexedDB readwrite transaction guarded by the durable legacy write
+ * barrier, advances the monotonic legacy write revision, and atomically records
+ * a replayable journal mutation when a dual-write migration is active.
+ *
+ * @param {IDBDatabase} database
+ * @param {string[]} storeNames
+ * @param {{ journalMutation?: Record<string, unknown> | null }} [options]
+ */
+export function createLegacyKnowledgeWriteTransaction(database, storeNames, { journalMutation = null } = {}) {
   const transaction = database.transaction([...new Set([...storeNames, 'metadata'])], 'readwrite');
-  const request = transaction.objectStore('metadata').get(LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY);
+  const metadataStore = transaction.objectStore('metadata');
+  const request = metadataStore.get(LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY);
   request.onerror = () => abortWithBarrierError(transaction, 'Could not verify the legacy knowledge write barrier.');
   request.onsuccess = () => {
     const barrier = request.result?.value;
@@ -27,17 +93,38 @@ export function createLegacyKnowledgeWriteTransaction(database, storeNames) {
       abortWithBarrierError(transaction, 'Legacy knowledge writes are paused for a generation migration.');
       return;
     }
-    const revisionRequest = transaction.objectStore('metadata')
-      .get(LEGACY_KNOWLEDGE_WRITE_REVISION_KEY);
+    const revisionRequest = metadataStore.get(LEGACY_KNOWLEDGE_WRITE_REVISION_KEY);
     revisionRequest.onerror = () => abortWithBarrierError(transaction, 'Could not advance the legacy knowledge revision.');
     revisionRequest.onsuccess = () => {
       const previous = revisionRequest.result?.value;
       const revision = Number.isSafeInteger(previous) && previous >= 0 ? previous + 1 : 1;
-      transaction.objectStore('metadata').put({
+      const updatedAt = new Date().toISOString();
+      metadataStore.put({
         key: LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
         value: revision,
-        updatedAt: new Date().toISOString(),
+        updatedAt,
       });
+      const dualWriteRequest = metadataStore.get(LEGACY_KNOWLEDGE_DUAL_WRITE_KEY);
+      dualWriteRequest.onerror = () => abortWithBarrierError(transaction, 'Could not inspect active dual-write migration state.');
+      dualWriteRequest.onsuccess = () => {
+        const dualWrite = dualWriteRequest.result?.value;
+        if (dualWrite?.active && typeof dualWrite.generationId === 'string' && dualWrite.generationId) {
+          const entry = transaction.__knowledgeJournalMutation || journalMutation || {
+            op: 'untracked_legacy_tx',
+            storeNames: [...storeNames],
+          };
+          metadataStore.put({
+            key: formatGenerationJournalKey(revision),
+            value: {
+              revision,
+              generationId: dualWrite.generationId,
+              ...entry,
+              recordedAt: updatedAt,
+            },
+            updatedAt,
+          });
+        }
+      };
     };
   };
   return transaction;
@@ -107,3 +194,4 @@ export async function getLegacyKnowledgeWriteRevision(database) {
   const revision = record?.value;
   return Number.isSafeInteger(revision) && revision >= 0 ? revision : 0;
 }
+
