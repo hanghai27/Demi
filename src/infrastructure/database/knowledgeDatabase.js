@@ -475,6 +475,23 @@ async function addCachedPretrainedEmbeddingsInBatches(records, batchSize = 16) {
   }
 }
 
+/**
+ * Writes records in bounded transactions. Use conflictPolicy="skip" when
+ * retrying imports so committed batches and concurrent user records survive.
+ * @param {Array<Record<string, unknown>>} records
+ * @param {{
+ *   source?: string,
+ *   batchSize?: number,
+ *   conflictPolicy?: 'replace' | 'skip',
+ *   onProgress?: (progress: {
+ *     written: number,
+ *     skipped: number,
+ *     total: number,
+ *     batchesCompleted: number,
+ *     nextOffset: number,
+ *   }) => void | Promise<void>,
+ * }} [options]
+ */
 export async function putKnowledgeRecords(records, {
   source = 'pack',
   batchSize = KNOWLEDGE_BATCH_SIZE,
