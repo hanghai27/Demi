@@ -1215,10 +1215,28 @@ try {
 
     await databaseModule.clearPretrainedEmbeddingIndex({ batchSize: 2 });
 
+    await databaseModule.putKnowledgeRecord({
+      id: 'routed-custom-old',
+      question: 'Old custom source record?',
+      answer: 'This record must be removed by source replacement.',
+      status: 'approved',
+    }, { source: 'custom' });
     await databaseModule.replaceKnowledgeSource('custom', [{
       id: 'routed-custom',
       question: 'Routed custom source replacement?',
       answer: 'Source replacement must be scoped.',
+      status: 'approved',
+    }]);
+    const oldCustomAfterReplace = await databaseModule.getKnowledgeRecordsByIds(
+      ['routed-custom-old'], { source: 'custom' }
+    );
+    if (oldCustomAfterReplace.length) {
+      throw new Error('Source replacement did not remove the prior source record.');
+    }
+    await databaseModule.replaceKnowledgePack('unrelated-parity-pack', [{
+      id: 'unrelated-pack-record',
+      question: 'Unrelated pack must remain?',
+      answer: 'Replacing another pack must not remove this record.',
       status: 'approved',
     }]);
     await databaseModule.replaceKnowledgePack('routed-parity-pack', [{
@@ -1234,6 +1252,12 @@ try {
       throw new Error('Public pack replacement/search did not route to the active generation.');
     }
     await databaseModule.removeKnowledgePack('routed-parity-pack');
+    const unrelatedPack = await databaseModule.searchKnowledgeCandidates(
+      'Unrelated pack must remain?', { source: 'pack', maxCandidates: 20 }
+    );
+    if (!unrelatedPack.some((record) => record.id === 'unrelated-parity-pack:unrelated-pack-record')) {
+      throw new Error('Removing one pack changed an unrelated pack.');
+    }
     await databaseModule.deleteKnowledgeRecord('routed-custom', { source: 'custom' });
     const parityAfterPublicMutations = await databaseModule.verifyShadowParity({
       sampleQuery: 'Generation API parity record?',
