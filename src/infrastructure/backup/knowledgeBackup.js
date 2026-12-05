@@ -15,6 +15,7 @@ import {
 } from '../database/knowledgeDatabase.js';
 import {
   GENERATION_STORE_NAMES,
+  GENERATION_WRITE_BARRIER_KEY,
   GenerationKnowledgeRepository,
   GenerationLifecycleManager,
   acquireGenerationWriteBarrier,
@@ -1388,13 +1389,19 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
       .filter(Boolean));
 
     const manifestMap = new Map(manifests.map((m) => [m.generationId, m]));
+    const generationBarrier = all.find((entry) => entry.key === GENERATION_WRITE_BARRIER_KEY)?.value;
+    const generationRestoreInProgress = Boolean(
+      generationBarrier && Number.isFinite(generationBarrier.expiresAt) &&
+      generationBarrier.expiresAt > Date.now()
+    );
     const staleRestoreGenIds = manifests
       .filter((m) =>
         m.generationId !== activeId &&
         m.generationId !== activeDualWriteId &&
         (
           m.state === 'deleting' ||
-          (['building', 'validating', 'ready'].includes(m.state) &&
+          (!generationRestoreInProgress &&
+            ['building', 'validating', 'ready'].includes(m.state) &&
             ['streaming-restore', 'staged-restore'].includes(m.reason) &&
             Date.parse(m.createdAt || '') < cutoff)
         ))
