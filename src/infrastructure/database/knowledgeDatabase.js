@@ -1,7 +1,11 @@
 import { normalizeSearchText, normalizeText } from '../../utils/textNormalization.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from '../../engines/retrieval/offlineEmbedding.js';
-import { createGenerationStores } from './generationIndexing.js';
-import { createLegacyKnowledgeWriteTransaction } from './legacyKnowledgeWriteBarrier.js';
+import { createGenerationStores, GENERATION_ACTIVE_POINTER_KEY } from './generationIndexing.js';
+import {
+  createLegacyKnowledgeWriteTransaction,
+  LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY,
+  LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
+} from './legacyKnowledgeWriteBarrier.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
 // Bump the IndexedDB epoch so pre-barrier tabs close and cannot reopen with v14 writers.
@@ -417,6 +421,28 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
   };
 }
 
+function getPretrainedEmbeddingInput(record) {
+  return [
+    record.question,
+    record.answer,
+    ...(Array.isArray(record.aliases) ? record.aliases : []),
+    ...(Array.isArray(record.keywords) ? record.keywords : []),
+  ].join(' ');
+}
+
+/**
+ * Merge derived embedding fields into the latest stored record only when the
+ * text used to calculate the vector is still current. Never write a stale
+ * snapshot over user-authored fields.
+ */
+export function mergePretrainedEmbeddingIntoCurrentRecord(current, indexedSnapshot, embeddingFields) {
+  if (!current || !indexedSnapshot ||
+    getPretrainedEmbeddingInput(current) !== getPretrainedEmbeddingInput(indexedSnapshot)) {
+    return null;
+  }
+  return { ...current, ...embeddingFields };
+}
+
 async function addCachedPretrainedEmbeddings(records, knownMetadata = null) {
   try {
     const metadata = knownMetadata || await getPretrainedEmbeddingMetadata();
@@ -525,9 +551,18 @@ async function getPretrainedEmbeddingMetadata() {
   return pretrainedEmbeddingMetadataPromise;
 }
 
+const RESERVED_KNOWLEDGE_METADATA_KEYS = new Set([
+  LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY,
+  LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
+  GENERATION_ACTIVE_POINTER_KEY,
+]);
+
 export async function setKnowledgeMetadata(key, value) {
   if (typeof key !== 'string' || !key.trim()) {
     throw new TypeError('Khóa metadata không hợp lệ.');
+  }
+  if (RESERVED_KNOWLEDGE_METADATA_KEYS.has(key)) {
+    throw new Error(`Metadata key "${key}" is reserved for database lifecycle management.`);
   }
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
@@ -1291,6 +1326,7 @@ export async function rebuildPretrainedEmbeddingIndex({
   const database = await openKnowledgeDatabase();
   const total = await countKnowledgeRecords();
   let processed = 0;
+  let skipped = 0;
   let afterKey = null;
 
   while (true) {
@@ -1303,30 +1339,41 @@ export async function rebuildPretrainedEmbeddingIndex({
     await completed;
     if (!records.length) break;
 
-    const vectors = await embedding.embedTextsPretrained(records.map((record) => [
-      record.question,
-      record.answer,
-      ...(record.aliases || []),
-      ...(record.keywords || []),
-    ].join(' ')));
+    const vectors = await embedding.embedTextsPretrained(records.map(getPretrainedEmbeddingInput));
     if (!vectors) throw new Error('Mô hình embedding chưa được cài đặt trong bộ nhớ cache của trình duyệt.');
 
     const write = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
     const writeDone = transactionResult(write);
     const store = write.objectStore(KNOWLEDGE_STORE);
     for (let index = 0; index < records.length; index += 1) {
-      records[index].pretrainedEmbedding = embedding.quantizePretrainedEmbedding(vectors[index]);
-      records[index].pretrainedVectorKeys = embedding.pretrainedEmbeddingKeys(vectors[index]);
-      records[index].pretrainedEmbeddingVersion = embedding.PRETRAINED_EMBEDDING_VERSION;
-      store.put(records[index]);
+      const snapshot = records[index];
+      const embeddingFields = {
+        pretrainedEmbedding: embedding.quantizePretrainedEmbedding(vectors[index]),
+        pretrainedVectorKeys: embedding.pretrainedEmbeddingKeys(vectors[index]),
+        pretrainedEmbeddingVersion: embedding.PRETRAINED_EMBEDDING_VERSION,
+      };
+      const currentRequest = store.get([snapshot.source, snapshot.id]);
+      currentRequest.onsuccess = () => {
+        const updated = mergePretrainedEmbeddingIntoCurrentRecord(
+          currentRequest.result,
+          snapshot,
+          embeddingFields,
+        );
+        if (!updated) {
+          skipped += 1;
+          return;
+        }
+        store.put(updated);
+        processed += 1;
+      };
+      currentRequest.onerror = () => write.abort();
     }
     await writeDone;
-    processed += records.length;
     afterKey = [records[records.length - 1].source, records[records.length - 1].id];
-    if (typeof onProgress === 'function') onProgress({ processed, total });
+    if (typeof onProgress === 'function') onProgress({ processed, total, skipped });
   }
 
-  return { processed, total };
+  return { processed, total, skipped };
 }
 
 export async function clearPretrainedEmbeddingIndex({
@@ -1356,11 +1403,17 @@ export async function clearPretrainedEmbeddingIndex({
     const write = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
     const writeDone = transactionResult(write);
     const store = write.objectStore(KNOWLEDGE_STORE);
-    for (const record of records) {
-      delete record.pretrainedEmbedding;
-      delete record.pretrainedVectorKeys;
-      delete record.pretrainedEmbeddingVersion;
-      store.put(record);
+    for (const snapshot of records) {
+      const currentRequest = store.get([snapshot.source, snapshot.id]);
+      currentRequest.onsuccess = () => {
+        const current = currentRequest.result;
+        if (!current) return;
+        delete current.pretrainedEmbedding;
+        delete current.pretrainedVectorKeys;
+        delete current.pretrainedEmbeddingVersion;
+        store.put(current);
+      };
+      currentRequest.onerror = () => write.abort();
     }
     await writeDone;
 
