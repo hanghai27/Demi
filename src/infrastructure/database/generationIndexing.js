@@ -1080,10 +1080,25 @@ export class GenerationLifecycleManager {
     return readyManifest;
   }
 
-  /** @param {{ activatedAt?: string }} [options] */
-  async activateGeneration(generationId, { activatedAt = new Date().toISOString() } = {}) {
+  /** @param {{ activatedAt?: string, cutoverConfig?: object, metadataEntries?: Array<{ key: string, value: unknown }> }} [options] */
+  async activateGeneration(generationId, {
+    activatedAt = new Date().toISOString(),
+    cutoverConfig = null,
+    metadataEntries = [],
+  } = {}) {
     requireNonEmptyString(generationId, 'generationId');
     if (!Number.isFinite(Date.parse(activatedAt))) throw new TypeError('activatedAt must be a valid date string.');
+    if (cutoverConfig && (
+      cutoverConfig.mode !== 'generation' ||
+      cutoverConfig.activeGenerationId !== generationId
+    )) {
+      throw new TypeError('cutoverConfig must point to the generation being activated.');
+    }
+    if (!Array.isArray(metadataEntries) || metadataEntries.some((entry) =>
+      !entry || typeof entry.key !== 'string' || !entry.key
+    )) {
+      throw new TypeError('metadataEntries must contain metadata keys and values.');
+    }
     const transaction = this.database.transaction(
       [this.metadataStore, GENERATION_STORE_NAMES.manifests],
       'readwrite'
@@ -1112,6 +1127,19 @@ export class GenerationLifecycleManager {
         manifests.put({ ...target, state: 'active', activatedAt, updatedAt: activatedAt });
         pointer = { key: GENERATION_ACTIVE_POINTER_KEY, generationId, revision, updatedAt: activatedAt };
         metadata.put(pointer);
+        if (cutoverConfig) {
+          const nextCutover = {
+            mode: 'generation',
+            activeGenerationId: generationId,
+            dualWriteLegacy: Boolean(cutoverConfig.dualWriteLegacy),
+            ...(cutoverConfig.reason ? { reason: cutoverConfig.reason } : {}),
+            updatedAt: activatedAt,
+          };
+          metadata.put({ key: GENERATION_CUTOVER_KEY, value: nextCutover, updatedAt: activatedAt });
+        }
+        for (const entry of metadataEntries) {
+          metadata.put({ key: entry.key, value: entry.value, updatedAt: activatedAt });
+        }
       })
       .catch(() => transaction.abort());
     await completed;
@@ -1119,6 +1147,16 @@ export class GenerationLifecycleManager {
     if (typeof BroadcastChannel !== 'undefined') {
       const channel = new BroadcastChannel('demi-generation');
       channel.postMessage({ type: 'active-generation-changed', ...pointer });
+      if (cutoverConfig) {
+        channel.postMessage({
+          type: 'generation-cutover-changed',
+          mode: 'generation',
+          activeGenerationId: generationId,
+          dualWriteLegacy: Boolean(cutoverConfig.dualWriteLegacy),
+          reason: cutoverConfig.reason || null,
+          updatedAt: activatedAt,
+        });
+      }
       channel.close();
     }
     return pointer;
