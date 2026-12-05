@@ -2128,8 +2128,9 @@ export async function enableGenerationCutover({
   });
   const health = await lifecycle.verifyGenerationIntegrity(targetId, { verifyChecksum });
   if (!health.ok) {
-    // If a post-activation integrity check fails, prefer the legacy store rather
-    // than leaving readers pointed at a generation that cannot be verified.
+    // Restore the previous retained pointer when possible, then disable generation
+    // routing so legacy v13 remains the safe fallback even if rollback also fails.
+    await rollbackActiveGeneration().catch(() => {});
     await setGenerationCutoverConfig({
       mode: 'legacy',
       activeGenerationId: null,
