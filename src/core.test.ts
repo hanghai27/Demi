@@ -1,4 +1,4 @@
-import test, { afterEach, beforeEach, describe } from 'node:test';
+import test, { after, afterEach, beforeEach, describe } from 'node:test';
 import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GenerationLifecycleManager, GENERATION_INDEX_STORES, GENERATION_STORE_NAMES, GENERATION_ACTIVE_POINTER_KEY, createGenerationStores, GenerationKnowledgeRepository } from './infrastructure/database/generationIndexing.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -22,6 +22,10 @@ import { getAllCustomKnowledge, getCustomKnowledgeCount, getCustomKnowledgePage,
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.js';
 import { acquireLegacyKnowledgeWriteBarrier, createLegacyKnowledgeWriteTransaction, getLegacyKnowledgeWriteRevision, releaseLegacyKnowledgeWriteBarrier, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, LEGACY_KNOWLEDGE_WRITE_REVISION_KEY } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
 import { initializeDemi } from './app/bootstrap/useDemiBootstrap.js';
+
+after(async () => {
+  await deleteKnowledgeDatabase();
+});
 
 test('stops bootstrap immediately when its AbortSignal is already cancelled', async () => {
   const controller = new AbortController();

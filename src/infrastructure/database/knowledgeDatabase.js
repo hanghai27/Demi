@@ -38,6 +38,7 @@ function attachGenerationBroadcastListener() {
   if (typeof BroadcastChannel === 'undefined' || generationBroadcastChannel) return;
   try {
     generationBroadcastChannel = new BroadcastChannel('demi-generation');
+    generationBroadcastChannel.unref?.();
     generationBroadcastChannel.onmessage = (event) => {
       for (const listener of generationChangeListeners) {
         try { listener(event.data); } catch { /* listener failure must not break sync */ }
