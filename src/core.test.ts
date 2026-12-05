@@ -13,14 +13,14 @@ import { extractKeywords, normalizeSearchText, normalizeText } from './utils/tex
 import { embedTextOffline, cosineSimilarity, getOfflineVectorKeys } from './engines/retrieval/offlineEmbedding.js';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/pretrainedEmbedding.js';
 import 'fake-indexeddb/auto';
-import { createKnowledgeReviewProposal, deleteKnowledgeDatabase, getKnowledgeReviewProposals, getKnowledgeVersions, putKnowledgeRecords, searchKnowledgeCandidates, countKnowledgeRecords, openKnowledgeDatabase, requestResult, transactionResult, clearPretrainedEmbeddingIndex, mergePretrainedEmbeddingIntoCurrentRecord, deleteKnowledgeRecord, getKnowledgePage, getKnowledgeMetadata, getKnowledgeRecordsByIds, getKnowledgeReviewPage, getKnowledgeVersionPage, mergeKnowledgeHistory, KNOWLEDGE_DB_NAME, KNOWLEDGE_STORE, listKnowledgeRecords, normalizeKnowledgeRecord, removeKnowledgePack, resolveKnowledgeReviewProposal, replaceKnowledgePack, putKnowledgeRecord, replaceKnowledgeSource, setKnowledgeMetadata, searchKnowledgeVectors } from './infrastructure/database/knowledgeDatabase.js';
+import { createKnowledgeReviewProposal, deleteKnowledgeDatabase, getKnowledgeReviewProposals, getKnowledgeVersions, putKnowledgeRecords, searchKnowledgeCandidates, countKnowledgeRecords, openKnowledgeDatabase, requestResult, transactionResult, clearPretrainedEmbeddingIndex, mergePretrainedEmbeddingIntoCurrentRecord, deleteKnowledgeRecord, getKnowledgePage, getKnowledgeMetadata, getKnowledgeRecordsByIds, getKnowledgeReviewPage, getKnowledgeVersionPage, getGenerationCutoverConfig, mergeKnowledgeHistory, KNOWLEDGE_DB_NAME, KNOWLEDGE_STORE, listKnowledgeRecords, normalizeKnowledgeRecord, removeKnowledgePack, resolveKnowledgeReviewProposal, replaceKnowledgePack, putKnowledgeRecord, replaceKnowledgeSource, setKnowledgeMetadata, searchKnowledgeVectors } from './infrastructure/database/knowledgeDatabase.js';
 import { createFullBackup, LEARNED_KEY, loadLearnedKnowledge, parseFullBackup, saveLearnedKnowledge, CHAT_STORAGE_KEY, CUSTOM_KNOWLEDGE_BASE_KEY, CUSTOM_KNOWLEDGE_KEY, LEARNING_SETTINGS_KEY, restoreFullBackup, clearChatHistory, createKnowledgeExport, getKnowledgeOverrides, loadCustomKnowledge, loadChatHistory, mergeKnowledgeEntries, parseKnowledgeFile, parseKnowledgeImport, saveCustomKnowledge, saveChatHistory, recordUnknownQuestion, loadUnknownQuestions, createKnowledgeExportReport, clearLearnedKnowledge, semanticDuplicate, resolveKnowledgeExportConflicts, createLearningSnapshot, restoreLearningSnapshot, loadLearningHistory, recordLearningHistory, deleteLearningHistoryEntry, clearLearningHistory, loadLearningSettings, saveLearningSettings } from './utils/chatStorage.js';
 import { restoreFullBackupData } from './features/backup/backupService.js';
 import { installKnowledgePack, parseKnowledgePackJsonl, sha256Hex } from './features/knowledge/knowledgePack.js';
 import { createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, commitStagedKnowledgeRestore, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores } from './infrastructure/backup/knowledgeBackup.js';
 import { getAllCustomKnowledge, getCustomKnowledgeCount, getCustomKnowledgePage, initializeCustomKnowledgeRepository, replaceAllCustomKnowledge, createLearnedKnowledgeReviewProposal, getAllLearnedKnowledge, getLearnedKnowledgeCount, getLearnedKnowledgePage, getLearnedKnowledgeVersions, getPendingLearnedKnowledgeReviews, initializeLearnedKnowledgeRepository, removeLearnedKnowledgeRecord, replaceAllLearnedKnowledge, resolveLearnedKnowledgeReview, saveLearnedKnowledgeRecord } from './infrastructure/database/repositories.js';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.js';
-import { acquireLegacyKnowledgeWriteBarrier, createLegacyKnowledgeWriteTransaction, getLegacyKnowledgeWriteRevision, releaseLegacyKnowledgeWriteBarrier, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, LEGACY_KNOWLEDGE_WRITE_REVISION_KEY } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
+import { acquireLegacyKnowledgeWriteBarrier, createLegacyKnowledgeWriteTransaction, getLegacyKnowledgeWriteRevision, releaseLegacyKnowledgeWriteBarrier, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, LEGACY_KNOWLEDGE_WRITE_REVISION_KEY, GENERATION_CUTOVER_KEY } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
 import { initializeDemi } from './app/bootstrap/useDemiBootstrap.js';
 
 test('stops bootstrap immediately when its AbortSignal is already cancelled', async () => {
@@ -43,6 +43,51 @@ test('stops bootstrap immediately when its AbortSignal is already cancelled', as
     }),
     (error: Error) => error.name === 'AbortError',
   );
+});
+
+test('keeps generation routing active when startup recovery cannot roll back safely', async () => {
+  await deleteKnowledgeDatabase();
+  try {
+    const database = await openKnowledgeDatabase();
+    const transaction = database.transaction('metadata', 'readwrite');
+    transaction.objectStore('metadata').put({
+      key: GENERATION_ACTIVE_POINTER_KEY,
+      generationId: 'missing-active-generation',
+      revision: 1,
+    });
+    transaction.objectStore('metadata').put({
+      key: GENERATION_CUTOVER_KEY,
+      value: {
+        mode: 'generation',
+        activeGenerationId: 'missing-active-generation',
+        dualWriteLegacy: false,
+      },
+    });
+    await transactionResult(transaction);
+    database.close();
+
+    await assert.rejects(
+      initializeDemi({
+        knowledgeData: { qaData: [] },
+        baseDataSignature: 'test-signature',
+        searchClient: {
+          search: async () => ({ result: null }),
+          searchDetailed: async () => ({ result: null }),
+          installEmbeddingModel: async () => undefined,
+          removeEmbeddingModel: async () => undefined,
+          installPack: async () => undefined,
+          dispose: () => {},
+        },
+      }),
+      /không thể xác minh generation đang hoạt động/i,
+    );
+
+    const cutover = await getGenerationCutoverConfig();
+    assert.equal(cutover.mode, 'generation');
+    assert.equal(cutover.activeGenerationId, 'missing-active-generation');
+  } finally {
+    await deleteKnowledgeDatabase();
+  }
 });
 
 test('stops the active bootstrap step when its AbortSignal fires during progress', async () => {
