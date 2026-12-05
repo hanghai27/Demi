@@ -394,6 +394,57 @@ try {
       throw new Error('Pretrained embedding rebuild bypassed the legacy write barrier.');
     }
 
+    const cutover = await database.enableGenerationCutover({
+      verifyChecksum: true,
+      dualWriteLegacy: true,
+    });
+    if (!cutover.health?.ok) throw new Error('Embedding API generation cutover failed integrity verification.');
+    const rebuilt = await database.rebuildPretrainedEmbeddingIndex({ batchSize: 2 });
+    if (rebuilt.processed !== 3 || rebuilt.total !== 3) {
+      throw new Error('Generation-routed pretrained embedding rebuild did not process all records.');
+    }
+    const parityAfterRebuild = await database.verifyShadowParity({
+      sampleQuery: texts[0],
+      pageSize: 2,
+    });
+    if (!parityAfterRebuild.inSync) {
+      throw new Error('Pretrained embedding rebuild diverged across storage adapters: ' +
+        parityAfterRebuild.diffs.join('; '));
+    }
+
+    const cleared = await database.clearPretrainedEmbeddingIndex({ batchSize: 2 });
+    if (cleared.processed !== 3) {
+      throw new Error('Generation-routed pretrained embedding clear did not process all records.');
+    }
+    const clearedSearch = await database.searchPretrainedKnowledgeVectors(texts[0], {
+      source: 'learned',
+      limit: 5,
+      candidateLimit: 100,
+      minScore: -1,
+    });
+    if (clearedSearch !== null) {
+      throw new Error('Pretrained vector search remained enabled after clearing its index metadata.');
+    }
+
+    await database.setKnowledgeMetadata('pretrained-embedding-v1', {
+      ready: true,
+      model: installed.model,
+      dtype: installed.dtype,
+      dimensions: installed.dimensions,
+    });
+    const rebuiltAgain = await database.rebuildPretrainedEmbeddingIndex({ batchSize: 2 });
+    if (rebuiltAgain.processed !== 3) {
+      throw new Error('Pretrained embedding rebuild did not recover after an explicit re-enable.');
+    }
+    const parityAfterRebuildAgain = await database.verifyShadowParity({
+      sampleQuery: texts[0],
+      pageSize: 2,
+    });
+    if (!parityAfterRebuildAgain.inSync) {
+      throw new Error('Rebuilt pretrained embedding index failed generation parity: ' +
+        parityAfterRebuildAgain.diffs.join('; '));
+    }
+
     const vectorResults = await database.searchPretrainedKnowledgeVectors(texts[0], {
       source: 'learned',
       limit: 5,
