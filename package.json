@@ -10,7 +10,7 @@
     "clean": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\"",
     "lint": "eslint src scripts --ext .js,.jsx,.mjs",
     "typecheck": "node node_modules/typescript-7/bin/tsc --noEmit",
-    "test": "node --experimental-strip-types --test \"src/**/*.test.ts\" \"scripts/**/*.test.mjs\" && vitest run --config vite.config.ts",
+    "test": "node scripts/run-tests.mjs",
     "check": "npm test && npm run lint && npm run typecheck && npm run clean && npm run build",
     "knowledge:pack": "node scripts/build-knowledge-pack.mjs",
     "benchmark:knowledge": "node scripts/benchmark-knowledge.mjs --browser",
@@ -20,7 +20,9 @@
     "test:ui:browser": "node scripts/test-responsive-ui.mjs",
     "check:release": "npm run check && npm run test:ui:browser && npm run test:indexeddb:browser && npm run test:embedding:browser",
     "test:llm:browser": "node scripts/test-llm-inference-browser.mjs",
-    "benchmark:knowledge:series": "node scripts/run-browser-benchmark-series.mjs"
+    "benchmark:knowledge:series": "node scripts/run-browser-benchmark-series.mjs",
+    "test:node": "node --experimental-strip-types --test \"src/**/*.test.ts\" \"scripts/**/*.test.mjs\"",
+    "test:ui": "vitest run --config vite.config.ts"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
