@@ -528,20 +528,20 @@ export const MessageBubble = memo(function MessageBubble({ message, onTeachQuest
         <div
           className={`break-words rounded-2xl px-4 py-3 text-sm leading-[1.65] whitespace-pre-line ${
             isUser
-              ? 'demi-message-user rounded-br-sm text-white'
-              : 'demi-message-assistant rounded-bl-sm border text-[var(--text-primary)]'
+              ? 'demi-message-user rounded-br-sm border text-[var(--text-primary)]'
+              : 'demi-message-assistant rounded-bl-sm text-white'
           }`}
         >
           {!isUser && message.isStreaming && !message.text ? (
-            <span className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-light)]" aria-hidden="true" />
+            <span className="inline-flex items-center gap-2 text-xs text-white/90">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-white" aria-hidden="true" />
               <span>Đang khởi tạo câu trả lời từ mô hình AI…</span>
             </span>
           ) : (
             <span>{message.text}</span>
           )}
           {!isUser && message.knowledgeOrigin === 'user_learning' && !message.isStreaming && (
-            <span className="mt-2 block text-[11px] font-medium text-[var(--warning)]">
+            <span className="mt-2 block text-[11px] font-medium text-amber-200">
               Nguồn: Kiến thức người dùng dạy
             </span>
           )}
@@ -549,7 +549,7 @@ export const MessageBubble = memo(function MessageBubble({ message, onTeachQuest
             <button
               type="button"
               onClick={() => onTeachQuestion?.(message.unknownQuestion)}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[var(--warning-border)] bg-[var(--warning-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--warning)] transition-colors hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-300/60 bg-slate-950/30 px-3 py-1.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-slate-950/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
             >
               Dạy bot câu này
             </button>
@@ -557,7 +557,7 @@ export const MessageBubble = memo(function MessageBubble({ message, onTeachQuest
           {!isUser && message.isStreaming && message.text.length > 0 && (
             <span
               aria-hidden="true"
-              className="typing-caret ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 rounded-xs bg-[var(--accent-light)]"
+              className="typing-caret ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 rounded-xs bg-white/90"
             />
           )}
         </div>
@@ -895,11 +895,11 @@ export default function ChatWindow({
                   className="flex items-end gap-3"
                 >
                   <DemiBrandMark size={30} />
-                  <div className="demi-message-assistant flex items-center gap-2.5 rounded-2xl rounded-bl-sm border px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)]">
+                  <div className="demi-message-assistant flex items-center gap-2.5 rounded-2xl rounded-bl-sm px-4 py-2.5 text-xs font-medium text-white/95">
                     <span className="flex items-center gap-1" aria-hidden="true">
-                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-light)]" />
-                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-light)]" />
-                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-light)]" />
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-white/90" />
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-white/90" />
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-white/90" />
                     </span>
                     <span>Demi đang suy nghĩ...</span>
                   </div>
