@@ -13,14 +13,14 @@ import { extractKeywords, normalizeSearchText, normalizeText } from './utils/tex
 import { embedTextOffline, cosineSimilarity, getOfflineVectorKeys } from './engines/retrieval/offlineEmbedding.js';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/pretrainedEmbedding.js';
 import 'fake-indexeddb/auto';
-import { createKnowledgeReviewProposal, deleteKnowledgeDatabase, getKnowledgeReviewProposals, getKnowledgeVersions, putKnowledgeRecords, searchKnowledgeCandidates, countKnowledgeRecords, openKnowledgeDatabase, requestResult, transactionResult, clearPretrainedEmbeddingIndex, deleteKnowledgeRecord, getKnowledgePage, getKnowledgeMetadata, getKnowledgeReviewPage, getKnowledgeVersionPage, mergeKnowledgeHistory, KNOWLEDGE_DB_NAME, KNOWLEDGE_STORE, listKnowledgeRecords, normalizeKnowledgeRecord, removeKnowledgePack, resolveKnowledgeReviewProposal, replaceKnowledgePack, putKnowledgeRecord, replaceKnowledgeSource, setKnowledgeMetadata, searchKnowledgeVectors } from './infrastructure/database/knowledgeDatabase.js';
+import { createKnowledgeReviewProposal, deleteKnowledgeDatabase, getKnowledgeReviewProposals, getKnowledgeVersions, putKnowledgeRecords, searchKnowledgeCandidates, countKnowledgeRecords, openKnowledgeDatabase, requestResult, transactionResult, clearPretrainedEmbeddingIndex, mergePretrainedEmbeddingIntoCurrentRecord, deleteKnowledgeRecord, getKnowledgePage, getKnowledgeMetadata, getKnowledgeReviewPage, getKnowledgeVersionPage, mergeKnowledgeHistory, KNOWLEDGE_DB_NAME, KNOWLEDGE_STORE, listKnowledgeRecords, normalizeKnowledgeRecord, removeKnowledgePack, resolveKnowledgeReviewProposal, replaceKnowledgePack, putKnowledgeRecord, replaceKnowledgeSource, setKnowledgeMetadata, searchKnowledgeVectors } from './infrastructure/database/knowledgeDatabase.js';
 import { createFullBackup, LEARNED_KEY, loadLearnedKnowledge, parseFullBackup, saveLearnedKnowledge, CHAT_STORAGE_KEY, CUSTOM_KNOWLEDGE_BASE_KEY, CUSTOM_KNOWLEDGE_KEY, LEARNING_SETTINGS_KEY, restoreFullBackup, clearChatHistory, createKnowledgeExport, getKnowledgeOverrides, loadCustomKnowledge, loadChatHistory, mergeKnowledgeEntries, parseKnowledgeFile, parseKnowledgeImport, saveCustomKnowledge, saveChatHistory, recordUnknownQuestion, loadUnknownQuestions, createKnowledgeExportReport, clearLearnedKnowledge, semanticDuplicate, resolveKnowledgeExportConflicts, createLearningSnapshot, restoreLearningSnapshot, loadLearningHistory, recordLearningHistory, deleteLearningHistoryEntry, clearLearningHistory, loadLearningSettings, saveLearningSettings } from './utils/chatStorage.js';
 import { restoreFullBackupData } from './features/backup/backupService.js';
 import { installKnowledgePack, parseKnowledgePackJsonl, sha256Hex } from './features/knowledge/knowledgePack.js';
 import { createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, commitStagedKnowledgeRestore, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores } from './infrastructure/backup/knowledgeBackup.js';
 import { getAllCustomKnowledge, getCustomKnowledgeCount, getCustomKnowledgePage, initializeCustomKnowledgeRepository, replaceAllCustomKnowledge, createLearnedKnowledgeReviewProposal, getAllLearnedKnowledge, getLearnedKnowledgeCount, getLearnedKnowledgePage, getLearnedKnowledgeVersions, getPendingLearnedKnowledgeReviews, initializeLearnedKnowledgeRepository, removeLearnedKnowledgeRecord, replaceAllLearnedKnowledge, resolveLearnedKnowledgeReview, saveLearnedKnowledgeRecord } from './infrastructure/database/repositories.js';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.js';
-import { acquireLegacyKnowledgeWriteBarrier, createLegacyKnowledgeWriteTransaction, getLegacyKnowledgeWriteRevision, releaseLegacyKnowledgeWriteBarrier } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
+import { acquireLegacyKnowledgeWriteBarrier, createLegacyKnowledgeWriteTransaction, getLegacyKnowledgeWriteRevision, releaseLegacyKnowledgeWriteBarrier, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, LEGACY_KNOWLEDGE_WRITE_REVISION_KEY } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
 import { initializeDemi } from './app/bootstrap/useDemiBootstrap.js';
 
 test('stops bootstrap immediately when its AbortSignal is already cancelled', async () => {
@@ -1223,6 +1223,39 @@ test('legacy mutation APIs respect the durable write barrier and advance the sou
   assert.equal(after, before + 1);
 });
 
+test('rejects writes to reserved lifecycle metadata keys', async () => {
+  const database = await openKnowledgeDatabase();
+  const barrier = await acquireLegacyKnowledgeWriteBarrier(database);
+  try {
+    await assert.rejects(
+      setKnowledgeMetadata(LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, null),
+      /reserved for database lifecycle management/i,
+    );
+    await assert.rejects(
+      putKnowledgeRecord({
+        id: 'reserved-key-barrier-check',
+        question: 'Barrier vẫn phải chặn writer',
+        answer: 'Setter không được phép xóa lease.',
+      }, { source: 'learned' }),
+      /writes are paused/i,
+    );
+  } finally {
+    await releaseLegacyKnowledgeWriteBarrier(database, barrier);
+  }
+
+  await assert.rejects(
+    setKnowledgeMetadata(LEGACY_KNOWLEDGE_WRITE_REVISION_KEY, 0),
+    /reserved for database lifecycle management/i,
+  );
+  await assert.rejects(
+    setKnowledgeMetadata(GENERATION_ACTIVE_POINTER_KEY, null),
+    /reserved for database lifecycle management/i,
+  );
+  assert.equal(await getKnowledgeMetadata(LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY), undefined);
+  assert.equal(await getKnowledgeMetadata(LEGACY_KNOWLEDGE_WRITE_REVISION_KEY), undefined);
+  assert.equal(await getKnowledgeMetadata(GENERATION_ACTIVE_POINTER_KEY), undefined);
+});
+
 test('keeps previous knowledge versions when a record is updated or deleted', async () => {
   await putKnowledgeRecord({
     id: 'versioned-entry',
@@ -1373,6 +1406,41 @@ test('removes pretrained vectors and metadata without deleting knowledge or offl
   assert.equal('pretrainedVectorKeys' in page.records[0], false);
   assert.ok(page.records[0].vectorKeys.length > 0);
   assert.equal(await getKnowledgeMetadata('pretrained-embedding-v1'), undefined);
+});
+
+test('merges embedding fields only into the latest record with matching embedding input', () => {
+  const snapshot = {
+    id: 'embedding-race',
+    source: 'learned',
+    question: 'Câu hỏi ban đầu',
+    answer: 'Nội dung ban đầu',
+    aliases: ['bí danh'],
+    keywords: ['từ khóa'],
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const vectorFields = {
+    pretrainedEmbedding: new Int8Array([1, 2, 3]),
+    pretrainedVectorKeys: ['1:+'],
+    pretrainedEmbeddingVersion: 1,
+  };
+
+  const changed = {
+    ...snapshot,
+    answer: 'Nội dung mới do tab khác cập nhật',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+  };
+  assert.equal(
+    mergePretrainedEmbeddingIntoCurrentRecord(changed, snapshot, vectorFields),
+    null,
+    'A vector computed from stale text must not overwrite a newer record.',
+  );
+
+  const latest = { ...snapshot, notes: 'Metadata mới của tab khác' };
+  const merged = mergePretrainedEmbeddingIntoCurrentRecord(latest, snapshot, vectorFields);
+  assert.equal(merged.answer, latest.answer);
+  assert.equal(merged.notes, latest.notes);
+  assert.equal(merged.pretrainedEmbeddingVersion, 1);
+  assert.deepEqual([...merged.pretrainedEmbedding], [1, 2, 3]);
 });
 
 test('normalizes a knowledge record without requiring extracted keywords', () => {
