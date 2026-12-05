@@ -1255,7 +1255,7 @@ try {
     // A second real browser tab acknowledges a write after staging but before
     // activation. Because learned is not a selected restore source, that write
     // must be carried into the new generation rather than being lost.
-    const concurrentWriteAcknowledged = await window.writeConcurrentKnowledgeDuringRestore();
+    const concurrentWriteAcknowledged = await globalThis.writeConcurrentKnowledgeDuringRestore();
     if (!concurrentWriteAcknowledged) {
       throw new Error('The concurrent browser tab did not acknowledge its write.');
     }
