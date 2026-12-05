@@ -1791,7 +1791,9 @@ export async function rebuildPretrainedEmbeddingIndex({
   if (routing.active) {
     const result = await routing.writeRepo.rebuildPretrainedEmbeddingIndex({ batchSize, onProgress });
     if (routing.cutover.dualWriteLegacy) {
-      await rebuildPretrainedEmbeddingIndex({ batchSize, bypassGenerationRouting: true });
+      for (const source of ['bundled', 'custom', 'learned', 'pack']) {
+        await mirrorGenerationSourceToLegacy(database, routing.writeRepo, source);
+      }
     }
     return result;
   }
@@ -1866,7 +1868,9 @@ export async function clearPretrainedEmbeddingIndex({
     const result = await routing.writeRepo.clearPretrainedEmbeddingIndex({ batchSize, onProgress });
     pretrainedEmbeddingMetadataPromise = Promise.resolve(undefined);
     if (routing.cutover.dualWriteLegacy) {
-      await clearPretrainedEmbeddingIndex({ batchSize, bypassGenerationRouting: true });
+      for (const source of ['bundled', 'custom', 'learned', 'pack']) {
+        await mirrorGenerationSourceToLegacy(database, routing.writeRepo, source);
+      }
     }
     return result;
   }
