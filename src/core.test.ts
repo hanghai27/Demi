@@ -13,7 +13,7 @@ import { extractKeywords, normalizeSearchText, normalizeText } from './utils/tex
 import { embedTextOffline, cosineSimilarity, getOfflineVectorKeys } from './engines/retrieval/offlineEmbedding.js';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/pretrainedEmbedding.js';
 import 'fake-indexeddb/auto';
-import { createKnowledgeReviewProposal, deleteKnowledgeDatabase, getKnowledgeReviewProposals, getKnowledgeVersions, putKnowledgeRecords, searchKnowledgeCandidates, countKnowledgeRecords, openKnowledgeDatabase, requestResult, transactionResult, clearPretrainedEmbeddingIndex, mergePretrainedEmbeddingIntoCurrentRecord, deleteKnowledgeRecord, getKnowledgePage, getKnowledgeMetadata, getKnowledgeReviewPage, getKnowledgeVersionPage, mergeKnowledgeHistory, KNOWLEDGE_DB_NAME, KNOWLEDGE_STORE, listKnowledgeRecords, normalizeKnowledgeRecord, removeKnowledgePack, resolveKnowledgeReviewProposal, replaceKnowledgePack, putKnowledgeRecord, replaceKnowledgeSource, setKnowledgeMetadata, searchKnowledgeVectors } from './infrastructure/database/knowledgeDatabase.js';
+import { createKnowledgeReviewProposal, deleteKnowledgeDatabase, getKnowledgeReviewProposals, getKnowledgeVersions, putKnowledgeRecords, searchKnowledgeCandidates, countKnowledgeRecords, openKnowledgeDatabase, requestResult, transactionResult, clearPretrainedEmbeddingIndex, mergePretrainedEmbeddingIntoCurrentRecord, deleteKnowledgeRecord, getKnowledgePage, getKnowledgeMetadata, getKnowledgeRecordsByIds, getKnowledgeReviewPage, getKnowledgeVersionPage, mergeKnowledgeHistory, KNOWLEDGE_DB_NAME, KNOWLEDGE_STORE, listKnowledgeRecords, normalizeKnowledgeRecord, removeKnowledgePack, resolveKnowledgeReviewProposal, replaceKnowledgePack, putKnowledgeRecord, replaceKnowledgeSource, setKnowledgeMetadata, searchKnowledgeVectors } from './infrastructure/database/knowledgeDatabase.js';
 import { createFullBackup, LEARNED_KEY, loadLearnedKnowledge, parseFullBackup, saveLearnedKnowledge, CHAT_STORAGE_KEY, CUSTOM_KNOWLEDGE_BASE_KEY, CUSTOM_KNOWLEDGE_KEY, LEARNING_SETTINGS_KEY, restoreFullBackup, clearChatHistory, createKnowledgeExport, getKnowledgeOverrides, loadCustomKnowledge, loadChatHistory, mergeKnowledgeEntries, parseKnowledgeFile, parseKnowledgeImport, saveCustomKnowledge, saveChatHistory, recordUnknownQuestion, loadUnknownQuestions, createKnowledgeExportReport, clearLearnedKnowledge, semanticDuplicate, resolveKnowledgeExportConflicts, createLearningSnapshot, restoreLearningSnapshot, loadLearningHistory, recordLearningHistory, deleteLearningHistoryEntry, clearLearningHistory, loadLearningSettings, saveLearningSettings } from './utils/chatStorage.js';
 import { restoreFullBackupData } from './features/backup/backupService.js';
 import { installKnowledgePack, parseKnowledgePackJsonl, sha256Hex } from './features/knowledge/knowledgePack.js';
@@ -1750,7 +1750,7 @@ test('lists knowledge in bounded pages and filters without returning the whole s
 
 test('resumes interrupted bulk imports without overwriting records changed after the first batch', async () => {
   const database = await openKnowledgeDatabase();
-  let barrierToken: string | null = null;
+  let barrierToken: { ownerId: string, leaseMs: number } | null = null;
   let interrupted = false;
   const records = [
     { id: 'resume-a', question: 'Bulk import A', answer: 'Original A' },
