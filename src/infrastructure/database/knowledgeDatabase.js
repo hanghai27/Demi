@@ -643,7 +643,7 @@ export async function putKnowledgeRecords(records, {
       onProgress,
     });
     if (routing.cutover.dualWriteLegacy) {
-      await putKnowledgeRecords(records, { source, batchSize, conflictPolicy, bypassGenerationRouting: true });
+      await mirrorGenerationSourceToLegacy(database, routing.writeRepo, source);
     }
     return result;
   }
@@ -788,7 +788,8 @@ async function mirrorGenerationRecordToLegacy(database, repo, source, recordId) 
   const versionsStore = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
   const reviewsStore = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE);
   if (generationRecord) {
-    const { generationId: _generationId, ...legacyRecord } = generationRecord;
+    const legacyRecord = { ...generationRecord };
+    delete legacyRecord.generationId;
     recordsStore.put(legacyRecord);
   } else {
     recordsStore.delete([source, recordId]);
@@ -797,7 +798,8 @@ async function mirrorGenerationRecordToLegacy(database, repo, source, recordId) 
   oldVersions.onsuccess = () => {
     for (const key of oldVersions.result) versionsStore.delete(key);
     for (const version of versions) {
-      const { generationId: _generationId, ...legacyVersion } = version;
+      const legacyVersion = { ...version };
+      delete legacyVersion.generationId;
       versionsStore.put(legacyVersion);
     }
   };
@@ -806,7 +808,8 @@ async function mirrorGenerationRecordToLegacy(database, repo, source, recordId) 
   oldReviews.onsuccess = () => {
     for (const key of oldReviews.result) reviewsStore.delete(key);
     for (const proposal of reviews) {
-      const { generationId: _generationId, ...legacyProposal } = proposal;
+      const legacyProposal = { ...proposal };
+      delete legacyProposal.generationId;
       reviewsStore.put(legacyProposal);
     }
   };
@@ -853,7 +856,8 @@ async function mirrorGenerationSourceToLegacy(database, repo, source) {
     const ids = new Set([...oldRows.map((item) => item.id), ...generationRecords.map((item) => item.id)]);
     for (const record of oldRows) recordsStore.delete([source, record.id]);
     for (const record of generationRecords) {
-      const { generationId: _generationId, ...legacyRecord } = record;
+      const legacyRecord = { ...record };
+      delete legacyRecord.generationId;
       recordsStore.put(legacyRecord);
     }
     for (const recordId of ids) {
@@ -861,7 +865,8 @@ async function mirrorGenerationSourceToLegacy(database, repo, source) {
       oldVersions.onsuccess = () => {
         for (const key of oldVersions.result) versionsStore.delete(key);
         for (const version of generationVersions.filter((item) => item.recordId === recordId)) {
-          const { generationId: _generationId, ...legacyVersion } = version;
+          const legacyVersion = { ...version };
+          delete legacyVersion.generationId;
           versionsStore.put(legacyVersion);
         }
       };
@@ -870,7 +875,8 @@ async function mirrorGenerationSourceToLegacy(database, repo, source) {
       oldReviews.onsuccess = () => {
         for (const key of oldReviews.result) reviewsStore.delete(key);
         for (const proposal of generationReviews.filter((item) => item.recordId === recordId)) {
-          const { generationId: _generationId, ...legacyProposal } = proposal;
+          const legacyProposal = { ...proposal };
+          delete legacyProposal.generationId;
           reviewsStore.put(legacyProposal);
         }
       };
@@ -1068,7 +1074,9 @@ export async function mergeKnowledgeHistory({ versions = [], reviews = [], bypas
   if (routing.active) {
     const result = await routing.writeRepo.mergeKnowledgeHistory({ versions, reviews });
     if (routing.cutover.dualWriteLegacy) {
-      await mergeKnowledgeHistory({ versions, reviews, bypassGenerationRouting: true });
+      for (const source of ['bundled', 'custom', 'learned', 'pack']) {
+        await mirrorGenerationSourceToLegacy(database, routing.writeRepo, source);
+      }
     }
     return result;
   }
@@ -2244,16 +2252,13 @@ export async function enableGenerationCutover({
   });
   const health = await lifecycle.verifyGenerationIntegrity(targetId, { verifyChecksum });
   if (!health.ok) {
-    // Restore the previous retained pointer when possible, then disable generation
-    // routing so legacy v13 remains the safe fallback even if rollback also fails.
-    await rollbackActiveGeneration().catch(() => {});
-    await setGenerationCutoverConfig({
-      mode: 'legacy',
-      activeGenerationId: null,
-      dualWriteLegacy: false,
-      reason: 'post-activation-integrity-fallback',
-    });
-    throw new Error(`Generation "${targetId}" không đạt kiểm tra toàn vẹn: ${health.reason}.`);
+    // Do not route reads back to legacy after activation: with dual-write disabled,
+    // accepted generation writes may not exist in legacy. Keep generation routing
+    // active until an explicit fenced recovery can reconcile both stores.
+    throw new Error(
+      `Generation "${targetId}" không đạt kiểm tra toàn vẹn: ${health.reason}. ` +
+      'Generation routing remains active to prevent user writes from disappearing.'
+    );
   }
 
   return {
