@@ -9,7 +9,7 @@ import {
   PRETRAINED_EMBEDDING_DIMENSIONS,
   cosineQuantizedEmbedding,
   pretrainedEmbeddingKeys,
-} from '../../engines/retrieval/pretrainedEmbedding.js';
+} from '../../engines/retrieval/pretrainedEmbeddingMath.js';
 
 /**
  * Pure helpers for the proposed generation-scoped IndexedDB inverted stores.
