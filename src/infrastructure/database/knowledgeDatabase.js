@@ -2107,37 +2107,44 @@ export async function enableGenerationCutover({
 } = {}) {
   const database = await openKnowledgeDatabase();
   const lifecycle = new GenerationLifecycleManager(database, { metadataStore: KNOWLEDGE_METADATA_STORE });
-  let targetId = generationId;
-  if (!targetId) {
-    targetId = `gen-cutover-${Date.now().toString(36)}-${globalThis.crypto?.randomUUID?.()?.slice(0, 8) || 'init'}`;
-    if (useDualWrite) {
-      await lifecycle.migrateLegacyWithDualWrite({ generationId: targetId, activate: false, onProgress });
-    } else {
-      await lifecycle.migrateLegacyKnowledgeSnapshot({ generationId: targetId, activate: false, onProgress });
-    }
+
+  // A pre-built generation can be stale by the time it is activated. Production
+  // cutover therefore always starts from a fresh journaled migration and keeps
+  // the legacy write fence through the pointer + routing switch.
+  if (generationId) {
+    throw new Error('Không kích hoạt generation dựng sẵn: hãy chạy migration dual-write mới để bảo toàn mọi ghi đã xác nhận.');
   }
-  const manifest = await lifecycle.getManifest(targetId);
-  if (!manifest) {
-    throw new Error(`Không tìm thấy generation "${targetId}" để kích hoạt cutover.`);
+  if (!useDualWrite) {
+    throw new Error('Production cutover yêu cầu migration dual-write có journal; snapshot-only không bảo đảm không mất ghi.');
   }
+
+  const targetId = `gen-cutover-${Date.now().toString(36)}-${globalThis.crypto?.randomUUID?.()?.slice(0, 8) || 'init'}`;
+  const migration = await lifecycle.migrateLegacyWithDualWrite({
+    generationId: targetId,
+    activate: true,
+    activateCutover: true,
+    dualWriteLegacy,
+    onProgress,
+  });
   const health = await lifecycle.verifyGenerationIntegrity(targetId, { verifyChecksum });
   if (!health.ok) {
+    // If a post-activation integrity check fails, prefer the legacy store rather
+    // than leaving readers pointed at a generation that cannot be verified.
+    await setGenerationCutoverConfig({
+      mode: 'legacy',
+      activeGenerationId: null,
+      dualWriteLegacy: false,
+      reason: 'post-activation-integrity-fallback',
+    });
     throw new Error(`Generation "${targetId}" không đạt kiểm tra toàn vẹn: ${health.reason}.`);
   }
-  let pointer = await lifecycle.getPointer();
-  if (manifest.state === 'ready') {
-    pointer = await lifecycle.activateGeneration(targetId);
-  } else if (manifest.state === 'retained') {
-    pointer = await lifecycle.rollbackGeneration(targetId);
-  } else if (manifest.state !== 'active' || pointer?.generationId !== targetId) {
-    throw new Error(`Không thể bật cutover cho generation ở trạng thái "${manifest.state}".`);
-  }
-  const cutover = await setGenerationCutoverConfig({
-    mode: 'generation',
-    activeGenerationId: targetId,
-    dualWriteLegacy,
-  });
-  return { cutover, pointer, health };
+
+  return {
+    cutover: await getGenerationCutoverConfig(database),
+    pointer: await lifecycle.getPointer(),
+    health,
+    migration,
+  };
 }
 
 export async function disableGenerationCutover({ reason = 'manual-rollback' } = {}) {
