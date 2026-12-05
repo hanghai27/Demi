@@ -1115,7 +1115,7 @@ try {
     const abandonedReadDone = databaseModule.transactionResult(abandonedRead);
     const abandonedRows = await databaseModule.requestResult(
       abandonedRead.objectStore(databaseModule.KNOWLEDGE_RESTORE_STAGING_STORE).index('restoreId')
-        .count(IDBKeyRange.only(abandonedId))
+        .count(globalThis.IDBKeyRange.only(abandonedId))
     );
     await abandonedReadDone;
     if (abandonedStatus || abandonedRows !== 0) {
