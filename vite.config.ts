@@ -68,6 +68,23 @@ export default defineConfig({
     restoreMocks: true,
     clearMocks: true,
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-large',
+              test: /node_modules/,
+              minSize: 40 * 1024,
+              maxSize: 350 * 1024,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       '@': path.resolve(projectRoot, 'src'),
