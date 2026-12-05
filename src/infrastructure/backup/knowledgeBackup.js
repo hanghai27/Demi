@@ -807,13 +807,17 @@ async function restoreKnowledgeStreamToGenerationInternal(file, {
               ])) {
               throw new Error('Backup chứa phiên bản kiến thức không hợp lệ.');
             }
-            versionBatch.push(rawRecord.version);
+            if (replaceSources.includes(rawRecord.version.source)) {
+              versionBatch.push(rawRecord.version);
+            }
           } else if (rawRecord?.backupType === 'knowledge-review' && header.version >= 2) {
             if (rawRecord.source !== 'review' || !validReviewProposal(rawRecord.proposal) ||
               rawRecord.id !== rawRecord.proposal.proposalId) {
               throw new Error('Backup chứa đề xuất rà soát không hợp lệ.');
             }
-            reviewBatch.push(rawRecord.proposal);
+            if (replaceSources.includes(rawRecord.proposal.source)) {
+              reviewBatch.push(rawRecord.proposal);
+            }
           } else {
             const source = rawRecord?.source;
             if (!SOURCES.includes(source)) throw new Error('Backup chứa nguồn kiến thức không hợp lệ.');
@@ -994,9 +998,9 @@ async function commitStagedRestoreToGeneration(database, restoreId, {
       for (const row of rows) {
         const stagedRecord = row.record;
         if (stagedRecord.backupType === 'knowledge-version') {
-          versions.push(stagedRecord.version);
+          if (replaceSources.includes(stagedRecord.version.source)) versions.push(stagedRecord.version);
         } else if (stagedRecord.backupType === 'knowledge-review') {
-          reviews.push(stagedRecord.proposal);
+          if (replaceSources.includes(stagedRecord.proposal.source)) reviews.push(stagedRecord.proposal);
         } else {
           if (!replaceSources.includes(stagedRecord.source)) continue;
           expectedSourceCounts[stagedRecord.source] += 1;
