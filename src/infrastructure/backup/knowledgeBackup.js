@@ -843,6 +843,7 @@ async function restoreKnowledgeStreamToGenerationInternal(file, {
     }
     await flushBatches();
 
+    await renewBarrier();
     const preserved = await preserveUnreplacedSourcesAndLocalHistory({
       repo,
       replaceSources,
@@ -855,6 +856,9 @@ async function restoreKnowledgeStreamToGenerationInternal(file, {
     expectedVersionCount += preserved.preservedVersions;
     expectedReviewCount += preserved.preservedReviews;
 
+    await renewBarrier();
+    await renewLegacyKnowledgeWriteBarrier(database, legacyBarrierToken);
+    await renewGenerationWriteBarrier(database, generationBarrierToken);
     const ready = await lifecycle.markGenerationReady(generationId, {
       expectedRecordCount,
       expectedVersionCount,
@@ -1024,6 +1028,8 @@ async function commitStagedRestoreToGeneration(database, restoreId, {
       );
     }
 
+    await renewLegacyKnowledgeWriteBarrier(database, legacyBarrierToken);
+    await renewGenerationWriteBarrier(database, generationBarrierToken);
     const preserved = await preserveUnreplacedSourcesAndLocalHistory({
       repo,
       replaceSources,
