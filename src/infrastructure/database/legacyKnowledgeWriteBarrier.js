@@ -56,21 +56,63 @@ export async function checkStorageQuotaForBytes(requiredBytes = 0, { safetyFacto
   return { supported: true, quota: estimate.quota, usage: estimate.usage, available };
 }
 
-function transactionPromise(transaction) {
+export function idbRequestResult(request, errorMessage = 'IndexedDB request failed.') {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error(errorMessage));
+  });
+}
+
+export function idbTransactionResult(
+  transaction,
+  errorField = '__legacyWriteBarrierError',
+  abortMessage = 'IndexedDB transaction aborted.',
+  failMessage = 'IndexedDB transaction failed.',
+) {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.__legacyWriteBarrierError || transaction.error || new Error('IndexedDB transaction aborted.'));
-    transaction.onerror = () => reject(transaction.__legacyWriteBarrierError || transaction.error || new Error('IndexedDB transaction failed.'));
+    transaction.onabort = () => reject(transaction[errorField] || transaction.error || new Error(abortMessage));
+    transaction.onerror = () => reject(transaction[errorField] || transaction.error || new Error(failMessage));
   });
+}
+
+export function abortIdbTransactionSafely(transaction) {
+  try {
+    transaction.abort();
+  } catch (error) {
+    if (!(error instanceof DOMException) && error?.name !== 'InvalidStateError') {
+      throw error;
+    }
+    if (error?.name !== 'InvalidStateError') throw error;
+  }
+}
+
+export function createUniqueId(prefix = '') {
+  const random = globalThis.crypto?.randomUUID?.() ||
+    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return prefix ? `${prefix}-${random}` : random;
+}
+
+export async function sha256Hex(input, unsupportedMessage = 'Trình duyệt không hỗ trợ Web Crypto API để xác minh checksum SHA-256.') {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error(unsupportedMessage);
+  }
+  const data = typeof input === 'string' ? new TextEncoder().encode(input) : input;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function transactionPromise(transaction) {
+  return idbTransactionResult(transaction);
 }
 function abortWithBarrierError(transaction, message) {
   transaction.__legacyWriteBarrierError = new Error(message);
-  try { transaction.abort(); } catch (error) {
-    if (!(error instanceof DOMException) || error.name !== 'InvalidStateError') throw error;
-  }
+  abortIdbTransactionSafely(transaction);
 }
 function makeOwnerId() {
-  return globalThis.crypto?.randomUUID?.() || 'legacy-writer-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+  return createUniqueId('legacy-writer');
 }
 
 /**

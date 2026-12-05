@@ -763,7 +763,7 @@ export function createKnowledgeExportReport(baseData, learnedEntries) {
       return;
     }
     const candidate = { question: entry.question.trim(), answer: entry.answer.trim() };
-    const match = findSemanticMatch(candidate, [...qaData, ...added]);
+    const match = findSemanticMatch(candidate, qaData);
     if (match) {
       const conflict = {
         learnedIndex, entry, existingIndex: match.index,

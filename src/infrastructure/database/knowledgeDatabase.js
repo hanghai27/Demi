@@ -1,4 +1,9 @@
-import { normalizeSearchText, normalizeText } from '../../utils/textNormalization.js';
+import {
+  canonicalizeValue,
+  normalizeSearchText,
+  normalizeText,
+  uniqueTrimmedStrings,
+} from '../../utils/textNormalization.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from '../../engines/retrieval/offlineEmbedding.js';
 import {
   createGenerationStores,
@@ -8,8 +13,12 @@ import {
   GenerationLifecycleManager,
 } from './generationIndexing.js';
 import {
+  abortIdbTransactionSafely,
   createLegacyKnowledgeWriteTransaction,
+  createUniqueId,
   GENERATION_CUTOVER_KEY,
+  idbRequestResult,
+  idbTransactionResult,
   isReservedKnowledgeMetadataKey,
 } from './legacyKnowledgeWriteBarrier.js';
 
@@ -75,29 +84,15 @@ function emitGenerationBroadcast(message) {
 }
 
 export function requestResult(request) {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('IndexedDB request failed.'));
-  });
+  return idbRequestResult(request, 'IndexedDB request failed.');
 }
 
 export function transactionResult(transaction) {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.__legacyWriteBarrierError || transaction.error || new Error('IndexedDB transaction aborted.'));
-    transaction.onerror = () => reject(transaction.__legacyWriteBarrierError || transaction.error || new Error('IndexedDB transaction failed.'));
-  });
+  return idbTransactionResult(transaction);
 }
 
 function abortTransactionSafely(transaction) {
-  try {
-    transaction.abort();
-  } catch (error) {
-    // An earlier request (for example, the migration barrier) may already
-    // have aborted or completed this transaction. Do not surface a second
-    // abort attempt as an unrelated browser page error.
-    if (error?.name !== 'InvalidStateError') throw error;
-  }
+  abortIdbTransactionSafely(transaction);
 }
 
 export function upgradeKnowledgeDatabase({
@@ -288,11 +283,7 @@ export function openKnowledgeDatabase() {
 }
 
 function uniqueStrings(values, maxItems = 100) {
-  if (!Array.isArray(values)) return [];
-  return [...new Set(values
-    .filter((value) => typeof value === 'string')
-    .map((value) => value.trim())
-    .filter(Boolean))].slice(0, maxItems);
+  return uniqueTrimmedStrings(values, maxItems);
 }
 
 function buildKnowledgeSearchFields(record) {
@@ -332,14 +323,6 @@ function buildKnowledgeSearchFields(record) {
   };
 }
 
-function canonicalize(value) {
-  if (Array.isArray(value)) return value.map(canonicalize);
-  if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(
-    Object.keys(value).sort().map((key) => [key, canonicalize(value[key])])
-  );
-}
-
 function versionSnapshot(record) {
   const derivedFields = new Set([
     'normalizedQuestion',
@@ -351,14 +334,13 @@ function versionSnapshot(record) {
     'pretrainedEmbedding',
     'updatedAt',
   ]);
-  return canonicalize(Object.fromEntries(
+  return canonicalizeValue(Object.fromEntries(
     Object.entries(record).filter(([key]) => !derivedFields.has(key))
   ));
 }
 
 function createKnowledgeVersion(record, source, {
-  versionId = globalThis.crypto?.randomUUID?.() ||
-    `version-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+  versionId = createUniqueId(),
   status = 'active',
   basedOnVersionId,
   recordedAt,
@@ -1153,7 +1135,7 @@ export async function createKnowledgeReviewProposal({
         versions.put(base);
       }
       const proposal = {
-        proposalId: `review-${globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`,
+        proposalId: createUniqueId('review'),
         source,
         recordId,
         originalRecord: current,
@@ -2260,7 +2242,7 @@ export async function enableGenerationCutover({
   const lifecycle = new GenerationLifecycleManager(database, { metadataStore: KNOWLEDGE_METADATA_STORE });
   let targetId = generationId;
   if (!targetId) {
-    targetId = `gen-cutover-${Date.now().toString(36)}-${globalThis.crypto?.randomUUID?.()?.slice(0, 8) || 'init'}`;
+    targetId = createUniqueId('gen-cutover');
     if (useDualWrite) {
       await lifecycle.migrateLegacyWithDualWrite({ generationId: targetId, activate: false, onProgress });
     } else {

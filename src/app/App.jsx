@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChatSidebar } from '../features/chat/ChatComponents.jsx';
 import ChatWindow from '../features/chat/ChatComponents.jsx';
 import LearningManager from '../features/learning/learningFeature.jsx';
@@ -20,14 +20,16 @@ export default function App() {
     }
   });
   const handleToggleTheme = useCallback(() => {
-    const nextTheme = theme === 'dark' ? 'light' : 'dark';
-    setTheme(nextTheme);
-    try {
-      window.localStorage.setItem('demi_theme', nextTheme);
-    } catch {
-      // Theme vẫn hoạt động trong phiên hiện tại nếu storage bị chặn.
-    }
-  }, [theme]);
+    setTheme((currentTheme) => {
+      const nextTheme = currentTheme === 'dark' ? 'light' : 'dark';
+      try {
+        window.localStorage.setItem('demi_theme', nextTheme);
+      } catch {
+        // Theme vẫn hoạt động trong phiên hiện tại nếu storage bị chặn.
+      }
+      return nextTheme;
+    });
+  }, []);
   const [knowledgeSnapshot, setKnowledgeSnapshot] = useState(() => {
     return { data: demiKnowledgeData, signature: JSON.stringify(demiKnowledgeData) };
   });
@@ -89,6 +91,10 @@ export default function App() {
     stopLLMGeneration,
     scheduleLLMIdleUnload,
   });
+  const messagesRef = useRef(messages);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   const clearExportReview = useCallback(() => setExportReview(null), []);
 
@@ -219,12 +225,14 @@ export default function App() {
     knowledgeImportInputRef.current?.click();
   }, [appendBotReply]);
 
+  const getMessages = useCallback(() => messagesRef.current, []);
+
   const chatController = useMemo(() => createChatController({
     isTyping,
     isStreaming,
     isDataLoading,
     setMessages,
-    messages,
+    getMessages,
     knowledgeData,
     searchClientRef,
     indexReadyRef,
@@ -255,7 +263,7 @@ export default function App() {
     isStreaming,
     isDataLoading,
     setMessages,
-    messages,
+    getMessages,
     knowledgeData,
     searchClientRef,
     indexReadyRef,

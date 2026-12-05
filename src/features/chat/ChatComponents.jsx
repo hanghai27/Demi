@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -40,13 +40,13 @@ function DemiBrandMark({ size = 32 }) {
     >
       <defs>
         <linearGradient id={gradId} x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#9D85FF" />
-          <stop offset="55%" stopColor="#6140EB" />
-          <stop offset="100%" stopColor="#4F9CF9" />
+          <stop offset="0%" stopColor="#93C5FD" />
+          <stop offset="50%" stopColor="#3B82F6" />
+          <stop offset="100%" stopColor="#0EA5E9" />
         </linearGradient>
       </defs>
       <rect width="40" height="40" rx="12" fill={`url(#${gradId})`} fillOpacity="0.18" />
-      <rect x="0.75" y="0.75" width="38.5" height="38.5" rx="11.25" stroke={`url(#${gradId})`} strokeOpacity="0.55" strokeWidth="1.5" />
+      <rect x="0.75" y="0.75" width="38.5" height="38.5" rx="11.25" stroke={`url(#${gradId})`} strokeOpacity="0.6" strokeWidth="1.5" />
       <path
         d="M20 8.5L29.5 14V26L20 31.5L10.5 26V14L20 8.5Z"
         stroke={`url(#${gradId})`}
@@ -60,55 +60,75 @@ function DemiBrandMark({ size = 32 }) {
 
 function DemiOrbHero() {
   const coreId = useId();
-  const glowId = useId();
+  const swirlId = useId();
+  const accentId = useId();
+  const rimId = useId();
   return (
-    <div
-      aria-hidden="true"
-      className="demi-orb-ring flex h-16 w-16 items-center justify-center rounded-full"
-    >
-      <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
-        <defs>
-          <radialGradient id={coreId} cx="35%" cy="28%" r="72%">
-            <stop offset="0%" stopColor="#F5D0FE" />
-            <stop offset="32%" stopColor="#9B7BFF" />
-            <stop offset="68%" stopColor="#4328C9" />
-            <stop offset="100%" stopColor="#12142B" />
-          </radialGradient>
-          <linearGradient id={glowId} x1="10" y1="54" x2="54" y2="10" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#60A5FA" stopOpacity="0.65" />
-            <stop offset="50%" stopColor="#C084FC" stopOpacity="0.85" />
-            <stop offset="100%" stopColor="#F472B6" stopOpacity="0.55" />
-          </linearGradient>
-        </defs>
-        <circle cx="32" cy="32" r="31" fill={`url(#${coreId})`} />
-        <ellipse
-          cx="32"
-          cy="32"
-          rx="23"
-          ry="11"
-          transform="rotate(-24 32 32)"
-          stroke={`url(#${glowId})`}
-          strokeWidth="2.2"
-          strokeOpacity="0.72"
-        />
-        <ellipse
-          cx="25"
-          cy="21"
-          rx="9"
-          ry="5"
-          transform="rotate(-18 25 21)"
-          fill="#FFFFFF"
-          fillOpacity="0.22"
-        />
-      </svg>
+    <div aria-hidden="true" className="demi-orb-halo">
+      <div className="demi-orb-ring flex h-18 w-18 items-center justify-center rounded-full">
+        <svg width="72" height="72" viewBox="0 0 72 72" fill="none">
+          <defs>
+            <radialGradient id={coreId} cx="34%" cy="26%" r="72%">
+              <stop offset="0%" stopColor="#E0F2FE" />
+              <stop offset="24%" stopColor="#60A5FA" />
+              <stop offset="60%" stopColor="#1D4ED8" />
+              <stop offset="100%" stopColor="#07122B" />
+            </radialGradient>
+            <linearGradient id={swirlId} x1="12" y1="60" x2="60" y2="12" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.88" />
+              <stop offset="50%" stopColor="#93C5FD" stopOpacity="0.92" />
+              <stop offset="100%" stopColor="#2563EB" stopOpacity="0.45" />
+            </linearGradient>
+            <linearGradient id={accentId} x1="16" y1="14" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#BAE6FD" stopOpacity="0.85" />
+              <stop offset="100%" stopColor="#0284C7" stopOpacity="0.15" />
+            </linearGradient>
+            <radialGradient id={rimId} cx="50%" cy="50%" r="50%">
+              <stop offset="72%" stopColor="#60A5FA" stopOpacity="0" />
+              <stop offset="100%" stopColor="#BAE6FD" stopOpacity="0.55" />
+            </radialGradient>
+          </defs>
+          <circle cx="36" cy="36" r="35" fill={`url(#${coreId})`} />
+          <ellipse
+            cx="36"
+            cy="36"
+            rx="27"
+            ry="12"
+            transform="rotate(-24 36 36)"
+            stroke={`url(#${swirlId})`}
+            strokeWidth="2.4"
+            strokeOpacity="0.82"
+          />
+          <ellipse
+            cx="36"
+            cy="37"
+            rx="22"
+            ry="9.5"
+            transform="rotate(28 36 37)"
+            stroke={`url(#${accentId})`}
+            strokeWidth="1.6"
+            strokeOpacity="0.65"
+          />
+          <circle cx="36" cy="36" r="34.5" fill={`url(#${rimId})`} />
+          <ellipse
+            cx="27"
+            cy="22"
+            rx="11"
+            ry="5.5"
+            transform="rotate(-20 27 22)"
+            fill="#FFFFFF"
+            fillOpacity="0.28"
+          />
+        </svg>
+      </div>
     </div>
   );
 }
 
 function StarterIcon({ id }) {
-  if (id === 'sug-programming') return <Code2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />;
-  if (id === 'sug-ideas') return <Lightbulb className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />;
-  return <BookOpen className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />;
+  if (id === 'sug-programming') return <Code2 className="h-4 w-4 text-[var(--accent-light)]" aria-hidden="true" />;
+  if (id === 'sug-ideas') return <Lightbulb className="h-4 w-4 text-[var(--accent-alt)]" aria-hidden="true" />;
+  return <BookOpen className="h-4 w-4 text-[var(--accent-light)]" aria-hidden="true" />;
 }
 
 function llmStatusSummary(llmStatus) {
@@ -127,10 +147,10 @@ function llmStatusSummary(llmStatus) {
 }
 
 const COMPOSER_CHIP_CLASS =
-  'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-transparent px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45';
+  'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-raised)]/45 px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45';
 
 const MENU_ITEM_CLASS =
-  'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45';
+  'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45';
 
 export function ChatInput({
   onSendMessage,
@@ -174,7 +194,7 @@ export function ChatInput({
     <div className="shrink-0 px-3 pt-2 pb-[max(0.85rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-5">
       <form
         onSubmit={handleSubmit}
-        className="demi-composer mx-auto flex max-w-3xl flex-col gap-2.5 rounded-2xl border p-3 transition-colors focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/15 sm:p-3.5"
+        className="demi-composer mx-auto flex max-w-3xl flex-col gap-3 rounded-[22px] border p-3.5 transition-all duration-150 focus-within:border-[var(--accent-border)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20 sm:p-4"
       >
         <label htmlFor="chat-message-input" className="sr-only">
           Nhập câu hỏi cho trợ lý AI Demi
@@ -202,7 +222,7 @@ export function ChatInput({
                 disabled={knowledgeActionsDisabled}
                 className={COMPOSER_CHIP_CLASS}
               >
-                <Upload className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                <Upload className="h-3.5 w-3.5 text-[var(--accent-light)]" aria-hidden="true" />
                 <span>Import JSON</span>
               </button>
             )}
@@ -213,7 +233,7 @@ export function ChatInput({
                 disabled={knowledgeActionsDisabled}
                 className={COMPOSER_CHIP_CLASS}
               >
-                <PackageOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                <PackageOpen className="h-3.5 w-3.5 text-[var(--accent-alt)]" aria-hidden="true" />
                 <span>Gói kiến thức</span>
               </button>
             )}
@@ -224,7 +244,7 @@ export function ChatInput({
                 disabled={disabled || isStreaming}
                 className={COMPOSER_CHIP_CLASS}
               >
-                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent-light)]" aria-hidden="true" />
                 <span>Dạy /learn</span>
               </button>
             )}
@@ -245,7 +265,7 @@ export function ChatInput({
               type="submit"
               disabled={!canSubmit}
               aria-label="Gửi tin nhắn"
-              className="demi-send-button inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm font-semibold text-white transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:bg-[var(--surface-raised)] disabled:bg-none disabled:text-[var(--text-muted)] disabled:shadow-none sm:w-auto sm:gap-1.5 sm:px-3.5"
+              className="demi-send-button inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm font-semibold transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:w-auto sm:gap-1.5 sm:px-4"
             >
               <span className="hidden sm:inline">Gửi</span>
               <Send className="h-4 w-4" aria-hidden="true" />
@@ -336,7 +356,7 @@ export function ChatSidebar({
             type="button"
             onClick={onCloseMobile}
             aria-label="Đóng thanh bên"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] lg:hidden"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] lg:hidden"
           >
             <X className="h-4 w-4" />
           </button>
@@ -354,10 +374,10 @@ export function ChatSidebar({
 
       <div className="chat-scroll flex-1 overflow-y-auto px-3 py-2">
         <div className="flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)]">
-          <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+          <MessageSquare className="h-3.5 w-3.5 text-[var(--accent-light)]" aria-hidden="true" />
           <span>Chủ đề gợi ý</span>
         </div>
-        <div className="mt-1 space-y-0.5">
+        <div className="mt-1 ml-2.5 space-y-0.5 border-l border-[var(--border)] pl-2">
           {suggestedQuestions.map((item) => (
             <button
               key={item.id}
@@ -366,7 +386,7 @@ export function ChatSidebar({
               onClick={() => handlePickQuestion(item.question)}
               className="group flex w-full flex-col rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <span className="truncate text-sm font-medium text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
+              <span className="truncate text-[13px] font-medium text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
                 {item.question}
               </span>
               <span className="mt-0.5 text-[11px] text-[var(--text-muted)]">
@@ -386,10 +406,10 @@ export function ChatSidebar({
                 onCloseMobile();
                 onOpenLearningManager();
               }}
-              className="flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
             >
               <span className="flex items-center gap-2">
-                <BookOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                <BookOpen className="h-3.5 w-3.5 text-[var(--accent-light)]" aria-hidden="true" />
                 <span>Kho học tập &amp; mô hình</span>
               </span>
               {reviewCount > 0 && (
@@ -403,22 +423,34 @@ export function ChatSidebar({
             type="button"
             disabled={disabled}
             onClick={() => handlePickQuestion('/help')}
-            className="flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <HelpCircle className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
             <span>Hướng dẫn lệnh (/help)</span>
           </button>
         </div>
 
-        <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-3">
+        <div className="demi-sidebar-card mt-3 rounded-2xl border border-[var(--accent-border)] p-3.5">
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-            <Database className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+            <Database className="h-3.5 w-3.5 text-[var(--accent-alt)]" aria-hidden="true" />
             <span>Kho dữ liệu trên thiết bị</span>
           </div>
-          <p className="font-mono-num mt-1.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+          <p className="font-mono-num mt-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
             {learnedTotal.toLocaleString('vi-VN')} đã học · {originalCount.toLocaleString('vi-VN')} kiến thức gốc
             {embeddingStatus === 'ready' ? ' · Vector sẵn sàng' : ''}
           </p>
+          {onOpenLearningManager && (
+            <button
+              type="button"
+              onClick={() => {
+                onCloseMobile();
+                onOpenLearningManager();
+              }}
+              className="mt-3 flex h-8 w-full items-center justify-center rounded-lg bg-[var(--accent-soft)] text-xs font-semibold text-[var(--accent-light)] transition-colors hover:bg-[var(--accent-strong)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+            >
+              Mở quản lý tri thức
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -458,15 +490,21 @@ export function ChatSidebar({
   );
 }
 
-export function MessageBubble({ message, onTeachQuestion }) {
+export const MessageBubble = memo(function MessageBubble({ message, onTeachQuestion }) {
   const isUser = message.sender === 'user';
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(message.text);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1500);
     } catch {
       // Bỏ qua nếu trình duyệt chặn quyền clipboard
     }
@@ -501,7 +539,7 @@ export function MessageBubble({ message, onTeachQuestion }) {
             <button
               type="button"
               onClick={() => onTeachQuestion?.(message.unknownQuestion)}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[var(--warning-border)] bg-[var(--warning-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--warning)] transition-colors hover:brightness-110"
+              className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[var(--warning-border)] bg-[var(--warning-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--warning)] transition-colors hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
             >
               Dạy bot câu này
             </button>
@@ -509,7 +547,7 @@ export function MessageBubble({ message, onTeachQuestion }) {
           {!isUser && message.isStreaming && (
             <span
               aria-hidden="true"
-              className="typing-caret ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 rounded-xs bg-[var(--accent)]"
+              className="typing-caret ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 rounded-xs bg-[var(--accent-light)]"
             />
           )}
         </div>
@@ -542,14 +580,14 @@ export function MessageBubble({ message, onTeachQuestion }) {
       {isUser && (
         <div
           aria-hidden="true"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface-panel)] text-[var(--text-secondary)]"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--surface-panel)] text-[var(--text-secondary)]"
         >
           <User className="h-4 w-4" />
         </div>
       )}
     </div>
   );
-}
+});
 
 export default function ChatWindow({
   messages,
@@ -581,14 +619,18 @@ export default function ChatWindow({
   const actionsMenuRef = useRef(null);
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
 
+  const starterCards = suggestedQuestions.slice(0, 3);
+  const hasHistory = messages.length > 0 || isTyping || isStreaming;
+
   useEffect(() => {
+    if (!hasHistory) return;
     const container = scrollContainerRef.current;
     if (!container) return;
     container.scrollTo({
       top: container.scrollHeight,
       behavior: isStreaming ? 'auto' : 'smooth',
     });
-  }, [messages, isTyping, isStreaming]);
+  }, [hasHistory, messages, isTyping, isStreaming]);
 
   useEffect(() => {
     if (!actionsMenuOpen) return undefined;
@@ -608,12 +650,9 @@ export default function ChatWindow({
     };
   }, [actionsMenuOpen]);
 
-  const starterCards = suggestedQuestions.slice(0, 3);
-  const hasHistory = messages.length > 0 || isTyping || isStreaming;
-
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:p-2.5 lg:pl-0">
-      <main className="demi-main-frame flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:rounded-[22px] lg:border lg:border-[var(--border)]">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:p-3 lg:pl-0">
+      <main className="demi-main-frame flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:rounded-[24px] lg:border lg:border-[var(--border-strong)]">
         <header className="demi-topbar flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
@@ -632,9 +671,9 @@ export default function ChatWindow({
             <button
               type="button"
               onClick={onOpenLearningManager}
-              className="hidden h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] md:inline-flex"
+              className="hidden h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-strong)] bg-[var(--surface-panel)]/85 px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] md:inline-flex"
             >
-              <Cpu className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+              <Cpu className="h-3.5 w-3.5 text-[var(--accent-light)]" aria-hidden="true" />
               <span>{llmStatusSummary(llmStatus)}</span>
               <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" aria-hidden="true" />
             </button>
@@ -645,12 +684,12 @@ export default function ChatWindow({
               type="button"
               onClick={onToggleTheme}
               aria-label={theme === 'dark' ? 'Chuyển sang chế độ sáng' : 'Chuyển sang chế độ tối'}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:w-auto sm:px-3"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-panel)]/85 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:w-auto sm:px-3"
             >
               {theme === 'dark' ? (
-                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                <Sun className="h-3.5 w-3.5 text-[var(--accent-alt)]" aria-hidden="true" />
               ) : (
-                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                <Moon className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
               )}
               <span className="hidden sm:inline">{theme === 'dark' ? 'Sáng' : 'Tối'}</span>
             </button>
@@ -659,9 +698,9 @@ export default function ChatWindow({
               type="button"
               onClick={onOpenLearningManager}
               aria-label="Quản lý kiến thức đã học"
-              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:px-3"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-panel)]/85 px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:px-3"
             >
-              <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+              <BookOpen className="h-3.5 w-3.5 text-[var(--accent-light)]" aria-hidden="true" />
               <span className="hidden sm:inline">Học tập</span>
               {reviewCount > 0 && (
                 <span className="font-mono-num text-[11px] font-semibold text-[var(--warning)]">
@@ -677,7 +716,7 @@ export default function ChatWindow({
                 aria-label="Thao tác dữ liệu và hội thoại"
                 aria-expanded={actionsMenuOpen}
                 aria-haspopup="menu"
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface-panel)]/85 text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
               >
                 <MoreHorizontal className="h-4 w-4" />
               </button>
@@ -738,7 +777,7 @@ export default function ChatWindow({
                       setActionsMenuOpen(false);
                       onClearHistory();
                     }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Xóa hội thoại</span>
@@ -761,7 +800,7 @@ export default function ChatWindow({
             <button
               type="button"
               onClick={onRetryDataLoad}
-              className="rounded-lg border border-[var(--warning-border)] px-2.5 py-1 font-semibold transition-colors hover:bg-[var(--warning-soft)]"
+              className="rounded-lg border border-[var(--warning-border)] px-2.5 py-1 font-semibold transition-colors hover:bg-[var(--warning-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--warning)]"
             >
               Thử lại
             </button>
@@ -786,34 +825,37 @@ export default function ChatWindow({
             <div className="demi-welcome-stage mx-auto flex min-h-full flex-col items-center justify-center text-center">
               <DemiOrbHero />
 
-              <h2 className="font-display mt-6 text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-4xl [text-wrap:balance]">
+              <h2 className="font-display mt-7 text-3xl font-bold tracking-tight text-[var(--text-primary)] sm:text-[40px] [text-wrap:balance]">
                 Bạn muốn bắt đầu từ đâu?
               </h2>
               <p className="mt-3 max-w-lg text-sm leading-relaxed text-[var(--text-secondary)]">
                 Tra cứu kho kiến thức cục bộ, dạy kiến thức mới bằng lệnh{' '}
-                <code className="font-mono-num text-[var(--text-primary)]">/learn</code> hoặc bật mô hình AI chạy trực tiếp trên trình duyệt.
+                <code className="font-mono-num rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-xs text-[var(--accent-light)]">/learn</code>{' '}
+                hoặc bật mô hình AI chạy trực tiếp trên trình duyệt.
               </p>
 
-              <div className="mt-8 grid w-full max-w-3xl grid-cols-1 gap-3 text-left sm:grid-cols-3">
+              <div className="mt-9 grid w-full max-w-3xl grid-cols-1 gap-3.5 text-left sm:grid-cols-3">
                 {starterCards.map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     disabled={isTyping || isStreaming || isDataLoading}
                     onClick={() => onSendMessage(item.question)}
-                    className="demi-prompt-card group flex min-h-28 flex-col justify-between rounded-2xl border p-4 transition-all duration-150 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="demi-prompt-card group flex min-h-[124px] flex-col justify-between rounded-2xl border p-4.5 transition-all duration-150 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                        <StarterIcon id={item.id} />
+                        <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent-soft)]">
+                          <StarterIcon id={item.id} />
+                        </span>
                         <span>{item.topic}</span>
                       </span>
                       <ArrowRight
-                        className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100"
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--accent-light)] opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100"
                         aria-hidden="true"
                       />
                     </div>
-                    <p className="mt-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    <p className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">
                       {item.question}
                     </p>
                   </button>
@@ -836,9 +878,9 @@ export default function ChatWindow({
                   <DemiBrandMark size={30} />
                   <div className="demi-message-assistant flex items-center gap-2.5 rounded-2xl rounded-bl-sm border px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)]">
                     <span className="flex items-center gap-1" aria-hidden="true">
-                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-light)]" />
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-light)]" />
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-light)]" />
                     </span>
                     <span>Demi đang suy nghĩ...</span>
                   </div>

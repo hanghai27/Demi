@@ -13,6 +13,7 @@ import {
   recordUnknownQuestion,
   saveChatHistory,
 } from '../../utils/chatStorage.js';
+import { formatErrorMessage } from '../../utils/textNormalization.js';
 
 let messageIdSequence = 0;
 
@@ -128,12 +129,48 @@ export function createChatOrchestrator({
   };
 }
 
+/**
+ * @param {{
+ *   isTyping: boolean,
+ *   isStreaming: boolean,
+ *   isDataLoading: boolean,
+ *   setMessages: (updater: Array<any> | ((prev: Array<any>) => Array<any>)) => void,
+ *   messages?: Array<any>,
+ *   getMessages?: () => Array<any>,
+ *   knowledgeData: { qaData: Array<any> },
+ *   searchClientRef: { current: any },
+ *   indexReadyRef: { current: boolean },
+ *   clearAllTimers: () => void,
+ *   setIsTyping: (value: boolean) => void,
+ *   setIsStreaming: (value: boolean) => void,
+ *   appendBotReply: (text: string) => void,
+ *   handleLearnCommand: (args: string) => void,
+ *   handleImportButtonClick: () => void,
+ *   handleExportButtonClick: () => void,
+ *   clearLLMIdleUnload: () => void,
+ *   thinkingTimerRef: { current: any },
+ *   llmState: { status: string, [key: string]: any },
+ *   llmClientRef: { current: any },
+ *   setUnknownQuestions: (items: any) => void,
+ *   startTypewriterReply: (text: string, metadata?: Record<string, any>) => void,
+ *   scheduleLLMIdleUnload: () => void,
+ *   beginLLMGeneration: () => number,
+ *   activeBotIdRef: { current: string | null },
+ *   setLLMState: (updater: any) => void,
+ *   isCurrentLLMGeneration: (generationId: number) => boolean,
+ *   stopStreamingCleanly: () => void,
+ *   clearConversation: () => void,
+ *   beginConversationTurn?: () => number,
+ *   isCurrentConversationTurn?: (turnId: number) => boolean,
+ * }} config
+ */
 export function createChatController({
   isTyping,
   isStreaming,
   isDataLoading,
   setMessages,
-  messages,
+  messages = [],
+  getMessages = undefined,
   knowledgeData,
   searchClientRef,
   indexReadyRef,
@@ -271,9 +308,10 @@ export function createChatController({
       ]);
 
       try {
+        const recentMessages = typeof getMessages === 'function' ? getMessages() : messages;
         const generationResult = await llmClientRef.current.generate({
           prompt: cleanText,
-          history: messages.slice(-6).map((message) => ({
+          history: recentMessages.slice(-6).map((message) => ({
             role: message.sender === 'user' ? 'user' : 'assistant',
             content: message.text,
           })),
@@ -305,7 +343,7 @@ export function createChatController({
         scheduleLLMIdleUnload();
       } catch (error) {
         if (!isCurrentLLMGeneration(generationId) || !isCurrentConversationTurn(turnId)) return;
-        const message = error instanceof Error ? error.message : 'Lỗi suy luận không xác định.';
+        const message = formatErrorMessage(error, 'Lỗi suy luận không xác định.');
         setMessages((prev) => prev.map((item) =>
           item.id === botId
             ? {
@@ -436,7 +474,8 @@ export function useChatConversation({
     setIsTyping(false);
     setIsStreaming(true);
 
-    let cursor = getNextStreamIndex(fullText.length, 0, 3);
+    const streamStep = Math.max(3, Math.ceil(fullText.length / 55));
+    let cursor = getNextStreamIndex(fullText.length, 0, streamStep);
     setMessages((previous) => [
       ...previous,
       {
@@ -456,7 +495,7 @@ export function useChatConversation({
     }
 
     streamingTimerRef.current = setInterval(() => {
-      cursor = getNextStreamIndex(fullText.length, cursor, 3);
+      cursor = getNextStreamIndex(fullText.length, cursor, streamStep);
       const done = cursor >= fullText.length;
       setMessages((previous) => previous.map((message) =>
         message.id === botId

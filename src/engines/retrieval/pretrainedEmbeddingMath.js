@@ -15,6 +15,27 @@ function validateFloat32Embedding(vector) {
   if (norm === 0) throw new RangeError('Vector pretrained không được rỗng.');
 }
 
+export function normalizeL2Vector(vector, emptyErrorMessage = '') {
+  let norm = 0;
+  for (const value of vector) norm += value * value;
+  norm = Math.sqrt(norm);
+  if (emptyErrorMessage && (!Number.isFinite(norm) || norm === 0)) {
+    throw new Error(emptyErrorMessage);
+  }
+  if (norm > 0) {
+    for (let index = 0; index < vector.length; index += 1) vector[index] /= norm;
+  }
+  return vector;
+}
+
+export function selectTopVectorKeys(vector, count) {
+  return [...vector.keys()]
+    .filter((index) => vector[index] !== 0)
+    .sort((left, right) => Math.abs(vector[right]) - Math.abs(vector[left]) || left - right)
+    .slice(0, count)
+    .map((index) => index + ':' + (vector[index] < 0 ? '-' : '+'));
+}
+
 export function quantizePretrainedEmbedding(vector) {
   validateFloat32Embedding(vector);
   const quantized = new Int8Array(vector.length);
@@ -29,12 +50,7 @@ export function pretrainedEmbeddingKeys(vector, count = 8) {
   if (!Number.isInteger(count) || count < 1 || count > PRETRAINED_EMBEDDING_DIMENSIONS) {
     throw new RangeError('Số khóa embedding không hợp lệ.');
   }
-
-  return [...vector.keys()]
-    .filter((index) => vector[index] !== 0)
-    .sort((left, right) => Math.abs(vector[right]) - Math.abs(vector[left]) || left - right)
-    .slice(0, count)
-    .map((index) => index + ':' + (vector[index] < 0 ? '-' : '+'));
+  return selectTopVectorKeys(vector, count);
 }
 
 export function cosineQuantizedEmbedding(left, right) {

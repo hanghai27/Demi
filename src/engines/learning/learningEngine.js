@@ -3,6 +3,24 @@ import { extractKeywords } from '../../utils/textNormalization.js';
 
 export const LEARN_DUPLICATE_THRESHOLD = 0.58;
 
+/**
+ * @typedef {{
+ *   id: string,
+ *   question: string,
+ *   answer: string,
+ *   keywords?: string[],
+ *   status?: string,
+ *   source?: string,
+ *   createdAt?: string,
+ *   updatedAt?: string,
+ *   [key: string]: any,
+ * }} LearnedKnowledgeEntry
+ */
+
+/**
+ * @param {string} payload
+ * @returns {{ ok: true, question: string, answer: string } | { ok: false, error: string }}
+ */
 export function parseLearnCommandPayload(payload) {
   const raw = String(payload ?? '');
   const separatorIndex = raw.indexOf('|');
@@ -19,6 +37,12 @@ export function parseLearnCommandPayload(payload) {
   return { ok: true, question, answer };
 }
 
+/**
+ * @param {string} question
+ * @param {Array<Record<string, any>>} [candidates]
+ * @param {{ excludeId?: string | null, threshold?: number }} [options]
+ * @returns {{ item: Record<string, any>, similarity: number } | null}
+ */
 export function findNearDuplicateKnowledge(
   question,
   candidates = [],
@@ -39,6 +63,15 @@ export function findNearDuplicateKnowledge(
   return bestMatch ? { item: bestMatch, similarity: bestSimilarity } : null;
 }
 
+/**
+ * @param {string} payload
+ * @param {Array<Record<string, any>>} [existing]
+ * @returns {
+ *   | { ok: false, error: string }
+ *   | { ok: true, updated: false, reviewRequired: true, duplicate: Record<string, any>, similarity: number, entry: LearnedKnowledgeEntry }
+ *   | { ok: true, updated: false, reviewRequired: false, entry: LearnedKnowledgeEntry }
+ * }
+ */
 export function learnFromCommand(payload, existing = []) {
   const parsed = parseLearnCommandPayload(payload);
   if (!parsed.ok) return parsed;
@@ -82,6 +115,10 @@ export function learnFromCommand(payload, existing = []) {
   };
 }
 
+/**
+ * @param {{ question?: unknown, answer?: unknown } | null | undefined} entry
+ * @returns {{ valid: true } | { valid: false, error: string }}
+ */
 export function validateLearnedKnowledge(entry) {
   if (!entry || typeof entry.question !== 'string' || !entry.question.trim()) {
     return { valid: false, error: 'Câu hỏi không được để trống.' };

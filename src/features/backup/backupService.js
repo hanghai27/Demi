@@ -26,6 +26,7 @@ import {
   parseFullBackup,
   restoreFullBackup,
 } from '../../utils/chatStorage.js';
+import { formatErrorMessage } from '../../utils/textNormalization.js';
 
 async function loadKnowledgeHistory() {
   const [versions, reviews] = await Promise.all([
@@ -132,12 +133,12 @@ export async function restoreFullBackupData(backup, currentKnowledge, { storage 
       rollbackFailures.push('không thể khôi phục localStorage');
     }
     await discardStagedKnowledgeRestore(staged.restoreId).catch((error) => {
-      rollbackFailures.push(error instanceof Error ? error.message : 'không thể dọn dữ liệu staging');
+      rollbackFailures.push(formatErrorMessage(error, 'không thể dọn dữ liệu staging'));
     });
     if (rollbackFailures.length) {
       throw new Error(
         `Khôi phục backup thất bại; ${rollbackFailures.join('; ')}. ` +
-        `Lỗi gốc: ${restoreError instanceof Error ? restoreError.message : 'Lỗi không xác định.'}`,
+        `Lỗi gốc: ${formatErrorMessage(restoreError)}`,
         { cause: restoreError }
       );
     }
@@ -161,7 +162,7 @@ export function createBackupManagement({
       downloadJsonFile(backup, 'demi-backup.json');
       appendBotReply('Đã tạo backup Demi đầy đủ: dữ liệu gốc, kiến thức đã học, kho tùy chỉnh, hội thoại, câu hỏi chưa biết, lịch sử và cài đặt.');
     } catch (error) {
-      appendBotReply(`Không tạo được backup: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`);
+      appendBotReply(`Không tạo được backup: ${formatErrorMessage(error)}`);
     }
   };
 
@@ -180,7 +181,7 @@ export function createBackupManagement({
       appendBotReply('Đã xuất backup streaming cho toàn bộ kho kiến thức IndexedDB và xác minh checksum từng chunk.');
     } catch (error) {
       if (error?.name === 'AbortError') return;
-      appendBotReply(`Không tạo được backup streaming: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`);
+      appendBotReply(`Không tạo được backup streaming: ${formatErrorMessage(error)}`);
     }
   };
 
@@ -211,14 +212,14 @@ export function createBackupManagement({
           await discardStreamingBackup(staged.restoreId);
         } catch (cleanupError) {
           reportedError = new Error(
-            `Không thể dọn dữ liệu khôi phục tạm: ${cleanupError instanceof Error ? cleanupError.message : 'Lỗi không xác định.'}`,
+            `Không thể dọn dữ liệu khôi phục tạm: ${formatErrorMessage(cleanupError)}`,
             { cause: error }
           );
         }
       }
       appendBotReply(committed
-        ? `Backup streaming đã được khôi phục nhưng không làm mới được giao diện: ${reportedError instanceof Error ? reportedError.message : 'Lỗi không xác định.'}`
-        : `Không khôi phục được backup streaming; dữ liệu đang hoạt động được giữ nguyên: ${reportedError instanceof Error ? reportedError.message : 'Lỗi không xác định.'}`);
+        ? `Backup streaming đã được khôi phục nhưng không làm mới được giao diện: ${formatErrorMessage(reportedError)}`
+        : `Không khôi phục được backup streaming; dữ liệu đang hoạt động được giữ nguyên: ${formatErrorMessage(reportedError)}`);
     } finally {
       input.value = '';
     }
@@ -233,7 +234,7 @@ export function createBackupManagement({
       if (file.size > MAX_KNOWLEDGE_PACK_BYTES) throw new Error('Tệp vượt quá giới hạn 32 MB.');
       const backup = parseFullBackup(await file.text());
       const confirmed = window.confirm(
-        `Khôi phục backup Demi phiên bản ${backup.schemaVersion}?\\n- Kiến thức gốc: ${backup.bundledKnowledge.qaData.length}\\n- Kiến thức đã học: ${Array.isArray(backup.storage.custom_learned) ? backup.storage.custom_learned.length : 0}\\n- Câu hỏi chưa biết: ${Array.isArray(backup.storage.custom_unknown_questions) ? backup.storage.custom_unknown_questions.length : 0}\\n- Hội thoại: ${Array.isArray(backup.storage['demi_atgt_chat_history_v1']) ? backup.storage['demi_atgt_chat_history_v1'].length : 0}\\n- Phiên bản kiến thức: ${backup.knowledgeHistory.versions.length}\\n- Đề xuất rà soát: ${backup.knowledgeHistory.reviews.length}\\n\\nDữ liệu hiện tại sẽ được thay bằng dữ liệu trong backup; lịch sử đã có được giữ và gộp. Bạn muốn tiếp tục?`
+        `Khôi phục backup Demi phiên bản ${backup.schemaVersion}?\n- Kiến thức gốc: ${backup.bundledKnowledge.qaData.length}\n- Kiến thức đã học: ${Array.isArray(backup.storage.custom_learned) ? backup.storage.custom_learned.length : 0}\n- Câu hỏi chưa biết: ${Array.isArray(backup.storage.custom_unknown_questions) ? backup.storage.custom_unknown_questions.length : 0}\n- Hội thoại: ${Array.isArray(backup.storage['demi_atgt_chat_history_v1']) ? backup.storage['demi_atgt_chat_history_v1'].length : 0}\n- Phiên bản kiến thức: ${backup.knowledgeHistory.versions.length}\n- Đề xuất rà soát: ${backup.knowledgeHistory.reviews.length}\n\nDữ liệu hiện tại sẽ được thay bằng dữ liệu trong backup; lịch sử đã có được giữ và gộp. Bạn muốn tiếp tục?`
       );
       if (!confirmed) return;
       const signature = JSON.stringify(backup.bundledKnowledge);
@@ -246,8 +247,8 @@ export function createBackupManagement({
       appendBotReply('Đã khôi phục backup Demi thành công. Toàn bộ dữ liệu được nạp lại và vẫn có thể sử dụng khi không có kết nối mạng.');
     } catch (error) {
       appendBotReply(committed
-        ? `Backup đã được khôi phục nhưng không làm mới được giao diện: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`
-        : `Không nhập được backup: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`);
+        ? `Backup đã được khôi phục nhưng không làm mới được giao diện: ${formatErrorMessage(error)}`
+        : `Không nhập được backup: ${formatErrorMessage(error)}`);
     } finally {
       input.value = '';
     }

@@ -24,7 +24,10 @@ import {
   LEGACY_KNOWLEDGE_DUAL_WRITE_KEY,
   checkStorageQuotaForBytes,
   createLegacyKnowledgeWriteTransaction,
+  createUniqueId,
+  sha256Hex,
 } from '../database/legacyKnowledgeWriteBarrier.js';
+import { formatErrorMessage } from '../../utils/textNormalization.js';
 
 const KNOWLEDGE_BACKUP_FORMAT = 'demi-knowledge-stream';
 const KNOWLEDGE_BACKUP_VERSION = 2;
@@ -33,17 +36,21 @@ const SOURCES = ['bundled', 'custom', 'learned', 'pack'];
 const VERSION_STATUSES = ['active', 'superseded'];
 const REVIEW_STATUSES = ['pending_review', 'accepted', 'rejected', 'stale'];
 
-function requireCrypto() {
-  if (!globalThis.crypto?.subtle) {
-    throw new Error('Trình duyệt cần Web Crypto API để kiểm tra checksum backup.');
-  }
-  return globalThis.crypto.subtle;
+function sha256(value) {
+  return sha256Hex(value, 'Trình duyệt cần Web Crypto API để kiểm tra checksum backup.');
 }
 
-async function sha256(value) {
-  const bytes = new TextEncoder().encode(value);
-  const digest = await requireCrypto().digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+function validateStreamBackupHeader(item) {
+  if (item.type !== 'header' || item.format !== KNOWLEDGE_BACKUP_FORMAT ||
+    ![1, KNOWLEDGE_BACKUP_VERSION].includes(item.version) ||
+    !Array.isArray(item.sources) ||
+    SOURCES.some((source) => !item.sources.includes(source))) {
+    throw new Error('Định dạng hoặc phiên bản backup không được hỗ trợ.');
+  }
+  if (item.version === KNOWLEDGE_BACKUP_VERSION && item.includesHistory !== true) {
+    throw new Error('Backup streaming thiếu lịch sử phiên bản và rà soát.');
+  }
+  return item;
 }
 
 function line(value) {
@@ -179,7 +186,7 @@ export function createKnowledgeBackupStream(options) {
 }
 
 function makeRestoreId() {
-  return `restore-${Date.now().toString(36)}-${globalThis.crypto.randomUUID()}`;
+  return createUniqueId('restore');
 }
 
 function validVersionRecord(version) {
@@ -215,12 +222,8 @@ async function discardAfterRestoreFailure(restoreId, originalError) {
   try {
     await discardStagedKnowledgeRestore(restoreId);
   } catch (cleanupError) {
-    const originalMessage = originalError instanceof Error
-      ? originalError.message
-      : String(originalError);
-    const cleanupMessage = cleanupError instanceof Error
-      ? cleanupError.message
-      : String(cleanupError);
+    const originalMessage = formatErrorMessage(originalError, String(originalError));
+    const cleanupMessage = formatErrorMessage(cleanupError, String(cleanupError));
     throw new Error(
       `Khôi phục thất bại (${originalMessage}) và không thể dọn staging (${cleanupMessage}).`,
       { cause: cleanupError }
@@ -324,16 +327,7 @@ export async function stageKnowledgeRestore(file, { batchSize = 250 } = {}) {
       catch { throw new Error('Backup chứa dòng JSON không hợp lệ.'); }
 
       if (!header) {
-        if (item.type !== 'header' || item.format !== KNOWLEDGE_BACKUP_FORMAT ||
-          ![1, KNOWLEDGE_BACKUP_VERSION].includes(item.version) ||
-          !Array.isArray(item.sources) ||
-          SOURCES.some((source) => !item.sources.includes(source))) {
-          throw new Error('Định dạng hoặc phiên bản backup không được hỗ trợ.');
-        }
-        if (item.version === KNOWLEDGE_BACKUP_VERSION && item.includesHistory !== true) {
-          throw new Error('Backup streaming thiếu lịch sử phiên bản và rà soát.');
-        }
-        header = item;
+        header = validateStreamBackupHeader(item);
         continue;
       }
 
@@ -718,7 +712,7 @@ export async function restoreKnowledgeStreamToGeneration(file, {
   const pinnedGenerationId = currentCutover?.mode === 'generation' ? (currentPointer?.generationId || null) : null;
   const pinnedPointerRevision = pinnedGenerationId ? (currentPointer?.revision ?? null) : null;
 
-  const generationId = `gen-restore-${Date.now().toString(36)}-${globalThis.crypto?.randomUUID?.()?.slice(0, 8) || Math.random().toString(36).slice(2, 8)}`;
+  const generationId = createUniqueId('gen-restore');
   await lifecycle.createGeneration({
     generationId,
     parentGenerationId: pinnedGenerationId,
@@ -781,16 +775,7 @@ export async function restoreKnowledgeStreamToGeneration(file, {
       catch { throw new Error('Backup chứa dòng JSON không hợp lệ.'); }
 
       if (!header) {
-        if (item.type !== 'header' || item.format !== KNOWLEDGE_BACKUP_FORMAT ||
-          ![1, KNOWLEDGE_BACKUP_VERSION].includes(item.version) ||
-          !Array.isArray(item.sources) ||
-          SOURCES.some((source) => !item.sources.includes(source))) {
-          throw new Error('Định dạng hoặc phiên bản backup không được hỗ trợ.');
-        }
-        if (item.version === KNOWLEDGE_BACKUP_VERSION && item.includesHistory !== true) {
-          throw new Error('Backup streaming thiếu lịch sử phiên bản và rà soát.');
-        }
-        header = item;
+        header = validateStreamBackupHeader(item);
         continue;
       }
 
@@ -945,7 +930,7 @@ async function commitStagedRestoreToGeneration(database, restoreId, {
     throw new Error('Số lượng bản ghi trong staging không khớp với manifest.');
   }
 
-  const generationId = `gen-staged-${Date.now().toString(36)}-${globalThis.crypto?.randomUUID?.()?.slice(0, 8) || Math.random().toString(36).slice(2, 8)}`;
+  const generationId = createUniqueId('gen-staged');
   await lifecycle.createGeneration({
     generationId,
     parentGenerationId: pinnedGenerationId,

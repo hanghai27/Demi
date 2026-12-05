@@ -12,7 +12,9 @@ import {
   resolveKnowledgeExportConflicts,
   saveCustomKnowledge,
 } from '../../utils/chatStorage.js';
-import { normalizeText } from '../../utils/textNormalization.js';
+import { normalizeText, formatErrorMessage } from '../../utils/textNormalization.js';
+import { sha256Hex } from '../../infrastructure/database/legacyKnowledgeWriteBarrier.js';
+export { sha256Hex };
 
 export const KNOWLEDGE_PACK_SCHEMA_VERSION = 1;
 export const MAX_KNOWLEDGE_PACK_BYTES = 32 * 1024 * 1024;
@@ -49,15 +51,6 @@ function validateManifest(manifest) {
   return manifest;
 }
 
-export async function sha256Hex(buffer) {
-  if (!globalThis.crypto?.subtle) {
-    throw new Error('Trình duyệt không hỗ trợ Web Crypto để xác minh gói.');
-  }
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer);
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
-}
 
 export function parseKnowledgePackJsonl(text, manifest) {
   validateManifest(manifest);
@@ -192,9 +185,7 @@ export function createKnowledgeController({
         `Đã nhập ${importedEntries.length} mục và đồng bộ kho dữ liệu cục bộ${legacyMirrorSaved ? '' : ' (bản sao localStorage tương thích chưa cập nhật)'}; dùng Export Backup để bảo vệ dữ liệu.`
       );
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Lỗi không xác định.';
-      appendBotReply(`Không nhập được dữ liệu: ${message}`);
+      appendBotReply(`Không nhập được dữ liệu: ${formatErrorMessage(error)}`);
     } finally {
       input.value = '';
     }
@@ -229,7 +220,7 @@ export function createKnowledgeController({
       );
     } catch (error) {
       appendBotReply(
-        `Không cài được gói kiến thức: ${error instanceof Error ? error.message : 'Lỗi không xác định.'}`
+        `Không cài được gói kiến thức: ${formatErrorMessage(error)}`
       );
     } finally {
       setIsDataLoading(false);
@@ -310,9 +301,7 @@ export function createKnowledgeController({
         );
       }
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Lỗi không xác định.';
-      appendBotReply(`Không xuất được dữ liệu: ${message}`);
+      appendBotReply(`Không xuất được dữ liệu: ${formatErrorMessage(error)}`);
     }
   };
 

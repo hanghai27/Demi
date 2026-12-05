@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { extractKeywords, normalizeSearchText } from '../../utils/textNormalization.js';
+import {
+  extractKeywords,
+  formatErrorMessage,
+  normalizeSearchText,
+} from '../../utils/textNormalization.js';
 import { LLM_MODEL_CATALOG } from '../../engines/llm/modelCatalog.js';
 import {
   getAllLearnedKnowledge,
@@ -189,7 +193,7 @@ export default function LearningManager({
           nextCursor: null,
           hasMore: false,
           loading: false,
-          error: error instanceof Error ? error.message : 'Không tải được kiến thức.',
+          error: formatErrorMessage(error, 'Không tải được kiến thức.'),
         });
       });
 
@@ -223,7 +227,7 @@ export default function LearningManager({
         ? {
           ...current,
           loading: false,
-          error: error instanceof Error ? error.message : 'Không tải thêm được kiến thức.',
+          error: formatErrorMessage(error, 'Không tải thêm được kiến thức.'),
         }
         : current);
     }
@@ -294,12 +298,24 @@ export default function LearningManager({
     } catch (error) {
       setVersionErrors((current) => ({
         ...current,
-        [recordId]: error instanceof Error ? error.message : 'Không tải được lịch sử phiên bản.',
+        [recordId]: formatErrorMessage(error, 'Không tải được lịch sử phiên bản.'),
       }));
     } finally {
       setVersionLoading((current) => ({ ...current, [recordId]: false }));
     }
   };
+
+  useEffect(() => {
+    if (!onCancelExport) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onCancelExport();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [onCancelExport]);
 
   const resolveExport = () => {
     const choices = [...document.querySelectorAll('[data-conflict-index]')]
@@ -313,6 +329,9 @@ export default function LearningManager({
       role="dialog"
       aria-modal="true"
       aria-label="Quản lý kiến thức học được"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onCancelExport?.();
+      }}
     >
       <div className="demi-learning-panel flex h-full w-full max-w-2xl flex-col overflow-hidden shadow-2xl">
         <header className="flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--surface-panel)] px-4 py-3 sm:px-6 sm:py-4">
@@ -328,7 +347,7 @@ export default function LearningManager({
             type="button"
             onClick={onCancelExport}
             aria-label="Đóng"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
           >
             <X size={18} />
           </button>
@@ -336,7 +355,7 @@ export default function LearningManager({
 
         <nav
           aria-label="Các mục quản lý học tập"
-          className="flex gap-1.5 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface-main)] px-3 py-2.5 [scrollbar-width:none] sm:px-5 [&::-webkit-scrollbar]:hidden"
+          className="flex gap-1.5 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface-panel)]/45 px-3 py-2.5 [scrollbar-width:none] sm:px-5 [&::-webkit-scrollbar]:hidden"
         >
           {TABS.map(({ id, label, Icon }) => (
             <button
@@ -348,7 +367,7 @@ export default function LearningManager({
                 setEditing(null);
               }}
               className={
-                'flex min-h-10 min-w-[4.5rem] shrink-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors sm:px-3 sm:text-sm ' +
+                'flex min-h-10 min-w-[4.5rem] shrink-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:px-3 sm:text-sm ' +
                 (tab === id
                   ? 'border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
                   : 'border border-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]')
@@ -381,11 +400,11 @@ export default function LearningManager({
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {llmState.status === 'loaded' || llmState.status === 'generating' ? (
-                      <button type="button" onClick={onUnloadLLM} disabled={llmState.status === 'generating'} className="rounded-lg border border-[var(--accent-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] disabled:opacity-50">Giải phóng RAM</button>
+                      <button type="button" onClick={onUnloadLLM} disabled={llmState.status === 'generating'} className="rounded-lg border border-[var(--accent-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-50">Giải phóng RAM</button>
                     ) : (
-                      <button type="button" onClick={onLoadLLM} disabled={!onLoadLLM || ['loading', 'removing'].includes(llmState.status)} className="rounded-lg bg-[var(--accent-strong)] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50">{llmState.status === 'loading' ? 'Đang nạp…' : 'Nạp mô hình AI'}</button>
+                      <button type="button" onClick={onLoadLLM} disabled={!onLoadLLM || ['loading', 'removing'].includes(llmState.status)} className="rounded-lg bg-[var(--accent-strong)] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50">{llmState.status === 'loading' ? 'Đang nạp…' : 'Nạp mô hình AI'}</button>
                     )}
-                    <button type="button" onClick={() => { if (window.confirm('Gỡ cache Qwen3-0.6B cũ cùng mô hình hội thoại hiện tại? Mô hình tìm kiếm và kho kiến thức sẽ được giữ nguyên.')) onRemoveLLM?.(); }} disabled={!onRemoveLLM || ['loading', 'generating', 'removing'].includes(llmState.status)} className="rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-50">Gỡ model + cache Qwen3 cũ</button>
+                    <button type="button" onClick={() => { if (window.confirm('Gỡ cache Qwen3-0.6B cũ cùng mô hình hội thoại hiện tại? Mô hình tìm kiếm và kho kiến thức sẽ được giữ nguyên.')) onRemoveLLM?.(); }} disabled={!onRemoveLLM || ['loading', 'generating', 'removing'].includes(llmState.status)} className="rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-50">Gỡ model + cache Qwen3 cũ</button>
                   </div>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
@@ -418,7 +437,7 @@ export default function LearningManager({
                       type="button"
                       onClick={onInstallEmbeddingModel}
                       disabled={!onInstallEmbeddingModel || ['downloading', 'indexing', 'removing'].includes(embeddingState.status)}
-                      className="rounded-lg bg-[var(--accent-alt-strong)] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--accent-alt)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="rounded-lg bg-[var(--accent-alt-strong)] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--accent-alt)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-alt)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {embeddingState.status === 'ready'
                         ? 'Cập nhật / lập lại chỉ mục'
@@ -435,7 +454,7 @@ export default function LearningManager({
                         type="button"
                         onClick={removeEmbeddingModel}
                         disabled={!onRemoveEmbeddingModel}
-                        className="flex items-center gap-1 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+                        className="flex items-center gap-1 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Trash2 size={14} />
                         Gỡ mô hình
@@ -481,8 +500,8 @@ export default function LearningManager({
                 <StatCard label="Tổng lượt học" value={learningCount} />
               </div>
 
-              <label className="mb-3 flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] px-3 focus-within:border-[var(--accent)]">
-                <Search size={16} className="text-[var(--text-muted)]" />
+              <label className="demi-learning-card mb-3 flex items-center gap-2 rounded-xl border px-3 transition-colors focus-within:border-[var(--accent-border)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20">
+                <Search size={16} className="text-[var(--accent-light)]" />
                 <input
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
@@ -502,7 +521,7 @@ export default function LearningManager({
                   {filtered.map((item) => (
                     <article
                       key={item.id}
-                      className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-4"
+                      className="demi-learning-card rounded-xl border p-4"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -523,7 +542,7 @@ export default function LearningManager({
                             onClick={() => startEdit(item)}
                             title="Sửa"
                             aria-label={`Sửa: ${item.question}`}
-                            className="rounded-lg p-2 text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)]"
+                            className="rounded-lg p-2 text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                           >
                             <Pencil size={16} />
                           </button>
@@ -532,7 +551,7 @@ export default function LearningManager({
                             onClick={() => deleteItem(item.id)}
                             title="Xóa"
                             aria-label={`Xóa: ${item.question}`}
-                            className="rounded-lg p-2 text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)]"
+                            className="rounded-lg p-2 text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)]"
                           >
                             <Trash2 size={16} />
                           </button>
@@ -548,7 +567,7 @@ export default function LearningManager({
                               onChange={(event) => setQuestion(event.target.value)}
                               aria-label="Câu hỏi"
                               maxLength={500}
-                              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface-main)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface-main)] px-3 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
                             />
                           </label>
                           <label className="block">
@@ -559,21 +578,21 @@ export default function LearningManager({
                               aria-label="Câu trả lời"
                               maxLength={10000}
                               rows={4}
-                              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface-main)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface-main)] px-3 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
                             />
                           </label>
                           <div className="flex justify-end gap-2">
                             <button
                               type="button"
                               onClick={() => setEditing(null)}
-                              className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                              className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                             >
                               Hủy
                             </button>
                             <button
                               type="button"
                               onClick={saveEdit}
-                              className="rounded-lg bg-[var(--accent-strong)] px-3 py-2 text-sm font-semibold text-white hover:bg-[var(--accent)]"
+                              className="rounded-lg bg-[var(--accent-strong)] px-3 py-2 text-sm font-semibold text-white hover:bg-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                             >
                               Lưu thay đổi
                             </button>
@@ -585,7 +604,7 @@ export default function LearningManager({
                           type="button"
                           onClick={() => toggleVersions(item.id)}
                           disabled={!onLoadVersions || versionLoading[item.id]}
-                          className="rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                          className="rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-50"
                         >
                           {versionLoading[item.id]
                             ? 'Đang tải phiên bản…'
@@ -618,7 +637,7 @@ export default function LearningManager({
                                         }
                                       }
                                     }}
-                                    className="mt-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:brightness-110"
+                                    className="mt-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                                   >
                                     Khôi phục phiên bản này
                                   </button>
@@ -634,7 +653,7 @@ export default function LearningManager({
               )}
               {onLoadPage && pageHasMore && (
                 <div className="mt-4 flex justify-center">
-                  <button type="button" onClick={loadMore} disabled={pageLoading} className="rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] px-4 py-2 text-sm font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50">
+                  <button type="button" onClick={loadMore} disabled={pageLoading} className="rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] px-4 py-2 text-sm font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:opacity-50">
                     {pageLoading ? 'Đang tải...' : 'Tải thêm kiến thức'}
                   </button>
                 </div>
@@ -644,19 +663,19 @@ export default function LearningManager({
                 <button
                   type="button"
                   onClick={onExport}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-strong)] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--accent)]"
+                  className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-strong)] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                 >
                   <Download size={16} />
                   Export JSON
                 </button>
-                <button type="button" onClick={onExportBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:brightness-110">Export Backup</button>
-                <button type="button" onClick={onImportBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]">Import Backup</button>
-                <button type="button" onClick={onExportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--success-border)] bg-[var(--success-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--success)] transition-colors hover:brightness-110">Export Streaming</button>
-                <button type="button" onClick={onImportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--success-border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm font-semibold text-[var(--success)] transition-colors hover:bg-[var(--success-soft)]">Import Streaming</button>
+                <button type="button" onClick={onExportBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">Export Backup</button>
+                <button type="button" onClick={onImportBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">Import Backup</button>
+                <button type="button" onClick={onExportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--success-border)] bg-[var(--success-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--success)] transition-colors hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--success)]">Export Streaming</button>
+                <button type="button" onClick={onImportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--success-border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm font-semibold text-[var(--success)] transition-colors hover:bg-[var(--success-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--success)]">Import Streaming</button>
                 <button
                   type="button"
                   onClick={clearAll}
-                  className="inline-flex items-center gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)]"
+                  className="inline-flex items-center gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)]"
                 >
                   <Trash2 size={16} />
                   Xóa toàn bộ
@@ -668,7 +687,7 @@ export default function LearningManager({
           {tab === 'review' && (
             <div className="space-y-3">
               {reviewProposals.length ? reviewProposals.map((proposal) => (
-                <article key={proposal.proposalId} className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-4">
+                <article key={proposal.proposalId} className="demi-learning-card rounded-xl border p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-semibold text-[var(--text-primary)]">Đề xuất cập nhật knowledge</h3>
                     <span className="font-mono-num text-xs text-[var(--text-muted)]">{formatDate(proposal.createdAt)}</span>
@@ -692,14 +711,14 @@ export default function LearningManager({
                     <button
                       type="button"
                       onClick={() => onResolveReview?.(proposal.proposalId, 'reject')}
-                      className="rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                      className="rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                     >
                       Từ chối
                     </button>
                     <button
                       type="button"
                       onClick={() => onResolveReview?.(proposal.proposalId, 'accept')}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-strong)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent)]"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-strong)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                     >
                       <Check size={14} />
                       Chấp thuận phiên bản mới
@@ -716,7 +735,7 @@ export default function LearningManager({
                 unknown.map((item) => (
                   <article
                     key={getLegacyItemKey(item, 'unknown')}
-                    className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-4"
+                    className="demi-learning-card rounded-xl border p-4"
                   >
                     <p className="font-medium text-[var(--text-primary)]">{item.question}</p>
                     <p className="font-mono-num mt-1 text-xs text-[var(--text-muted)]">
@@ -741,7 +760,7 @@ export default function LearningManager({
                         onClearHistory?.();
                       }
                     }}
-                    className="inline-flex items-center gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                    className="inline-flex items-center gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)]"
                   >
                     <Trash2 size={14} />
                     Xóa toàn bộ lịch sử
@@ -752,7 +771,7 @@ export default function LearningManager({
                 history.map((item, index) => (
                   <article
                     key={getLegacyItemKey(item, 'history')}
-                    className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-4"
+                    className="demi-learning-card rounded-xl border p-4"
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2 text-xs font-semibold text-[var(--accent)]">
@@ -767,7 +786,7 @@ export default function LearningManager({
                             onDeleteHistoryEntry?.(index);
                           }
                         }}
-                        className="rounded-lg p-1.5 text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                        className="rounded-lg p-1.5 text-[var(--danger)] hover:bg-[var(--danger-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)]"
                         title="Xóa mục lịch sử"
                       >
                         <Trash2 size={15} />
@@ -787,7 +806,7 @@ export default function LearningManager({
                             onRestore(item.before);
                           }
                         }}
-                        className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:brightness-110"
+                        className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                       >
                         <RotateCcw size={13} />
                         Khôi phục trước thay đổi
@@ -886,8 +905,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     try {
       candidates = await getLearnedKnowledgeCandidates(parsed.question);
     } catch (error) {
-      appendBotReply('Không thể kiểm tra kiến thức trùng lặp: ' +
-        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      appendBotReply(`Không thể kiểm tra kiến thức trùng lặp: ${formatErrorMessage(error)}`);
       return;
     }
     const result = learnFromCommand(payload, candidates);
@@ -907,8 +925,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
         await refreshReviewProposals();
         appendBotReply('Đã tạo đề xuất rà soát vì nội dung gần trùng. Kiến thức hiện tại vẫn được giữ nguyên; hãy mở Quản lý học tập để chấp thuận hoặc từ chối.');
       } catch (error) {
-        appendBotReply('Không tạo được đề xuất rà soát: ' +
-          (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+        appendBotReply(`Không tạo được đề xuất rà soát: ${formatErrorMessage(error)}`);
       }
       return;
     }
@@ -917,10 +934,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     try {
       await saveLearnedKnowledgeRecord(result.entry);
     } catch (error) {
-      appendBotReply(
-        'Không lưu được kiến thức vào IndexedDB: ' +
-        (error instanceof Error ? error.message : 'Lỗi không xác định.')
-      );
+      appendBotReply(`Không lưu được kiến thức vào IndexedDB: ${formatErrorMessage(error)}`);
       return;
     }
 
@@ -986,8 +1000,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
       );
       return true;
     } catch (error) {
-      appendBotReply('Không thể xử lý đề xuất: ' +
-        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      appendBotReply(`Không thể xử lý đề xuất: ${formatErrorMessage(error)}`);
       return false;
     }
   };
@@ -1014,8 +1027,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
       }
       return true;
     } catch (error) {
-      appendBotReply('Không thể khôi phục phiên bản: ' +
-        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      appendBotReply(`Không thể khôi phục phiên bản: ${formatErrorMessage(error)}`);
       return false;
     }
   };
@@ -1031,8 +1043,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     try {
       await replaceAllLearnedKnowledge(restoredLearned);
     } catch (error) {
-      appendBotReply('Khôi phục localStorage thành công nhưng không đồng bộ được IndexedDB: ' +
-        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      appendBotReply(`Khôi phục localStorage thành công nhưng không đồng bộ được IndexedDB: ${formatErrorMessage(error)}`);
       return;
     }
     await refreshLearnedKnowledge();
@@ -1093,8 +1104,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     try {
       await saveLearnedKnowledgeRecord(nextEntry);
     } catch (error) {
-      appendBotReply('Không lưu được thay đổi vào IndexedDB: ' +
-        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      appendBotReply(`Không lưu được thay đổi vào IndexedDB: ${formatErrorMessage(error)}`);
       return false;
     }
     const legacyLearned = loadLearnedKnowledge();
@@ -1120,8 +1130,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     try {
       await removeLearnedKnowledgeRecord(id);
     } catch (error) {
-      appendBotReply('Không thể xóa kiến thức khỏi IndexedDB: ' +
-        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      appendBotReply(`Không thể xóa kiến thức khỏi IndexedDB: ${formatErrorMessage(error)}`);
       return;
     }
 
@@ -1142,8 +1151,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     try {
       await replaceAllLearnedKnowledge([]);
     } catch (error) {
-      appendBotReply('Không thể xóa kho kiến thức trong IndexedDB: ' +
-        (error instanceof Error ? error.message : 'Lỗi không xác định.'));
+      appendBotReply(`Không thể xóa kho kiến thức trong IndexedDB: ${formatErrorMessage(error)}`);
       return;
     }
 
@@ -1195,7 +1203,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
 
 function StatCard({ label, value }) {
   return (
-    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-3">
+    <div className="demi-learning-card rounded-xl border p-3">
       <p className="text-xs text-[var(--text-muted)]">{label}</p>
       <strong className="font-mono-num mt-1 block text-xl font-bold text-[var(--text-primary)]">{value}</strong>
     </div>
@@ -1224,7 +1232,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
 
       <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
         {EXPORT_STAT_LABELS.map(([label, key]) => (
-          <div key={key} className="rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] p-2">
+          <div key={key} className="demi-learning-card rounded-lg border p-2">
             <span className="block text-[var(--text-muted)]">{label}</span>
             <strong className="font-mono-num text-base text-[var(--text-primary)]">
               {review.stats[key] ?? 0}
@@ -1237,7 +1245,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
         {review.conflicts.map((conflict, conflictIndex) => (
           <div
             key={conflict.entry?.id || `${conflict.entry?.question || 'conflict'}-${conflict.reason || 'unknown'}`}
-            className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-3"
+            className="demi-learning-card rounded-xl border p-3"
           >
             <p className="text-xs font-semibold text-[var(--text-muted)]">
               {conflict.reason}
@@ -1256,7 +1264,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
               <select
                 data-conflict-index={conflictIndex}
                 defaultValue=""
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface-main)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface-main)] px-3 py-2 text-sm text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
               >
                 <option value="" disabled>
                   Chọn cách xử lý xung đột
@@ -1274,7 +1282,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
         <button
           type="button"
           onClick={onResolve}
-          className="inline-flex items-center gap-2 rounded-lg bg-amber-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-amber-600"
+          className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-strong)] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
         >
           <Check size={16} />
           Áp dụng và tải JSON
@@ -1282,7 +1290,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
         <button
           type="button"
           onClick={onCancel}
-          className="rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+          className="rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
         >
           Hủy Export
         </button>

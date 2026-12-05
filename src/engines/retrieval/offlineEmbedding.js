@@ -3,6 +3,10 @@ import {
   normalizeSearchText,
   normalizeText,
 } from '../../utils/textNormalization.js';
+import {
+  normalizeL2Vector,
+  selectTopVectorKeys,
+} from './pretrainedEmbeddingMath.js';
 
 const OFFLINE_EMBEDDING_DIMENSIONS = 128;
 
@@ -42,11 +46,7 @@ export function embedTextOffline(input, dimensions = OFFLINE_EMBEDDING_DIMENSION
     const sign = (hash & 0x80000000) === 0 ? 1 : -1;
     vector[slot] += sign * weight;
   }
-  let norm = 0;
-  for (const value of vector) norm += value * value;
-  norm = Math.sqrt(norm);
-  if (norm > 0) for (let index = 0; index < vector.length; index += 1) vector[index] /= norm;
-  return vector;
+  return normalizeL2Vector(vector);
 }
 
 export function cosineSimilarity(left, right) {
@@ -57,10 +57,5 @@ export function cosineSimilarity(left, right) {
 }
 
 export function getOfflineVectorKeys(input, count = 6) {
-  const vector = embedTextOffline(input);
-  return [...vector.keys()]
-    .sort((left, right) => Math.abs(vector[right]) - Math.abs(vector[left]) || left - right)
-    .slice(0, count)
-    .filter((index) => vector[index] !== 0)
-    .map((index) => index + ':' + (vector[index] < 0 ? '-' : '+'));
+  return selectTopVectorKeys(embedTextOffline(input), count);
 }

@@ -1,16 +1,26 @@
-import { normalizeSearchText, normalizeText } from '../../utils/textNormalization.js';
 import {
+  canonicalizeValue,
+  normalizeSearchText,
+  normalizeText,
+  uniqueTrimmedStrings,
+} from '../../utils/textNormalization.js';
+import {
+  abortIdbTransactionSafely,
   acquireLegacyKnowledgeWriteBarrier,
   checkStorageQuotaForBytes,
+  createUniqueId,
   GENERATION_CLEANUP_PREFIX,
   GENERATION_CUTOVER_KEY,
   GENERATION_JOURNAL_PREFIX,
   GENERATION_MIGRATION_PREFIX,
   getLegacyKnowledgeWriteRevision,
+  idbRequestResult,
+  idbTransactionResult,
   isReservedKnowledgeMetadataKey,
   LEGACY_KNOWLEDGE_DUAL_WRITE_KEY,
   releaseLegacyKnowledgeWriteBarrier,
   renewLegacyKnowledgeWriteBarrier,
+  sha256Hex,
 } from './legacyKnowledgeWriteBarrier.js';
 import {
   cosineSimilarity,
@@ -145,11 +155,7 @@ function requireNonEmptyString(value, field) {
 }
 
 function uniqueStrings(values, maxItems = Infinity) {
-  if (!Array.isArray(values)) return [];
-  return [...new Set(values
-    .filter((value) => typeof value === 'string')
-    .map((value) => value.trim())
-    .filter(Boolean))].slice(0, maxItems);
+  return uniqueTrimmedStrings(values, maxItems);
 }
 
 /**
@@ -243,11 +249,11 @@ const GENERATION_STORE_DEFINITIONS = Object.freeze([
     ],
   },
   ...[
-    [GENERATION_STORE_NAMES.tokens, 'token'],
-    [GENERATION_STORE_NAMES.aliases, 'alias'],
-    [GENERATION_STORE_NAMES.vectors, 'vectorKey'],
-    [GENERATION_STORE_NAMES.pretrainedVectors, 'pretrainedVectorKey'],
-  ].map(([name, valueField]) => ({
+    GENERATION_STORE_NAMES.tokens,
+    GENERATION_STORE_NAMES.aliases,
+    GENERATION_STORE_NAMES.vectors,
+    GENERATION_STORE_NAMES.pretrainedVectors,
+  ].map((name) => ({
     name,
     keyPath: ['generationId', 'value', 'source', 'recordId'],
     indexes: [
@@ -256,7 +262,6 @@ const GENERATION_STORE_DEFINITIONS = Object.freeze([
       ['generationValueSourceRecord', ['generationId', 'value', 'source', 'recordId']],
       ['record', 'recordKey'],
     ],
-    valueField,
   })),
   {
     name: GENERATION_STORE_NAMES.versions,
@@ -317,15 +322,12 @@ export function createGenerationStores({ database, transaction } = {}) {
 
 
 function generationTransactionResult(transaction) {
-  return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(
-      transaction.__generationError || transaction.error || new Error('Generation IndexedDB transaction aborted.')
-    );
-    transaction.onerror = () => reject(
-      transaction.__generationError || transaction.error || new Error('Generation IndexedDB transaction failed.')
-    );
-  });
+  return idbTransactionResult(
+    transaction,
+    '__generationError',
+    'Generation IndexedDB transaction aborted.',
+    'Generation IndexedDB transaction failed.',
+  );
 }
 
 function abortGenerationTransaction(transaction, message, code = null) {
@@ -334,33 +336,15 @@ function abortGenerationTransaction(transaction, message, code = null) {
     if (code) error.code = code;
     transaction.__generationError = error;
   }
-  try {
-    transaction.abort();
-  } catch (error) {
-    if (error?.name !== 'InvalidStateError') throw error;
-  }
+  abortIdbTransactionSafely(transaction);
 }
 
 function generationRequestResult(request) {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(
-      request.error || new Error('Generation IndexedDB request failed.')
-    );
-  });
+  return idbRequestResult(request, 'Generation IndexedDB request failed.');
 }
 
-async function generationSha256(value) {
-  if (!globalThis.crypto?.subtle) {
-    throw new Error('Web Crypto API is required to verify a generation checksum.');
-  }
-  const digest = await globalThis.crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(value),
-  );
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
+function generationSha256(value) {
+  return sha256Hex(value, 'Web Crypto API is required to verify a generation checksum.');
 }
 
 const GENERATION_CHECKSUM_BATCH_SIZE = 500;
@@ -530,10 +514,7 @@ const GENERATION_DERIVED_FIELDS = new Set([
 ]);
 
 function canonicalizeGenerationValue(value) {
-  if (Array.isArray(value)) return value.map(canonicalizeGenerationValue);
-  if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.keys(value).sort()
-    .map((key) => [key, canonicalizeGenerationValue(value[key])]));
+  return canonicalizeValue(value);
 }
 
 function generationRecordSnapshot(record) {
@@ -544,8 +525,7 @@ function generationRecordSnapshot(record) {
 }
 
 function generationVersionId() {
-  return globalThis.crypto?.randomUUID?.() ||
-    `generation-version-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return createUniqueId();
 }
 
 function generationNextVersionTimestamp(versions, now) {
@@ -3537,8 +3517,7 @@ export class GenerationKnowledgeRepository {
           versionsStore.put(base);
         }
 
-        const proposalId = `review-${globalThis.crypto?.randomUUID?.() ||
-          `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`;
+        const proposalId = createUniqueId('review');
         createdProposal = {
           proposalId,
           generationId: this.generationId,

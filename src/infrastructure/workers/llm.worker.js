@@ -5,6 +5,7 @@ import {
   LLM_CONTEXT_MESSAGE_LIMIT,
   LLM_SYSTEM_PROMPT,
 } from '../../engines/llm/modelCatalog.js';
+import { formatErrorMessage } from '../../utils/textNormalization.js';
 
 let transformersPromise = null;
 let transformersModule = null;
@@ -227,7 +228,7 @@ async function checkStorage(modelId, options, cached = false) {
       supported: true,
       known: false,
       sufficient: true,
-      warning: error instanceof Error ? error.message : 'Không thể ước lượng dung lượng.',
+      warning: formatErrorMessage(error, 'Không thể ước lượng dung lượng.'),
     };
   }
 }
@@ -405,7 +406,6 @@ async function generate(requestId, payload) {
     const transformers = transformersModule || await getTransformers();
     const {
       InterruptableStoppingCriteria,
-      ModelRegistry,
       StoppingCriteriaList,
       TextStreamer,
     } = transformers;
@@ -489,7 +489,7 @@ async function generate(requestId, payload) {
         activeDtype = null;
         throw new Error(
           'WebGPU inference thất bại; WASM fallback cũng không tải được: ' +
-          (fallbackError instanceof Error ? fallbackError.message : String(fallbackError)),
+          formatErrorMessage(fallbackError, String(fallbackError)),
           { cause: fallbackError }
         );
       }
@@ -615,7 +615,7 @@ self.addEventListener('message', async (event) => {
     send(requestId, {
       type: 'error',
       code: error?.code || 'WORKER_REQUEST_FAILED',
-      error: error instanceof Error ? error.message : 'LLM Worker gặp lỗi.',
+      error: formatErrorMessage(error, 'LLM Worker gặp lỗi.'),
     });
   }
 });

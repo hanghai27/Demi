@@ -17,7 +17,10 @@ async function getTransformers() {
 const PRETRAINED_EMBEDDING_MODEL =
   'onnx-community/granite-embedding-97m-multilingual-r2-ONNX';
 const PRETRAINED_EMBEDDING_DTYPE = 'q8';
-import { PRETRAINED_EMBEDDING_DIMENSIONS } from './pretrainedEmbeddingMath.js';
+import {
+  PRETRAINED_EMBEDDING_DIMENSIONS,
+  normalizeL2Vector,
+} from './pretrainedEmbeddingMath.js';
 export {
   PRETRAINED_EMBEDDING_DIMENSIONS,
   PRETRAINED_EMBEDDING_VERSION,
@@ -26,12 +29,8 @@ export {
   cosineQuantizedEmbedding,
 } from './pretrainedEmbeddingMath.js';
 
-
-
 let extractorPromise = null;
 let cacheCheckPromise = null;
-
-
 
 async function createExtractor({ onProgress } = {}) {
   const { pipeline } = await getTransformers();
@@ -87,14 +86,10 @@ export async function embedTextsPretrained(texts, { allowDownload = false, onPro
     for (let item = 0; item < dimension; item += 1) {
       vector[item] = data[index * stride + item];
     }
-    let norm = 0;
-    for (const value of vector) norm += value * value;
-    norm = Math.sqrt(norm);
-    if (!Number.isFinite(norm) || norm === 0) {
-      throw new Error('Mô hình embedding trả về vector rỗng hoặc không hữu hạn.');
-    }
-    for (let item = 0; item < dimension; item += 1) vector[item] /= norm;
-    return vector;
+    return normalizeL2Vector(
+      vector,
+      'Mô hình embedding trả về vector rỗng hoặc không hữu hạn.'
+    );
   });
 }
 

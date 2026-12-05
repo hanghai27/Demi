@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createLLMClient } from '../../infrastructure/workers/workerClients.js';
 import { DEFAULT_LLM_MODEL, DEFAULT_LLM_MODEL_ID, LLM_IDLE_UNLOAD_MS } from '../../engines/llm/modelCatalog.js';
-
-function getErrorMessage(error, fallback) {
-  return error instanceof Error ? error.message : fallback;
-}
+import { formatErrorMessage } from '../../utils/textNormalization.js';
 
 export function useModelRuntime({ searchClientRef }) {
   const [embeddingState, setEmbeddingState] = useState({
@@ -117,7 +114,7 @@ export function useModelRuntime({ searchClientRef }) {
         ...current,
         status: 'error',
         progress: null,
-        error: getErrorMessage(error, 'Không thể nạp mô hình AI.'),
+        error: formatErrorMessage(error, 'Không thể nạp mô hình AI.'),
       }));
     }
   }, [scheduleLLMIdleUnload]);
@@ -134,7 +131,7 @@ export function useModelRuntime({ searchClientRef }) {
       setLLMState((current) => ({
         ...current,
         status: 'error',
-        error: getErrorMessage(error, 'Không thể giải phóng mô hình.'),
+        error: formatErrorMessage(error, 'Không thể giải phóng mô hình.'),
       }));
     }
   }, [clearLLMIdleUnload, invalidateLLMGeneration]);
@@ -161,7 +158,7 @@ export function useModelRuntime({ searchClientRef }) {
       setLLMState((current) => ({
         ...current,
         status: 'error',
-        error: getErrorMessage(error, 'Không thể gỡ dữ liệu mô hình.'),
+        error: formatErrorMessage(error, 'Không thể gỡ dữ liệu mô hình.'),
       }));
     }
   }, [clearLLMIdleUnload, invalidateLLMGeneration]);
@@ -187,7 +184,7 @@ export function useModelRuntime({ searchClientRef }) {
       setEmbeddingState({
         status: 'error',
         progress: null,
-        error: getErrorMessage(error, 'Không thể cài đặt mô hình embedding.'),
+        error: formatErrorMessage(error, 'Không thể cài đặt mô hình embedding.'),
       });
     }
   }, [searchClientRef]);
@@ -205,7 +202,7 @@ export function useModelRuntime({ searchClientRef }) {
       setEmbeddingState({
         status: 'error',
         progress: null,
-        error: getErrorMessage(error, 'Không thể gỡ mô hình embedding.'),
+        error: formatErrorMessage(error, 'Không thể gỡ mô hình embedding.'),
       });
     } finally {
       client.dispose();

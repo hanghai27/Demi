@@ -2,27 +2,28 @@
 
 :root {
   color-scheme: dark;
-  --app-bg: #07080d;
-  --surface: #0b0c14;
-  --surface-sidebar: #0a0b12;
-  --surface-main: #0f111b;
-  --surface-panel: #141726;
-  --surface-raised: #1a1e31;
-  --surface-hover: #21263d;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --text-primary: #f4f5fb;
-  --text-secondary: #b4b9cf;
-  --text-muted: #7c829e;
-  --accent: #8266ff;
-  --accent-strong: #6140eb;
-  --accent-hover: #5332dc;
-  --accent-soft: rgba(124, 92, 255, 0.15);
-  --accent-border: rgba(145, 119, 255, 0.34);
-  --accent-alt: #63b3f5;
-  --accent-alt-strong: #3b93de;
-  --accent-alt-soft: rgba(99, 179, 245, 0.14);
-  --accent-alt-border: rgba(99, 179, 245, 0.28);
+  --app-bg: #030712;
+  --surface: #060d1f;
+  --surface-sidebar: #070f24;
+  --surface-main: #09142c;
+  --surface-panel: #0e1b36;
+  --surface-raised: #14264a;
+  --surface-hover: #1b325e;
+  --border: rgba(148, 197, 255, 0.10);
+  --border-strong: rgba(148, 197, 255, 0.22);
+  --text-primary: #f1f6ff;
+  --text-secondary: #b6c7e6;
+  --text-muted: #7c93ba;
+  --accent: #3b82f6;
+  --accent-light: #60a5fa;
+  --accent-strong: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --accent-border: rgba(96, 165, 250, 0.36);
+  --accent-alt: #38bdf8;
+  --accent-alt-strong: #0284c7;
+  --accent-alt-soft: rgba(56, 189, 248, 0.14);
+  --accent-alt-border: rgba(56, 189, 248, 0.30);
   --warning: #fbbf24;
   --warning-soft: rgba(245, 158, 11, 0.13);
   --warning-border: rgba(251, 191, 36, 0.28);
@@ -36,23 +37,24 @@
 
 [data-theme='light'] {
   color-scheme: light;
-  --app-bg: #eef1f7;
-  --surface: #f5f7fb;
-  --surface-sidebar: #f6f7fb;
+  --app-bg: #e7effe;
+  --surface: #f2f6ff;
+  --surface-sidebar: #f4f8ff;
   --surface-main: #ffffff;
   --surface-panel: #ffffff;
-  --surface-raised: #f0f3f9;
-  --surface-hover: #e6ebf4;
-  --border: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.18);
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --accent: #4f46e5;
-  --accent-strong: #4338ca;
-  --accent-hover: #3730a3;
-  --accent-soft: rgba(79, 70, 229, 0.09);
-  --accent-border: rgba(79, 70, 229, 0.24);
+  --surface-raised: #eef4ff;
+  --surface-hover: #e1ecff;
+  --border: rgba(15, 38, 76, 0.09);
+  --border-strong: rgba(15, 38, 76, 0.18);
+  --text-primary: #0b1730;
+  --text-secondary: #3b4f73;
+  --text-muted: #64799e;
+  --accent: #2563eb;
+  --accent-light: #3b82f6;
+  --accent-strong: #1d4ed8;
+  --accent-hover: #1e40af;
+  --accent-soft: rgba(37, 99, 235, 0.09);
+  --accent-border: rgba(37, 99, 235, 0.24);
   --accent-alt: #0284c7;
   --accent-alt-strong: #0369a1;
   --accent-alt-soft: rgba(2, 132, 199, 0.09);
@@ -98,152 +100,266 @@
 .demi-shell {
   position: relative;
   isolation: isolate;
-  background: var(--app-bg);
+  background:
+    radial-gradient(ellipse 65% 45% at 10% 0%, rgba(37, 99, 235, 0.16), transparent 65%),
+    radial-gradient(ellipse 55% 45% at 92% 100%, rgba(14, 165, 233, 0.14), transparent 65%),
+    var(--app-bg);
   color: var(--text-primary);
 }
 
+[data-theme='light'] .demi-shell {
+  background:
+    radial-gradient(ellipse 60% 45% at 15% 0%, rgba(59, 130, 246, 0.10), transparent 65%),
+    var(--app-bg);
+}
+
 .demi-sidebar {
-  background: var(--surface-sidebar);
+  background: transparent;
 }
 
 .demi-sidebar-content {
   background:
-    radial-gradient(ellipse 90% 35% at 15% 0%, rgba(124, 92, 255, 0.08), transparent 65%),
-    var(--surface-sidebar);
+    radial-gradient(ellipse 100% 42% at 20% 0%, rgba(59, 130, 246, 0.13), transparent 68%),
+    linear-gradient(180deg, rgba(10, 20, 44, 0.94) 0%, rgba(6, 13, 30, 0.98) 100%);
   color: var(--text-primary);
 }
 
 [data-theme='light'] .demi-sidebar-content {
-  background: var(--surface-sidebar);
+  background:
+    radial-gradient(ellipse 100% 40% at 20% 0%, rgba(59, 130, 246, 0.08), transparent 68%),
+    var(--surface-sidebar);
 }
 
 .demi-new-chat-btn {
-  background: linear-gradient(135deg, var(--accent-strong) 0%, #4b2fd6 100%);
+  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 55%, #1d4ed8 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    0 8px 22px rgba(79, 54, 214, 0.28);
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 10px 26px rgba(37, 99, 235, 0.36);
 }
 
 .demi-new-chat-btn:hover {
-  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
+  background: linear-gradient(135deg, #60a5fa 0%, #3b82f6 55%, #2563eb 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 12px 30px rgba(59, 130, 246, 0.45);
   transform: translateY(-1px);
+}
+
+.demi-sidebar-card {
+  background:
+    radial-gradient(ellipse 120% 90% at 80% 0%, rgba(56, 189, 248, 0.14), transparent 70%),
+    linear-gradient(160deg, rgba(16, 33, 66, 0.88) 0%, rgba(10, 22, 46, 0.94) 100%);
+  box-shadow: inset 0 1px 0 rgba(191, 219, 254, 0.10);
+}
+
+[data-theme='light'] .demi-sidebar-card {
+  background:
+    radial-gradient(ellipse 120% 90% at 80% 0%, rgba(37, 99, 235, 0.08), transparent 70%),
+    #ffffff;
+  box-shadow: 0 4px 14px rgba(15, 38, 76, 0.05);
 }
 
 .demi-main-frame {
   position: relative;
   min-width: 0;
   background:
-    radial-gradient(ellipse 72% 48% at 50% 6%, rgba(114, 88, 255, 0.16), transparent 66%),
-    radial-gradient(ellipse 46% 36% at 50% 62%, rgba(78, 96, 210, 0.09), transparent 72%),
-    var(--surface-main);
+    radial-gradient(circle at 22% 18%, rgba(191, 219, 254, 0.14) 1px, transparent 1.5px),
+    radial-gradient(circle at 78% 24%, rgba(147, 197, 253, 0.12) 1px, transparent 1.5px),
+    radial-gradient(circle at 64% 44%, rgba(186, 230, 253, 0.10) 1px, transparent 1.5px),
+    radial-gradient(circle at 32% 58%, rgba(147, 197, 253, 0.10) 1px, transparent 1.5px),
+    radial-gradient(ellipse 76% 52% at 50% 8%, rgba(37, 99, 235, 0.24), transparent 68%),
+    radial-gradient(ellipse 58% 42% at 50% 72%, rgba(14, 165, 233, 0.16), transparent 72%),
+    linear-gradient(180deg, #0b1733 0%, #071024 56%, #091632 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(191, 219, 254, 0.14),
+    0 24px 60px rgba(2, 6, 23, 0.55);
 }
 
 [data-theme='light'] .demi-main-frame {
   background:
-    radial-gradient(ellipse 70% 44% at 50% 0%, rgba(79, 70, 229, 0.06), transparent 64%),
+    radial-gradient(ellipse 72% 46% at 50% 0%, rgba(37, 99, 235, 0.08), transparent 66%),
+    radial-gradient(ellipse 54% 38% at 50% 82%, rgba(14, 165, 233, 0.06), transparent 72%),
     var(--surface-main);
+  box-shadow: 0 12px 36px rgba(15, 38, 76, 0.06);
 }
 
 .demi-topbar {
   position: relative;
   z-index: 20;
-  background: color-mix(in srgb, var(--surface-main) 78%, transparent);
-  backdrop-filter: blur(16px);
+  background: color-mix(in srgb, var(--surface-main) 68%, transparent);
+  backdrop-filter: blur(18px);
 }
 
 .demi-welcome-stage {
-  width: min(100%, 780px);
+  width: min(100%, 820px);
+}
+
+.demi-orb-halo {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.demi-orb-halo::before {
+  content: "";
+  position: absolute;
+  inset: -18px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.42) 0%, rgba(56, 189, 248, 0.16) 48%, transparent 74%);
+  filter: blur(14px);
+  pointer-events: none;
 }
 
 .demi-orb-ring {
   position: relative;
+  animation: demiOrbBreath 5.5s ease-in-out infinite;
   box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.14),
-    0 12px 36px rgba(108, 76, 246, 0.34);
+    0 0 0 1px rgba(191, 219, 254, 0.28),
+    0 0 36px rgba(59, 130, 246, 0.48),
+    inset 0 2px 6px rgba(255, 255, 255, 0.35);
+}
+
+[data-theme='light'] .demi-orb-halo::before {
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.24) 0%, rgba(56, 189, 248, 0.12) 52%, transparent 74%);
 }
 
 [data-theme='light'] .demi-orb-ring {
   box-shadow:
-    0 0 0 1px rgba(79, 70, 229, 0.16),
-    0 12px 30px rgba(79, 70, 229, 0.18);
+    0 0 0 1px rgba(37, 99, 235, 0.22),
+    0 14px 34px rgba(37, 99, 235, 0.24);
 }
 
 .demi-prompt-card {
-  border-color: var(--border);
-  background: rgba(255, 255, 255, 0.032);
-  backdrop-filter: blur(10px);
+  border-color: rgba(147, 197, 253, 0.14);
+  background: linear-gradient(180deg, rgba(19, 36, 72, 0.62) 0%, rgba(12, 24, 52, 0.56) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(191, 219, 254, 0.10),
+    0 8px 24px rgba(2, 8, 24, 0.24);
+  backdrop-filter: blur(14px);
 }
 
 .demi-prompt-card:hover:not(:disabled) {
-  border-color: var(--accent-border);
-  background: rgba(124, 92, 255, 0.085);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24);
+  border-color: rgba(96, 165, 250, 0.45);
+  background: linear-gradient(180deg, rgba(29, 58, 114, 0.72) 0%, rgba(17, 36, 76, 0.68) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(219, 234, 254, 0.18),
+    0 16px 34px rgba(15, 52, 130, 0.32);
 }
 
 [data-theme='light'] .demi-prompt-card {
-  background: var(--surface-panel);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 4px 16px rgba(15, 38, 76, 0.05);
 }
 
 [data-theme='light'] .demi-prompt-card:hover:not(:disabled) {
   border-color: var(--accent-border);
-  background: #f8f8ff;
-  box-shadow: 0 10px 24px rgba(79, 70, 229, 0.10);
+  background: #f5f9ff;
+  box-shadow: 0 12px 26px rgba(37, 99, 235, 0.12);
 }
 
 .demi-composer {
-  border-color: var(--border-strong);
-  background: color-mix(in srgb, var(--surface-panel) 88%, transparent);
+  border-color: rgba(147, 197, 253, 0.20);
+  background: linear-gradient(180deg, rgba(18, 34, 68, 0.82) 0%, rgba(12, 23, 48, 0.90) 100%);
   box-shadow:
-    0 16px 40px rgba(0, 0, 0, 0.26),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(16px);
+    0 18px 44px rgba(2, 8, 24, 0.42),
+    inset 0 1px 0 rgba(191, 219, 254, 0.12);
+  backdrop-filter: blur(18px);
 }
 
 [data-theme='light'] .demi-composer {
+  border-color: var(--border-strong);
   background: var(--surface-panel);
-  box-shadow: 0 8px 26px rgba(15, 23, 42, 0.07);
+  box-shadow: 0 10px 30px rgba(15, 38, 76, 0.08);
 }
 
 .demi-send-button {
-  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
-  box-shadow: 0 6px 16px rgba(97, 64, 235, 0.34);
+  background: linear-gradient(135deg, #60a5fa 0%, #3b82f6 45%, #2563eb 100%);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 8px 20px rgba(37, 99, 235, 0.40);
 }
 
 .demi-send-button:hover:not(:disabled) {
   filter: brightness(1.08);
   transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    0 10px 24px rgba(59, 130, 246, 0.50);
+}
+
+.demi-send-button:disabled {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+  box-shadow: none;
+  cursor: not-allowed;
+  transform: none;
+  filter: none;
 }
 
 .demi-message-assistant {
-  border-color: var(--border);
-  background: rgba(255, 255, 255, 0.035);
+  border-color: rgba(147, 197, 253, 0.14);
+  background: rgba(15, 29, 58, 0.68);
+  box-shadow: inset 0 1px 0 rgba(191, 219, 254, 0.06);
 }
 
 [data-theme='light'] .demi-message-assistant {
+  border-color: var(--border);
   background: var(--surface-raised);
+  box-shadow: none;
 }
 
 .demi-message-user {
-  background: linear-gradient(135deg, var(--accent-strong) 0%, #4b2fd6 100%);
-  box-shadow: 0 8px 22px rgba(75, 47, 214, 0.28);
+  background: linear-gradient(135deg, #3b82f6 0%, #2563eb 55%, #1d4ed8 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 10px 26px rgba(37, 99, 235, 0.34);
 }
 
 .demi-learning-overlay {
-  background: rgba(4, 5, 10, 0.72);
+  background: rgba(3, 7, 18, 0.76);
   backdrop-filter: blur(12px);
 }
 
+[data-theme='light'] .demi-learning-overlay {
+  background: rgba(15, 38, 76, 0.36);
+}
+
 .demi-learning-panel {
-  border-left: 1px solid var(--border);
-  background: var(--surface-main);
+  border-left: 1px solid var(--border-strong);
+  background:
+    radial-gradient(ellipse 90% 34% at 70% 0%, rgba(37, 99, 235, 0.16), transparent 68%),
+    linear-gradient(180deg, #0b1733 0%, #071024 100%);
   color: var(--text-primary);
-  box-shadow: -24px 0 80px rgba(0, 0, 0, 0.42);
+  box-shadow: -24px 0 80px rgba(2, 6, 23, 0.56);
+}
+
+[data-theme='light'] .demi-learning-panel {
+  background:
+    radial-gradient(ellipse 90% 34% at 70% 0%, rgba(37, 99, 235, 0.06), transparent 68%),
+    var(--surface-main);
+  box-shadow: -20px 0 60px rgba(15, 38, 76, 0.14);
 }
 
 .demi-learning-panel header {
-  background: var(--surface-panel);
+  background: color-mix(in srgb, var(--surface-panel) 84%, transparent);
   border-color: var(--border);
+  backdrop-filter: blur(16px);
+}
+
+.demi-learning-card {
+  border-color: rgba(147, 197, 253, 0.14);
+  background: linear-gradient(180deg, rgba(16, 33, 66, 0.72) 0%, rgba(11, 22, 48, 0.72) 100%);
+  box-shadow: inset 0 1px 0 rgba(191, 219, 254, 0.08);
+}
+
+[data-theme='light'] .demi-learning-card {
+  border-color: var(--border);
+  background: var(--surface-panel);
+  box-shadow: 0 2px 10px rgba(15, 38, 76, 0.04);
 }
 
 .chat-scroll::-webkit-scrollbar { width: 6px; }
@@ -255,6 +371,12 @@
 .typing-dot:nth-child(2) { animation-delay: 0.16s; }
 .typing-dot:nth-child(3) { animation-delay: 0.32s; }
 .typing-caret { animation: caretPulse 0.9s steps(2, start) infinite; }
+
+@keyframes demiOrbBreath {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-2px) scale(1.03); }
+}
+
 @keyframes typingBounce {
   0%, 80%, 100% { transform: translateY(0); opacity: 0.45; }
   40% { transform: translateY(-4px); opacity: 1; }
