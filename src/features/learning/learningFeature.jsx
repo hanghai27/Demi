@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { normalizeSearchText } from '../../utils/textNormalization.js';
+import { extractKeywords, normalizeSearchText } from '../../utils/textNormalization.js';
 import { LLM_MODEL_CATALOG } from '../../engines/llm/modelCatalog.js';
 import {
   getAllLearnedKnowledge,
@@ -29,9 +29,12 @@ import {
   saveLearnedKnowledge,
   saveLearningSettings,
 } from '../../utils/chatStorage.js';
-import { calculateSimilarity } from '../../engines/retrieval/chatbotEngine.js';
-import { learnFromCommand, validateLearnedKnowledge } from '../../engines/learning/learningEngine.js';
-import { extractKeywords } from '../../utils/textNormalization.js';
+import {
+  findNearDuplicateKnowledge,
+  learnFromCommand,
+  parseLearnCommandPayload,
+  validateLearnedKnowledge,
+} from '../../engines/learning/learningEngine.js';
 import {
   BookOpen,
   Check,
@@ -306,26 +309,26 @@ export default function LearningManager({
 
   return (
     <section
-      className="demi-learning-overlay fixed inset-0 z-[60] flex items-stretch justify-end bg-slate-950/50"
+      className="demi-learning-overlay fixed inset-0 z-[60] flex items-stretch justify-end"
       role="dialog"
       aria-modal="true"
       aria-label="Quản lý kiến thức học được"
     >
-      <div className="demi-learning-panel flex h-full w-full max-w-2xl flex-col overflow-hidden bg-[var(--surface-raised)] shadow-2xl">
-        <header className="flex shrink-0 items-center justify-between border-b bg-[var(--surface-panel)] px-4 py-3 sm:px-5 sm:py-4">
+      <div className="demi-learning-panel flex h-full w-full max-w-2xl flex-col overflow-hidden shadow-2xl">
+        <header className="flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--surface-panel)] px-4 py-3 sm:px-6 sm:py-4">
           <div>
-            <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+            <h2 className="font-display text-lg font-bold tracking-tight text-[var(--text-primary)]">
               Quản lý học tập
             </h2>
             <p className="text-xs text-[var(--text-muted)]">
-              Dữ liệu lưu cục bộ trên trình duyệt
+              Kho kiến thức, mô hình AI và sao lưu cục bộ trên thiết bị
             </p>
           </div>
           <button
             type="button"
             onClick={onCancelExport}
             aria-label="Đóng"
-            className="rounded-lg p-2 hover:bg-[var(--surface)]"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
           >
             <X size={18} />
           </button>
@@ -333,7 +336,7 @@ export default function LearningManager({
 
         <nav
           aria-label="Các mục quản lý học tập"
-          className="flex gap-1 overflow-x-auto border-b bg-[var(--surface-panel)] p-2 [scrollbar-width:none] sm:gap-2 sm:p-3 [&::-webkit-scrollbar]:hidden"
+          className="flex gap-1.5 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface-main)] px-3 py-2.5 [scrollbar-width:none] sm:px-5 [&::-webkit-scrollbar]:hidden"
         >
           {TABS.map(({ id, label, Icon }) => (
             <button
@@ -345,15 +348,15 @@ export default function LearningManager({
                 setEditing(null);
               }}
               className={
-                'flex min-h-11 min-w-[4.5rem] shrink-0 flex-1 items-center justify-center gap-1 rounded-lg px-2 py-2 text-xs font-semibold sm:gap-2 sm:px-3 sm:text-sm ' +
+                'flex min-h-10 min-w-[4.5rem] shrink-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors sm:px-3 sm:text-sm ' +
                 (tab === id
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--surface)]')
+                  ? 'border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                  : 'border border-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]')
               }
             >
-              <Icon size={16} className="shrink-0" />
-              {label}
-              <span className="shrink-0 rounded-full bg-[var(--surface)] px-1.5 text-[10px] sm:px-2 sm:text-xs">
+              <Icon size={15} className="shrink-0" />
+              <span>{label}</span>
+              <span className="font-mono-num shrink-0 text-[11px] opacity-75">
                 {id === 'knowledge'
                   ? (learnedTotal ?? learned.length)
                   : id === 'review'
@@ -366,23 +369,23 @@ export default function LearningManager({
           ))}
         </nav>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-5">
+        <div className="chat-scroll min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6">
           {tab === 'knowledge' && (
             <>
-              <section className="mb-4 rounded-xl border border-[var(--accent-alt-border)] bg-[var(--accent-alt-soft)] p-3" aria-label="Quản lý mô hình AI sinh văn bản">
+              <section className="mb-4 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-4" aria-label="Quản lý mô hình AI sinh văn bản">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
                     <h3 className="text-sm font-semibold text-[var(--text-primary)]">Mô hình AI hội thoại</h3>
                     <p className="mt-1 text-xs text-[var(--text-secondary)]">{LLM_MODEL_CATALOG[0].label} · sinh câu trả lời · WebGPU hoặc WASM</p>
-                    <p className="mt-1 text-[11px] text-[var(--text-muted)]">{LLM_MODEL_CATALOG[0].description} Model chỉ được nạp khi bạn yêu cầu. Gỡ model không xóa kho kiến thức hay mô hình tìm kiếm.</p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">{LLM_MODEL_CATALOG[0].description} Model chỉ được nạp khi bạn yêu cầu. Gỡ model không xóa kho kiến thức hay mô hình tìm kiếm.</p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {llmState.status === 'loaded' || llmState.status === 'generating' ? (
-                      <button type="button" onClick={onUnloadLLM} disabled={llmState.status === 'generating'} className="rounded-lg border border-[var(--accent-alt-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--accent-alt)] hover:bg-violet-100 disabled:opacity-50">Giải phóng RAM</button>
+                      <button type="button" onClick={onUnloadLLM} disabled={llmState.status === 'generating'} className="rounded-lg border border-[var(--accent-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] disabled:opacity-50">Giải phóng RAM</button>
                     ) : (
-                      <button type="button" onClick={onLoadLLM} disabled={!onLoadLLM || ['loading', 'removing'].includes(llmState.status)} className="rounded-lg bg-[var(--accent-alt)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-alt-strong)] disabled:cursor-not-allowed disabled:opacity-50">{llmState.status === 'loading' ? 'Đang nạp…' : 'Nạp mô hình AI'}</button>
+                      <button type="button" onClick={onLoadLLM} disabled={!onLoadLLM || ['loading', 'removing'].includes(llmState.status)} className="rounded-lg bg-[var(--accent-strong)] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50">{llmState.status === 'loading' ? 'Đang nạp…' : 'Nạp mô hình AI'}</button>
                     )}
-                    <button type="button" onClick={() => { if (window.confirm('Gỡ cache Qwen3-0.6B cũ cùng mô hình hội thoại hiện tại? Mô hình tìm kiếm và kho kiến thức sẽ được giữ nguyên.')) onRemoveLLM?.(); }} disabled={!onRemoveLLM || ['loading', 'generating', 'removing'].includes(llmState.status)} className="rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-50">Gỡ model + cache Qwen3 cũ</button>
+                    <button type="button" onClick={() => { if (window.confirm('Gỡ cache Qwen3-0.6B cũ cùng mô hình hội thoại hiện tại? Mô hình tìm kiếm và kho kiến thức sẽ được giữ nguyên.')) onRemoveLLM?.(); }} disabled={!onRemoveLLM || ['loading', 'generating', 'removing'].includes(llmState.status)} className="rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-50">Gỡ model + cache Qwen3 cũ</button>
                   </div>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
@@ -395,14 +398,14 @@ export default function LearningManager({
                   <div className="mt-3">
                     <div className="mb-1 flex justify-between text-xs text-[var(--text-secondary)]">
                       <span>{llmState.progress.status || 'Đang xử lý model'}</span>
-                      <span>{Number.isFinite(llmState.progress.progress) ? Math.round(llmState.progress.progress) + '%' : '…'}</span>
+                      <span className="font-mono-num">{Number.isFinite(llmState.progress.progress) ? Math.round(llmState.progress.progress) + '%' : '…'}</span>
                     </div>
-                    {Number.isFinite(llmState.progress.progress) && <div className="h-2 overflow-hidden rounded-full bg-violet-100"><div className="h-full rounded-full bg-[var(--accent-alt)]" style={{ width: Math.max(0, Math.min(100, llmState.progress.progress)) + '%' }} /></div>}
+                    {Number.isFinite(llmState.progress.progress) && <div className="h-2 overflow-hidden rounded-full bg-[var(--surface-panel)]"><div className="h-full rounded-full bg-[var(--accent)]" style={{ width: Math.max(0, Math.min(100, llmState.progress.progress)) + '%' }} /></div>}
                   </div>
                 )}
                 {llmState.error && <p role="alert" className="mt-2 text-xs text-[var(--danger)]">{llmState.error}</p>}
               </section>
-              <div className="mb-4 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3">
+              <div className="mb-4 rounded-xl border border-[var(--accent-alt-border)] bg-[var(--accent-alt-soft)] p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="text-sm font-semibold text-[var(--text-primary)]">Mô hình tìm kiếm ngữ nghĩa</h3>
@@ -415,7 +418,7 @@ export default function LearningManager({
                       type="button"
                       onClick={onInstallEmbeddingModel}
                       disabled={!onInstallEmbeddingModel || ['downloading', 'indexing', 'removing'].includes(embeddingState.status)}
-                      className="rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-strong)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="rounded-lg bg-[var(--accent-alt-strong)] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--accent-alt)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {embeddingState.status === 'ready'
                         ? 'Cập nhật / lập lại chỉ mục'
@@ -432,7 +435,7 @@ export default function LearningManager({
                         type="button"
                         onClick={removeEmbeddingModel}
                         disabled={!onRemoveEmbeddingModel}
-                        className="flex items-center gap-1 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+                        className="flex items-center gap-1 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Trash2 size={14} />
                         Gỡ mô hình
@@ -444,20 +447,20 @@ export default function LearningManager({
                   <div className="mt-3">
                     <div className="mb-1 flex justify-between text-xs text-[var(--text-secondary)]">
                       <span>Đang tải tài nguyên mô hình</span>
-                      <span>{Math.round(embeddingState.progress.progress)}%</span>
+                      <span className="font-mono-num">{Math.round(embeddingState.progress.progress)}%</span>
                     </div>
-                    <div className="h-2 overflow-hidden rounded-full bg-[var(--accent-soft)]">
-                      <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: Math.max(0, Math.min(100, embeddingState.progress.progress)) + '%' }} />
+                    <div className="h-2 overflow-hidden rounded-full bg-[var(--surface-panel)]">
+                      <div className="h-full rounded-full bg-[var(--accent-alt)]" style={{ width: Math.max(0, Math.min(100, embeddingState.progress.progress)) + '%' }} />
                     </div>
                   </div>
                 )}
                 {embeddingState.progress?.stage === 'index' && (
-                  <p className="mt-2 text-xs text-[var(--text-secondary)]">
+                  <p className="font-mono-num mt-2 text-xs text-[var(--text-secondary)]">
                     Đã lập chỉ mục {embeddingState.progress.processed.toLocaleString('vi-VN')} / {embeddingState.progress.total.toLocaleString('vi-VN')} bản ghi
                   </p>
                 )}
                 {embeddingState.progress?.stage === 'remove-index' && (
-                  <p className="mt-2 text-xs text-[var(--text-secondary)]">
+                  <p className="font-mono-num mt-2 text-xs text-[var(--text-secondary)]">
                     Đang gỡ chỉ mục {embeddingState.progress.processed.toLocaleString('vi-VN')} / {embeddingState.progress.total.toLocaleString('vi-VN')} bản ghi
                   </p>
                 )}
@@ -471,21 +474,21 @@ export default function LearningManager({
                 )}
               </div>
 
-              <div className="mb-4 grid grid-cols-2 gap-3">
+              <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <StatCard label="Kiến thức gốc" value={originalCount} />
                 <StatCard label="Đã học" value={learnedTotal ?? learned.length} />
                 <StatCard label="Câu hỏi chưa biết" value={unknown.length} />
                 <StatCard label="Tổng lượt học" value={learningCount} />
               </div>
 
-              <label className="mb-3 flex items-center gap-2 rounded-xl border bg-[var(--surface-panel)] px-3">
+              <label className="mb-3 flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] px-3 focus-within:border-[var(--accent)]">
                 <Search size={16} className="text-[var(--text-muted)]" />
                 <input
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder="Tìm câu hỏi, câu trả lời, từ khóa..."
                   aria-label="Tìm kiếm kiến thức"
-                  className="h-10 min-w-0 flex-1 text-sm outline-none"
+                  className="h-10 min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
                 />
               </label>
 
@@ -499,7 +502,7 @@ export default function LearningManager({
                   {filtered.map((item) => (
                     <article
                       key={item.id}
-                      className="rounded-xl border bg-[var(--surface-panel)] p-4"
+                      className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-4"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -520,7 +523,7 @@ export default function LearningManager({
                             onClick={() => startEdit(item)}
                             title="Sửa"
                             aria-label={`Sửa: ${item.question}`}
-                            className="rounded-lg p-2 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                            className="rounded-lg p-2 text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)]"
                           >
                             <Pencil size={16} />
                           </button>
@@ -529,7 +532,7 @@ export default function LearningManager({
                             onClick={() => deleteItem(item.id)}
                             title="Xóa"
                             aria-label={`Xóa: ${item.question}`}
-                            className="rounded-lg p-2 text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                            className="rounded-lg p-2 text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)]"
                           >
                             <Trash2 size={16} />
                           </button>
@@ -537,7 +540,7 @@ export default function LearningManager({
                       </div>
 
                       {editing === item.id && (
-                        <div className="mt-3 space-y-2 border-t pt-3">
+                        <div className="mt-3 space-y-2 border-t border-[var(--border)] pt-3">
                           <label className="block">
                             <span className="sr-only">Câu hỏi</span>
                             <input
@@ -545,7 +548,7 @@ export default function LearningManager({
                               onChange={(event) => setQuestion(event.target.value)}
                               aria-label="Câu hỏi"
                               maxLength={500}
-                              className="w-full rounded-lg border px-3 py-2 text-sm"
+                              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface-main)] px-3 py-2 text-sm text-[var(--text-primary)]"
                             />
                           </label>
                           <label className="block">
@@ -556,33 +559,33 @@ export default function LearningManager({
                               aria-label="Câu trả lời"
                               maxLength={10000}
                               rows={4}
-                              className="w-full rounded-lg border px-3 py-2 text-sm"
+                              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface-main)] px-3 py-2 text-sm text-[var(--text-primary)]"
                             />
                           </label>
                           <div className="flex justify-end gap-2">
                             <button
                               type="button"
                               onClick={() => setEditing(null)}
-                              className="rounded-lg px-3 py-2 text-sm"
+                              className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
                             >
                               Hủy
                             </button>
                             <button
                               type="button"
                               onClick={saveEdit}
-                              className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-semibold text-white"
+                              className="rounded-lg bg-[var(--accent-strong)] px-3 py-2 text-sm font-semibold text-white hover:bg-[var(--accent)]"
                             >
                               Lưu thay đổi
                             </button>
                           </div>
                         </div>
                       )}
-                      <div className="mt-3 border-t pt-3">
+                      <div className="mt-3 border-t border-[var(--border)] pt-3">
                         <button
                           type="button"
                           onClick={() => toggleVersions(item.id)}
                           disabled={!onLoadVersions || versionLoading[item.id]}
-                          className="rounded-lg border px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] disabled:opacity-50"
+                          className="rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] disabled:opacity-50"
                         >
                           {versionLoading[item.id]
                             ? 'Đang tải phiên bản…'
@@ -594,14 +597,14 @@ export default function LearningManager({
                         {versionRecords[item.id] && (
                           <ol className="mt-3 space-y-2">
                             {versionRecords[item.id].map((version) => (
-                              <li key={version.versionId} className="rounded-lg bg-[var(--surface-raised)] p-3">
+                              <li key={version.versionId} className="rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] p-3">
                                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                                   <span className="font-semibold text-[var(--text-secondary)]">
                                     {version.status === 'active' ? 'Phiên bản hiện hành' : 'Phiên bản cũ'}
                                   </span>
-                                  <time className="text-[var(--text-muted)]">{formatDate(version.createdAt)}</time>
+                                  <time className="font-mono-num text-[var(--text-muted)]">{formatDate(version.createdAt)}</time>
                                 </div>
-                                <p className="mt-2 text-sm font-medium">{version.content.question}</p>
+                                <p className="mt-2 text-sm font-medium text-[var(--text-primary)]">{version.content.question}</p>
                                 <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--text-secondary)]">{version.content.answer}</p>
                                 {version.status !== 'active' && onRestoreVersion && (
                                   <button
@@ -615,7 +618,7 @@ export default function LearningManager({
                                         }
                                       }
                                     }}
-                                    className="mt-2 rounded-lg border px-3 py-1.5 text-xs font-semibold text-[var(--accent)]"
+                                    className="mt-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:brightness-110"
                                   >
                                     Khôi phục phiên bản này
                                   </button>
@@ -631,7 +634,7 @@ export default function LearningManager({
               )}
               {onLoadPage && pageHasMore && (
                 <div className="mt-4 flex justify-center">
-                  <button type="button" onClick={loadMore} disabled={pageLoading} className="rounded-lg border bg-[var(--surface-panel)] px-4 py-2 text-sm font-semibold text-[var(--text-secondary)] disabled:opacity-50">
+                  <button type="button" onClick={loadMore} disabled={pageLoading} className="rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] px-4 py-2 text-sm font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50">
                     {pageLoading ? 'Đang tải...' : 'Tải thêm kiến thức'}
                   </button>
                 </div>
@@ -641,19 +644,19 @@ export default function LearningManager({
                 <button
                   type="button"
                   onClick={onExport}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-strong)] px-4 py-2.5 text-sm font-semibold text-white"
+                  className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent-strong)] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--accent)]"
                 >
                   <Download size={16} />
                   Export JSON
                 </button>
-                <button type="button" onClick={onExportBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--accent)]">Export Backup</button>
-                <button type="button" onClick={onImportBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-border)] px-4 py-2.5 text-sm font-semibold text-[var(--accent)]">Import Backup</button>
-                <button type="button" onClick={onExportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-semibold text-emerald-800">Export Streaming</button>
-                <button type="button" onClick={onImportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 px-4 py-2.5 text-sm font-semibold text-emerald-800">Import Streaming</button>
+                <button type="button" onClick={onExportBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--text-primary)] transition-colors hover:brightness-110">Export Backup</button>
+                <button type="button" onClick={onImportBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]">Import Backup</button>
+                <button type="button" onClick={onExportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--success-border)] bg-[var(--success-soft)] px-4 py-2.5 text-sm font-semibold text-[var(--success)] transition-colors hover:brightness-110">Export Streaming</button>
+                <button type="button" onClick={onImportStreamingBackup} className="inline-flex items-center gap-2 rounded-lg border border-[var(--success-border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm font-semibold text-[var(--success)] transition-colors hover:bg-[var(--success-soft)]">Import Streaming</button>
                 <button
                   type="button"
                   onClick={clearAll}
-                  className="inline-flex items-center gap-2 rounded-lg border border-[var(--danger-border)] px-4 py-2.5 text-sm font-semibold text-[var(--danger)]"
+                  className="inline-flex items-center gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)]"
                 >
                   <Trash2 size={16} />
                   Xóa toàn bộ
@@ -665,23 +668,23 @@ export default function LearningManager({
           {tab === 'review' && (
             <div className="space-y-3">
               {reviewProposals.length ? reviewProposals.map((proposal) => (
-                <article key={proposal.proposalId} className="rounded-xl border bg-[var(--surface-panel)] p-4">
+                <article key={proposal.proposalId} className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-semibold text-[var(--text-primary)]">Đề xuất cập nhật knowledge</h3>
-                    <span className="text-xs text-[var(--text-muted)]">{formatDate(proposal.createdAt)}</span>
+                    <span className="font-mono-num text-xs text-[var(--text-muted)]">{formatDate(proposal.createdAt)}</span>
                   </div>
-                  <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  <p className="font-mono-num mt-1 text-xs text-[var(--text-muted)]">
                     Mức tương đồng: {Number.isFinite(proposal.similarity) ? Math.round(proposal.similarity * 100) + '%' : 'chưa xác định'}
                   </p>
                   <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                    <section className="rounded-lg bg-[var(--surface-raised)] p-3">
-                      <h4 className="text-xs font-bold uppercase text-[var(--text-muted)]">Đang lưu</h4>
-                      <p className="mt-2 text-sm font-semibold">{proposal.originalRecord.question}</p>
+                    <section className="rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] p-3">
+                      <h4 className="text-xs font-semibold text-[var(--text-muted)]">Đang lưu</h4>
+                      <p className="mt-2 text-sm font-semibold text-[var(--text-primary)]">{proposal.originalRecord.question}</p>
                       <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--text-secondary)]">{proposal.originalRecord.answer}</p>
                     </section>
                     <section className="rounded-lg border border-[var(--warning-border)] bg-[var(--warning-soft)] p-3">
-                      <h4 className="text-xs font-bold uppercase text-[var(--warning)]">Đề xuất</h4>
-                      <p className="mt-2 text-sm font-semibold">{proposal.proposedRecord.question}</p>
+                      <h4 className="text-xs font-semibold text-[var(--warning)]">Đề xuất</h4>
+                      <p className="mt-2 text-sm font-semibold text-[var(--text-primary)]">{proposal.proposedRecord.question}</p>
                       <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--text-secondary)]">{proposal.proposedRecord.answer}</p>
                     </section>
                   </div>
@@ -689,14 +692,14 @@ export default function LearningManager({
                     <button
                       type="button"
                       onClick={() => onResolveReview?.(proposal.proposalId, 'reject')}
-                      className="rounded-lg border px-3 py-2 text-xs font-semibold text-[var(--text-secondary)]"
+                      className="rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
                     >
                       Từ chối
                     </button>
                     <button
                       type="button"
                       onClick={() => onResolveReview?.(proposal.proposalId, 'accept')}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-strong)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent)]"
                     >
                       <Check size={14} />
                       Chấp thuận phiên bản mới
@@ -713,10 +716,10 @@ export default function LearningManager({
                 unknown.map((item) => (
                   <article
                     key={getLegacyItemKey(item, 'unknown')}
-                    className="rounded-xl border bg-[var(--surface-panel)] p-4"
+                    className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-4"
                   >
                     <p className="font-medium text-[var(--text-primary)]">{item.question}</p>
-                    <p className="mt-1 text-xs text-[var(--text-muted)]">
+                    <p className="font-mono-num mt-1 text-xs text-[var(--text-muted)]">
                       {formatDate(item.createdAt)}
                     </p>
                   </article>
@@ -738,7 +741,7 @@ export default function LearningManager({
                         onClearHistory?.();
                       }
                     }}
-                    className="inline-flex items-center gap-2 rounded-lg border border-[var(--danger-border)] px-3 py-2 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                    className="inline-flex items-center gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)]"
                   >
                     <Trash2 size={14} />
                     Xóa toàn bộ lịch sử
@@ -749,7 +752,7 @@ export default function LearningManager({
                 history.map((item, index) => (
                   <article
                     key={getLegacyItemKey(item, 'history')}
-                    className="rounded-xl border bg-[var(--surface-panel)] p-4"
+                    className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-4"
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2 text-xs font-semibold text-[var(--accent)]">
@@ -773,7 +776,7 @@ export default function LearningManager({
                     <p className="mt-1 text-sm text-[var(--text-primary)]">
                       {item.question || item.id || 'Thay đổi dữ liệu'}
                     </p>
-                    <p className="mt-1 text-xs text-[var(--text-muted)]">
+                    <p className="font-mono-num mt-1 text-xs text-[var(--text-muted)]">
                       {formatDate(item.at)}
                     </p>
                     {item.before && (
@@ -784,7 +787,7 @@ export default function LearningManager({
                             onRestore(item.before);
                           }
                         }}
-                        className="mt-2 inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-semibold text-[var(--accent)]"
+                        className="mt-2 inline-flex items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:brightness-110"
                       >
                         <RotateCcw size={13} />
                         Khôi phục trước thay đổi
@@ -864,24 +867,24 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     setLearningCount(getStoredLearningCount());
   };
 
+  const commitLearningMirrorAndHistory = async ({ action, id, question, before, mirrorEntries }) => {
+    const legacyMirrorSaved = saveLearnedKnowledge(mirrorEntries);
+    await refreshLearnedKnowledge();
+    const historySaved = recordLearningHistory({ action, id, question, before });
+    setLearningHistory(loadLearningHistory());
+    return { legacyMirrorSaved, historySaved };
+  };
+
   const handleLearnCommand = async (payload) => {
-    const rawPayload = String(payload ?? '');
-    const separatorIndex = rawPayload.indexOf('|');
-    if (separatorIndex < 1) {
-      appendBotReply(learnFromCommand(payload, []).error);
-      return;
-    }
-    const question = rawPayload.slice(0, separatorIndex).trim();
-    const answer = rawPayload.slice(separatorIndex + 1).trim();
-    const validation = validateLearnedKnowledge({ question, answer });
-    if (!validation.valid) {
-      appendBotReply(validation.error);
+    const parsed = parseLearnCommandPayload(payload);
+    if (!parsed.ok) {
+      appendBotReply(parsed.error);
       return;
     }
 
     let candidates;
     try {
-      candidates = await getLearnedKnowledgeCandidates(question);
+      candidates = await getLearnedKnowledgeCandidates(parsed.question);
     } catch (error) {
       appendBotReply('Không thể kiểm tra kiến thức trùng lặp: ' +
         (error instanceof Error ? error.message : 'Lỗi không xác định.'));
@@ -922,23 +925,19 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     }
 
     const legacyLearned = loadLearnedKnowledge();
-    const nextLearned = [result.entry, ...legacyLearned.filter((item) => item.id !== result.entry.id)];
-    const legacyMirrorSaved = saveLearnedKnowledge(nextLearned);
-    await refreshLearnedKnowledge();
-    const currentLearningCount = getStoredLearningCount();
-    const nextLearningCount = currentLearningCount + 1;
+    const { legacyMirrorSaved, historySaved } = await commitLearningMirrorAndHistory({
+      action: 'learn',
+      id: result.entry.id,
+      question: result.entry.question,
+      before,
+      mirrorEntries: [result.entry, ...legacyLearned.filter((item) => item.id !== result.entry.id)],
+    });
+    const nextLearningCount = getStoredLearningCount() + 1;
     const countSaved = saveLearningSettings({
       ...loadLearningSettings(),
       learningCount: nextLearningCount,
     });
     setLearningCount(nextLearningCount);
-    const historySaved = recordLearningHistory({
-      action: 'learn',
-      id: result.entry.id,
-      question: result.entry.question,
-      before,
-    });
-    setLearningHistory(loadLearningHistory());
     const successMessage = 'Đã học câu hỏi mới thành công! Kiến thức được sử dụng ngay.';
     const persistenceWarnings = [];
     if (!legacyMirrorSaved) persistenceWarnings.push('bản sao tương thích localStorage chưa cập nhật');
@@ -970,20 +969,18 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
       }
 
       const nextLearned = await getAllLearnedKnowledge();
-      const mirrorSaved = saveLearnedKnowledge(nextLearned);
-      await refreshLearnedKnowledge();
-      const historySaved = recordLearningHistory({
+      const { legacyMirrorSaved, historySaved } = await commitLearningMirrorAndHistory({
         action: 'update',
         id: result.record.id,
         question: result.record.question,
         before,
+        mirrorEntries: nextLearned,
       });
-      setLearningHistory(loadLearningHistory());
       const nextLearningCount = learningCount + 1;
       saveLearningSettings({ ...loadLearningSettings(), learningCount: nextLearningCount });
       setLearningCount(nextLearningCount);
       appendBotReply(
-        mirrorSaved && historySaved
+        legacyMirrorSaved && historySaved
           ? 'Đã chấp thuận đề xuất. Phiên bản cũ vẫn được giữ trong lịch sử.'
           : 'Đã chấp thuận và lưu phiên bản mới. Một bản sao tương thích hoặc lịch sử thao tác chưa được cập nhật.'
       );
@@ -1005,16 +1002,14 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
         updatedAt: new Date().toISOString(),
       });
       const nextLearned = await getAllLearnedKnowledge();
-      const mirrorSaved = saveLearnedKnowledge(nextLearned);
-      await refreshLearnedKnowledge();
-      const historySaved = recordLearningHistory({
+      const { legacyMirrorSaved, historySaved } = await commitLearningMirrorAndHistory({
         action: 'restore',
         id: version.recordId,
         question: version.content.question,
         before,
+        mirrorEntries: nextLearned,
       });
-      setLearningHistory(loadLearningHistory());
-      if (!mirrorSaved || !historySaved) {
+      if (!legacyMirrorSaved || !historySaved) {
         appendBotReply('Đã khôi phục thành phiên bản mới; một bản sao tương thích hoặc lịch sử thao tác chưa được cập nhật.');
       }
       return true;
@@ -1042,7 +1037,6 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     }
     await refreshLearnedKnowledge();
     setUnknownQuestions(loadUnknownQuestions());
-    setLearningHistory(loadLearningHistory());
     recordLearningHistory({
       action: 'restore',
       question: 'Khôi phục bản sao lưu học tập',
@@ -1082,10 +1076,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     const updatedEntry = await getLearnedKnowledgeRecord(id);
     if (!updatedEntry) return false;
     const candidates = await getLearnedKnowledgeCandidates(question);
-    const duplicate = candidates.find((item) =>
-      item.id !== id &&
-      calculateSimilarity(question, item.question) >= 0.58
-    );
+    const duplicate = findNearDuplicateKnowledge(question, candidates, { excludeId: id })?.item;
     if (duplicate) {
       appendBotReply(`Câu hỏi này gần trùng với kiến thức “${duplicate.question}”. Hãy chỉnh sửa mục đã có để tránh tạo hai câu trả lời cạnh tranh.`);
       return false;
@@ -1110,10 +1101,13 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     const nextLearned = legacyLearned.some((item) => item.id === id)
       ? legacyLearned.map((item) => item.id === id ? nextEntry : item)
       : [...legacyLearned, nextEntry];
-    const legacyMirrorSaved = saveLearnedKnowledge(nextLearned);
-    await refreshLearnedKnowledge();
-    const historySaved = recordLearningHistory({ action: 'edit', id, question, before });
-    setLearningHistory(loadLearningHistory());
+    const { legacyMirrorSaved, historySaved } = await commitLearningMirrorAndHistory({
+      action: 'edit',
+      id,
+      question,
+      before,
+      mirrorEntries: nextLearned,
+    });
     if (!legacyMirrorSaved) appendBotReply('Đã lưu kiến thức trong IndexedDB nhưng bản sao tương thích localStorage chưa cập nhật.');
     if (!historySaved) appendBotReply('Đã lưu kiến thức nhưng không ghi được lịch sử thao tác.');
     return true;
@@ -1132,15 +1126,13 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
     }
 
     const remainingLearned = loadLearnedKnowledge().filter((entry) => entry.id !== id);
-    const legacyMirrorSaved = saveLearnedKnowledge(remainingLearned);
-    await refreshLearnedKnowledge();
-    const historySaved = recordLearningHistory({
+    const { legacyMirrorSaved, historySaved } = await commitLearningMirrorAndHistory({
       action: 'delete',
       id,
       question: item?.question,
       before,
+      mirrorEntries: remainingLearned,
     });
-    setLearningHistory(loadLearningHistory());
     if (!legacyMirrorSaved) appendBotReply('Đã xóa kiến thức trong IndexedDB nhưng bản sao tương thích localStorage chưa cập nhật.');
     if (!historySaved) appendBotReply('Đã xóa kiến thức nhưng không ghi được lịch sử thao tác.');
   };
@@ -1203,9 +1195,9 @@ export function useLearningManagement({ appendBotReply, clearExportReview }) {
 
 function StatCard({ label, value }) {
   return (
-    <div className="rounded-xl border bg-[var(--surface-panel)] p-3">
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-3">
       <p className="text-xs text-[var(--text-muted)]">{label}</p>
-      <strong className="text-2xl text-[var(--text-primary)]">{value}</strong>
+      <strong className="font-mono-num mt-1 block text-xl font-bold text-[var(--text-primary)]">{value}</strong>
     </div>
   );
 }
@@ -1220,9 +1212,9 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
   return (
     <section
       aria-label="Giải quyết xung đột Export"
-      className="mt-5 rounded-2xl border-2 border-[var(--warning-border)] bg-[var(--warning-soft)] p-4"
+      className="mt-5 rounded-2xl border border-[var(--warning-border)] bg-[var(--warning-soft)] p-4"
     >
-      <h3 className="font-bold text-amber-950">
+      <h3 className="font-bold text-[var(--text-primary)]">
         Kiểm tra xung đột trước khi Export
       </h3>
       <p className="mt-1 text-xs text-[var(--warning)]">
@@ -1232,9 +1224,9 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
 
       <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
         {EXPORT_STAT_LABELS.map(([label, key]) => (
-          <div key={key} className="rounded-lg bg-[var(--surface-panel)] p-2">
+          <div key={key} className="rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] p-2">
             <span className="block text-[var(--text-muted)]">{label}</span>
-            <strong className="text-base text-[var(--text-primary)]">
+            <strong className="font-mono-num text-base text-[var(--text-primary)]">
               {review.stats[key] ?? 0}
             </strong>
           </div>
@@ -1245,12 +1237,12 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
         {review.conflicts.map((conflict, conflictIndex) => (
           <div
             key={conflict.entry?.id || `${conflict.entry?.question || 'conflict'}-${conflict.reason || 'unknown'}`}
-            className="rounded-xl border bg-[var(--surface-panel)] p-3"
+            className="rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-3"
           >
             <p className="text-xs font-semibold text-[var(--text-muted)]">
               {conflict.reason}
             </p>
-            <p className="mt-2 text-sm font-semibold">
+            <p className="mt-2 text-sm font-semibold text-[var(--text-primary)]">
               {conflict.entry?.question || '(Câu hỏi rỗng)'}
             </p>
             <p className="mt-1 text-xs text-[var(--text-secondary)]">
@@ -1264,7 +1256,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
               <select
                 data-conflict-index={conflictIndex}
                 defaultValue=""
-                className="w-full rounded-lg border px-3 py-2 text-sm"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--surface-main)] px-3 py-2 text-sm text-[var(--text-primary)]"
               >
                 <option value="" disabled>
                   Chọn cách xử lý xung đột
@@ -1282,7 +1274,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
         <button
           type="button"
           onClick={onResolve}
-          className="inline-flex items-center gap-2 rounded-lg bg-amber-700 px-4 py-2.5 text-sm font-semibold text-white"
+          className="inline-flex items-center gap-2 rounded-lg bg-amber-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-amber-600"
         >
           <Check size={16} />
           Áp dụng và tải JSON
@@ -1290,7 +1282,7 @@ function ExportConflictReview({ review, onResolve, onCancel }) {
         <button
           type="button"
           onClick={onCancel}
-          className="rounded-lg border px-4 py-2.5 text-sm"
+          className="rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] px-4 py-2.5 text-sm text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
         >
           Hủy Export
         </button>

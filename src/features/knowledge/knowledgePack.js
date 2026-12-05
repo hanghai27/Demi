@@ -157,8 +157,6 @@ export async function installKnowledgePack({ manifest, file }) {
   };
 }
 
-const MAX_IMPORT_SIZE_BYTES = 32 * 1024 * 1024;
-
 export function createKnowledgeController({
   knowledgeData,
   baseDataSignature,
@@ -175,7 +173,7 @@ export function createKnowledgeController({
     if (!file) return;
 
     try {
-      if (file.size > MAX_IMPORT_SIZE_BYTES) {
+      if (file.size > MAX_KNOWLEDGE_PACK_BYTES) {
         throw new Error('Tệp vượt quá giới hạn 32 MB.');
       }
 
@@ -255,6 +253,12 @@ export function createKnowledgeController({
     ];
   };
 
+  const confirmAndDownloadExport = (data, confirmMessage) => {
+    if (!window.confirm(confirmMessage)) return false;
+    downloadJsonFile(data, 'demi-knowledge.json');
+    return true;
+  };
+
   const exportKnowledge = async () => {
     const entries = await getExportEntries();
     const report = createKnowledgeExportReport(knowledgeData, entries);
@@ -273,13 +277,10 @@ export function createKnowledgeController({
       conflicts,
       total,
     } = report.stats;
-    const confirmed = window.confirm(
+    return confirmAndDownloadExport(
+      report.data,
       `Thống kê Export\n- Bản ghi gốc: ${original}\n- Bản ghi đã học: ${learned}\n- Bản ghi mới: ${added}\n- Bản ghi trùng đã xử lý: ${duplicates}\n- Xung đột: ${conflicts}\n- Tổng sau hợp nhất: ${total}\n\nBạn muốn tiếp tục tải JSON?`
     );
-    if (!confirmed) return false;
-
-    downloadJsonFile(report.data, 'demi-knowledge.json');
-    return true;
   };
 
   const resolveExport = async (choices) => {
@@ -292,12 +293,11 @@ export function createKnowledgeController({
     }
 
     const { original, learned, added, duplicates, skipped, total } = report.stats;
-    const confirmed = window.confirm(
+    if (!confirmAndDownloadExport(
+      report.data,
       `Đã xử lý xung đột.\nBản ghi gốc: ${original} · Đã học: ${learned} · Mới: ${added} · Trùng: ${duplicates} · Bỏ qua: ${skipped} · Tổng: ${total}\nTải demi-knowledge.json?`
-    );
-    if (!confirmed) return;
+    )) return;
 
-    downloadJsonFile(report.data, 'demi-knowledge.json');
     setExportReview(null);
     setShowLearningManager(false);
   };

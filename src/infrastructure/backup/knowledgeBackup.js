@@ -11,7 +11,6 @@ import {
   normalizeKnowledgeRecord,
   openKnowledgeDatabase,
   requestResult,
-  setGenerationCutoverConfig,
   transactionResult,
 } from '../database/knowledgeDatabase.js';
 import {
@@ -21,6 +20,7 @@ import {
 } from '../database/generationIndexing.js';
 import {
   GENERATION_CLEANUP_PREFIX,
+  GENERATION_MIGRATION_PREFIX,
   LEGACY_KNOWLEDGE_DUAL_WRITE_KEY,
   checkStorageQuotaForBytes,
   createLegacyKnowledgeWriteTransaction,
@@ -581,7 +581,29 @@ export async function discardStagedKnowledgeRestore(restoreId) {
   return true;
 }
 
+async function readUnreplacedSourceBatch(database, source, afterId, limit = 200) {
+  const transaction = database.transaction(KNOWLEDGE_STORE, 'readonly');
+  const completed = transactionResult(transaction);
+  const store = transaction.objectStore(KNOWLEDGE_STORE);
+  const range = IDBKeyRange.bound(
+    afterId === null ? [source, ''] : [source, afterId],
+    [source, '\uffff'],
+    afterId !== null,
+    false,
+  );
+  const records = await requestResult(store.getAll(range, limit + 1));
+  await completed;
+  const hasMore = records.length > limit;
+  const pageRecords = hasMore ? records.slice(0, limit) : records;
+  return {
+    records: pageRecords,
+    nextCursor: hasMore ? pageRecords.at(-1)?.id ?? null : null,
+    hasMore,
+  };
+}
+
 async function preserveUnreplacedSourcesAndLocalHistory({
+  database,
   repo,
   replaceSources,
   sourceCounts,
@@ -592,13 +614,21 @@ async function preserveUnreplacedSourcesAndLocalHistory({
   const pinOpts = pinnedGenerationId
     ? { expectedGenerationId: pinnedGenerationId, expectedPointerRevision: pinnedPointerRevision }
     : { bypassGenerationRouting: true };
+  const pinnedRepo = pinnedGenerationId
+    ? new GenerationKnowledgeRepository(database, pinnedGenerationId, {
+        metadataStore: KNOWLEDGE_METADATA_STORE,
+        expectedPointerRevision: pinnedPointerRevision,
+      })
+    : null;
 
   let preservedRecords = 0;
   for (const source of SOURCES) {
     if (replaceSources.includes(source)) continue;
     let afterId = null;
     while (true) {
-      const page = await getKnowledgePage({ source, afterId, limit: 200, ...pinOpts });
+      const page = pinnedRepo
+        ? await pinnedRepo.getPage({ source, afterId, limit: 200, approvedOnly: false })
+        : await readUnreplacedSourceBatch(database, source, afterId, 200);
       if (page.records.length) {
         const res = await repo.putRecords(page.records, {
           source,
@@ -827,6 +857,7 @@ export async function restoreKnowledgeStreamToGeneration(file, {
     await flushBatches();
 
     const preserved = await preserveUnreplacedSourcesAndLocalHistory({
+      database,
       repo,
       replaceSources,
       sourceCounts: expectedSourceCounts,
@@ -844,29 +875,21 @@ export async function restoreKnowledgeStreamToGeneration(file, {
       sourceCounts: expectedSourceCounts,
     });
 
-    const pointer = await lifecycle.activateGeneration(generationId);
-    await setGenerationCutoverConfig({
-      mode: 'generation',
-      activeGenerationId: generationId,
-      dualWriteLegacy,
-      reason,
-    });
-
     const completedAt = new Date().toISOString();
-    const metaTx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-    const metaDone = transactionResult(metaTx);
-    metaTx.objectStore(KNOWLEDGE_METADATA_STORE).put({
-      key: 'restore:last-success',
-      value: {
-        restoreId: generationId,
-        generationId,
-        records: streamItems,
-        generationRecords: ready.recordCount,
-        completedAt,
-      },
-      updatedAt: completedAt,
+    const pointer = await lifecycle.activateGeneration(generationId, {
+      activatedAt: completedAt,
+      cutover: { dualWriteLegacy, reason },
+      extraMetadataPuts: [{
+        key: 'restore:last-success',
+        value: {
+          restoreId: generationId,
+          generationId,
+          records: streamItems,
+          generationRecords: ready.recordCount,
+          completedAt,
+        },
+      }],
     });
-    await metaDone;
 
     void lifecycle.cleanupOldGenerations({ retainCount }).catch(() => {
       // Retention sweep failures do not roll back an already-activated generation.
@@ -990,6 +1013,7 @@ async function commitStagedRestoreToGeneration(database, restoreId, {
     }
 
     const preserved = await preserveUnreplacedSourcesAndLocalHistory({
+      database,
       repo,
       replaceSources,
       sourceCounts: expectedSourceCounts,
@@ -1006,30 +1030,22 @@ async function commitStagedRestoreToGeneration(database, restoreId, {
       expectedReviewCount,
       sourceCounts: expectedSourceCounts,
     });
-    const pointer = await lifecycle.activateGeneration(generationId);
-    await setGenerationCutoverConfig({
-      mode: 'generation',
-      activeGenerationId: generationId,
-      dualWriteLegacy,
-      reason: 'staged-restore',
-    });
-
     const completedAt = new Date().toISOString();
-    const metaTx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-    const metaDone = transactionResult(metaTx);
-    const metaStore = metaTx.objectStore(KNOWLEDGE_METADATA_STORE);
-    metaStore.put({
-      key: 'restore:last-success',
-      value: { restoreId, generationId, records: journal.records, completedAt },
-      updatedAt: completedAt,
+    const pointer = await lifecycle.activateGeneration(generationId, {
+      activatedAt: completedAt,
+      cutover: { dualWriteLegacy, reason: 'staged-restore' },
+      extraMetadataPuts: [
+        {
+          key: 'restore:last-success',
+          value: { restoreId, generationId, records: journal.records, completedAt },
+        },
+        {
+          key: `restore:cleanup:${restoreId}`,
+          value: { restoreId, state: 'cleanup', completedAt },
+        },
+      ],
+      deleteMetadataKeys: [`restore:${restoreId}`],
     });
-    metaStore.put({
-      key: `restore:cleanup:${restoreId}`,
-      value: { restoreId, state: 'cleanup', completedAt },
-      updatedAt: completedAt,
-    });
-    metaStore.delete(`restore:${restoreId}`);
-    await metaDone;
 
     void cleanupCommittedRestore(database, restoreId).catch(() => {});
     void lifecycle.cleanupOldGenerations({ retainCount }).catch(() => {});
@@ -1081,7 +1097,9 @@ export async function commitStagedKnowledgeRestore(restoreId, {
     KNOWLEDGE_REVIEWS_STORE,
     KNOWLEDGE_RESTORE_STAGING_STORE,
     KNOWLEDGE_METADATA_STORE,
-  ]);
+  ], {
+    journalMutation: { op: 'commitRestore', restoreId, replaceSources },
+  });
   const done = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -1284,23 +1302,42 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
       lifecycle.listGenerations(),
     ]);
     const dualWriteEntry = all.find((entry) => entry.key === LEGACY_KNOWLEDGE_DUAL_WRITE_KEY)?.value;
-    const activeDualWriteId = dualWriteEntry?.active ? dualWriteEntry.generationId : null;
+    const manifestMap = new Map(manifests.map((m) => [m.generationId, m]));
     const activeId = pointer?.generationId || null;
+    const dualWriteTarget = dualWriteEntry?.generationId || null;
+    const dualWriteManifest = dualWriteTarget ? manifestMap.get(dualWriteTarget) : null;
+    const dualWriteStale = Boolean(
+      dualWriteEntry?.active && (
+        !dualWriteTarget ||
+        !dualWriteManifest ||
+        dualWriteManifest.state === 'deleting' ||
+        (dualWriteTarget !== activeId && Date.parse(dualWriteEntry.startedAt || dualWriteManifest.createdAt || '') < cutoff)
+      )
+    );
+    if (dualWriteStale) {
+      const clearDwTx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
+      const clearDwDone = transactionResult(clearDwTx);
+      clearDwTx.objectStore(KNOWLEDGE_METADATA_STORE).delete(LEGACY_KNOWLEDGE_DUAL_WRITE_KEY);
+      if (dualWriteTarget) {
+        clearDwTx.objectStore(KNOWLEDGE_METADATA_STORE).delete(`${GENERATION_MIGRATION_PREFIX}${dualWriteTarget}`);
+      }
+      await clearDwDone;
+    }
+    const activeDualWriteId = dualWriteEntry?.active && !dualWriteStale ? dualWriteEntry.generationId : null;
 
     const genCleanupIds = new Set(all
       .filter((entry) => typeof entry.key === 'string' && entry.key.startsWith(GENERATION_CLEANUP_PREFIX))
       .map((entry) => entry.value?.generationId || entry.key.slice(GENERATION_CLEANUP_PREFIX.length))
       .filter(Boolean));
 
-    const manifestMap = new Map(manifests.map((m) => [m.generationId, m]));
     const staleRestoreGenIds = manifests
       .filter((m) =>
         m.generationId !== activeId &&
         m.generationId !== activeDualWriteId &&
         (
           m.state === 'deleting' ||
-          (['building'].includes(m.state) &&
-            ['streaming-restore', 'staged-restore'].includes(m.reason) &&
+          (['building', 'validating'].includes(m.state) &&
+            ['streaming-restore', 'staged-restore', 'dual-write-migration'].includes(m.reason) &&
             Date.parse(m.createdAt || '') < cutoff)
         ))
       .map((m) => m.generationId);

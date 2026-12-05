@@ -14,6 +14,13 @@ import {
   saveChatHistory,
 } from '../../utils/chatStorage.js';
 
+let messageIdSequence = 0;
+
+export function createMessageId(prefix = 'msg') {
+  messageIdSequence += 1;
+  return `${prefix}-${Date.now().toString(36)}-${messageIdSequence}`;
+}
+
 export function formatMessageTime(date = new Date()) {
   const value = date instanceof Date ? date : new Date(date);
   if (Number.isNaN(value.getTime())) return '00:00';
@@ -23,6 +30,37 @@ export function formatMessageTime(date = new Date()) {
 export function getNextStreamIndex(total, current, step = 3) {
   if (typeof total !== 'number' || total <= 0) return 0;
   return Math.min(total, Math.max(0, current || 0) + Math.max(1, step || 1));
+}
+
+export function parseSlashCommand(rawText) {
+  if (typeof rawText !== 'string') return null;
+  const trimmed = rawText.trim();
+  const match = trimmed.match(/^\/([a-z]+)(?:\s+([\s\S]*))?$/i);
+  if (!match) return null;
+  return {
+    name: match[1].toLowerCase(),
+    args: (match[2] ?? '').trim(),
+  };
+}
+
+const HELP_COMMAND_MESSAGE =
+  'Lệnh hỗ trợ:\n' +
+  '/learn [câu hỏi] | [câu trả lời] — dạy kiến thức mới\n' +
+  '/import — chọn demi-knowledge.json; đồng bộ kho kiến thức\n' +
+  '/export — tải dữ liệu kiến thức đã hợp nhất\n' +
+  '/clear — xóa cuộc trò chuyện hiện tại\n' +
+  '/help — xem hướng dẫn\n\n' +
+  'Dùng mục Học tập để sao lưu hoặc khôi phục dữ liệu.\n' +
+  'Dữ liệu /learn được lưu trong trình duyệt hiện tại. Muốn cập nhật dữ liệu đóng gói, hãy /export, kiểm tra nội dung rồi cập nhật dự án.';
+
+function buildLLMContext(result, retrievedContext) {
+  return [
+    ...(result.entry ? [result.entry] : []),
+    ...retrievedContext.filter((item) => !result.entry || item.id !== result.entry.id),
+  ].slice(0, 3).map((item, index) => ({
+    title: item.question || item.id || `Tài liệu ${index + 1}`,
+    content: item.answer || (Array.isArray(item.keywords) ? item.keywords.join(', ') : ''),
+  }));
 }
 
 /**
@@ -117,56 +155,84 @@ export function createChatController({
   activeBotIdRef,
   setLLMState,
   isCurrentLLMGeneration,
-  invalidateLLMGeneration,
-  stopLLMGeneration,
+  stopStreamingCleanly,
   clearConversation,
+  beginConversationTurn = () => 1,
+  isCurrentConversationTurn = () => true,
 }) {
+  const orchestrator = createChatOrchestrator({
+    getSearchClient: () => searchClientRef.current,
+    isIndexReady: () => indexReadyRef.current,
+    getBundledKnowledge: () => knowledgeData.qaData,
+    onSearchError: (error) => {
+      console.warn('Demi: tìm kiếm thất bại; đang dùng phương án dự phòng.', error);
+    },
+  });
+
+  const handleClearHistory = () => {
+    stopStreamingCleanly();
+    clearConversation();
+  };
+
+  const executeCommand = (command) => {
+    clearAllTimers();
+    setIsTyping(false);
+    setIsStreaming(false);
+
+    switch (command.name) {
+      case 'help':
+      case 'lenh':
+        appendBotReply(HELP_COMMAND_MESSAGE);
+        return;
+      case 'learn':
+        handleLearnCommand(command.args);
+        return;
+      case 'import':
+        handleImportButtonClick();
+        return;
+      case 'export':
+        handleExportButtonClick();
+        return;
+      case 'clear':
+        handleClearHistory();
+        return;
+      default:
+        appendBotReply('Không nhận diện được lệnh. Gõ /help để xem lệnh hỗ trợ.');
+    }
+  };
+
   const handleSendMessage = (rawText) => {
-    const cleanText = rawText.trim();
+    const cleanText = typeof rawText === 'string' ? rawText.trim() : '';
     if (!cleanText || isTyping || isStreaming || isDataLoading) return;
 
+    const command = parseSlashCommand(cleanText);
+    if (command && command.name === 'clear') {
+      handleClearHistory();
+      return;
+    }
+
     const userMsg = {
-      id: `user-${Date.now()}`,
+      id: createMessageId('user'),
       sender: 'user',
       text: cleanText,
       time: formatMessageTime(new Date()),
     };
     setMessages((prev) => [...prev, userMsg]);
 
-    const command = cleanText.match(/^\/([a-z]+)(?:\s|$)/i)?.[1]?.toLowerCase();
     if (command) {
-      clearAllTimers();
-      setIsTyping(false);
-      setIsStreaming(false);
-      if (command === 'help' || command === 'lenh') {
-        appendBotReply(
-          'Lệnh hỗ trợ:\n/learn [câu hỏi] | [câu trả lời]\n/import — chọn demi-knowledge.json; đồng bộ kho kiến thức\n/export — tải dữ liệu kiến thức đã hợp nhất\n\nDùng mục Học tập để sao lưu hoặc khôi phục dữ liệu.\n/help — xem hướng dẫn\n\nDữ liệu /learn được lưu trong trình duyệt hiện tại. Muốn cập nhật dữ liệu đóng gói, hãy /export, kiểm tra nội dung rồi cập nhật dự án.'
-        );
-      } else if (command === 'learn') {
-        handleLearnCommand(cleanText.slice(command.length + 1).trim());
-      } else if (command === 'import') {
-        handleImportButtonClick();
-      } else if (command === 'export') {
-        handleExportButtonClick();
-      } else {
-        appendBotReply('Không nhận diện được lệnh. Gõ /help để xem lệnh hỗ trợ.');
-      }
+      executeCommand(command);
       return;
     }
 
+    const turnId = beginConversationTurn();
     clearLLMIdleUnload();
     setIsTyping(true);
     clearAllTimers();
     thinkingTimerRef.current = setTimeout(async () => {
-      const orchestrator = createChatOrchestrator({
-        getSearchClient: () => searchClientRef.current,
-        isIndexReady: () => indexReadyRef.current,
-        getBundledKnowledge: () => knowledgeData.qaData,
-        onSearchError: (error) => {
-          console.warn('Demi: tìm kiếm thất bại; đang dùng phương án dự phòng.', error);
-        },
-      });
+      if (!isCurrentConversationTurn(turnId)) return;
+
       const { result, retrievedContext } = await orchestrator.retrieve(cleanText);
+      if (!isCurrentConversationTurn(turnId)) return;
 
       if (result.status === 'unknown') {
         recordUnknownQuestion(cleanText);
@@ -187,7 +253,7 @@ export function createChatController({
       }
 
       const generationId = beginLLMGeneration();
-      const botId = `bot-llm-${Date.now()}`;
+      const botId = createMessageId('bot-llm');
       activeBotIdRef.current = botId;
       setIsTyping(false);
       setIsStreaming(true);
@@ -211,17 +277,11 @@ export function createChatController({
             role: message.sender === 'user' ? 'user' : 'assistant',
             content: message.text,
           })),
-          context: [
-            ...(result.entry ? [result.entry] : []),
-            ...retrievedContext.filter((item) => !result.entry || item.id !== result.entry.id),
-          ].slice(0, 3).map((item, index) => ({
-            title: item.question || item.id || 'Tài liệu ' + (index + 1),
-            content: item.answer || (Array.isArray(item.keywords) ? item.keywords.join(', ') : ''),
-          })),
+          context: buildLLMContext(result, retrievedContext),
           maxNewTokens: 384,
         }, {
           onToken: (token) => {
-            if (!isCurrentLLMGeneration(generationId)) return;
+            if (!isCurrentLLMGeneration(generationId) || !isCurrentConversationTurn(turnId)) return;
             setMessages((prev) => prev.map((message) =>
               message.id === botId
                 ? { ...message, text: message.text + token, isStreaming: true }
@@ -230,7 +290,7 @@ export function createChatController({
           },
         });
 
-        if (!isCurrentLLMGeneration(generationId)) return;
+        if (!isCurrentLLMGeneration(generationId) || !isCurrentConversationTurn(turnId)) return;
         setMessages((prev) => prev.map((message) =>
           message.id === botId ? { ...message, isStreaming: false } : message
         ));
@@ -244,7 +304,7 @@ export function createChatController({
         }));
         scheduleLLMIdleUnload();
       } catch (error) {
-        if (!isCurrentLLMGeneration(generationId)) return;
+        if (!isCurrentLLMGeneration(generationId) || !isCurrentConversationTurn(turnId)) return;
         const message = error instanceof Error ? error.message : 'Lỗi suy luận không xác định.';
         setMessages((prev) => prev.map((item) =>
           item.id === botId
@@ -261,22 +321,6 @@ export function createChatController({
         scheduleLLMIdleUnload();
       }
     }, 250);
-  };
-
-  const handleClearHistory = () => {
-    clearAllTimers();
-    invalidateLLMGeneration();
-    clearLLMIdleUnload();
-    if (llmClientRef.current && ['loaded', 'generating', 'error'].includes(llmState.status)) {
-      if (llmState.status === 'generating') {
-        stopLLMGeneration();
-      }
-      scheduleLLMIdleUnload();
-    }
-    activeBotIdRef.current = null;
-    setIsTyping(false);
-    setIsStreaming(false);
-    clearConversation();
   };
 
   return { handleSendMessage, handleClearHistory };
@@ -306,6 +350,17 @@ export function useChatConversation({
   const thinkingTimerRef = useRef(null);
   const streamingTimerRef = useRef(null);
   const activeBotIdRef = useRef(null);
+  const conversationTurnRef = useRef(0);
+
+  const beginConversationTurn = useCallback(() => {
+    conversationTurnRef.current += 1;
+    return conversationTurnRef.current;
+  }, []);
+
+  const isCurrentConversationTurn = useCallback(
+    (turnId) => turnId === conversationTurnRef.current,
+    []
+  );
 
   const clearAllTimers = useCallback(() => {
     if (thinkingTimerRef.current) {
@@ -330,6 +385,7 @@ export function useChatConversation({
   }, [messages, isStreaming]);
 
   const stopStreamingCleanly = useCallback(() => {
+    beginConversationTurn();
     clearAllTimers();
     invalidateLLMGeneration();
     clearLLMIdleUnload();
@@ -347,6 +403,7 @@ export function useChatConversation({
     setIsTyping(false);
     setIsStreaming(false);
   }, [
+    beginConversationTurn,
     clearAllTimers,
     clearLLMIdleUnload,
     invalidateLLMGeneration,
@@ -357,7 +414,7 @@ export function useChatConversation({
   ]);
 
   const startTypewriterReply = useCallback((fullText, metadata = {}) => {
-    const botId = `bot-${Date.now()}`;
+    const botId = createMessageId('bot');
     const timestamp = formatMessageTime(new Date());
     activeBotIdRef.current = botId;
 
@@ -423,7 +480,7 @@ export function useChatConversation({
     setMessages((previous) => [
       ...previous,
       {
-        id: `bot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        id: createMessageId('bot'),
         sender: 'bot',
         text,
         time: formatMessageTime(new Date()),
@@ -451,5 +508,7 @@ export function useChatConversation({
     startTypewriterReply,
     appendBotReply,
     clearConversation,
+    beginConversationTurn,
+    isCurrentConversationTurn,
   };
 }

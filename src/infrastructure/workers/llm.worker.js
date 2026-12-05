@@ -265,6 +265,25 @@ async function createPipeline(model, options, requestId) {
   });
 }
 
+async function prepareWasmFallback(model, causeError, budgetErrorPrefix) {
+  const { ModelRegistry } = await getTransformers();
+  const options = await chooseWasmRuntime(model);
+  const modelOptions = { ...options, revision: model.revision };
+  const cached = await ModelRegistry.is_pipeline_cached(
+    'text-generation', model.id, modelOptions
+  ).catch(() => false);
+  const budget = await checkStorage(model.id, modelOptions, cached);
+  if (!budget.sufficient) {
+    throw new Error(
+      `${budgetErrorPrefix}: cần khoảng ` +
+      Math.ceil(budget.required / 1048576) +
+      ' MiB, còn ' + Math.floor(budget.remaining / 1048576) + ' MiB.',
+      { cause: causeError }
+    );
+  }
+  return { options, cached, budget };
+}
+
 async function load(requestId, candidate) {
   const model = resolveModelDescriptor(candidate || DEFAULT_LLM_MODEL);
   const selectedId = model.id;
@@ -316,21 +335,11 @@ async function load(requestId, candidate) {
       progress: { status: 'gpu-fallback', progress: null },
     });
 
-    options = await chooseWasmRuntime(model);
-    modelOptions = { ...options, revision: model.revision };
-    cached = await ModelRegistry.is_pipeline_cached(
-      'text-generation', selectedId, modelOptions
-    ).catch(() => false);
-    budget = await checkStorage(selectedId, modelOptions, cached);
-
-    if (!budget.sufficient) {
-      throw new Error(
-        'Không đủ dung lượng cho WASM fallback: cần khoảng ' +
-        Math.ceil(budget.required / 1048576) +
-        ' MiB, còn ' + Math.floor(budget.remaining / 1048576) + ' MiB.',
-        { cause: initialError }
-      );
-    }
+    ({ options, cached, budget } = await prepareWasmFallback(
+      model,
+      initialError,
+      'Không đủ dung lượng cho WASM fallback'
+    ));
 
     send(requestId, {
       type: 'progress',
@@ -450,20 +459,11 @@ async function generate(requestId, payload) {
       activeDtype = null;
 
       const model = LLM_MODEL_CATALOG.find((item) => item.id === activeModelId);
-      const fallback = await chooseWasmRuntime(model);
-      const fallbackOptions = { ...fallback, revision: model.revision };
-      const fallbackCached = await ModelRegistry.is_pipeline_cached(
-        'text-generation', activeModelId, fallbackOptions
-      ).catch(() => false);
-      const fallbackBudget = await checkStorage(activeModelId, fallbackOptions, fallbackCached);
-      if (!fallbackBudget.sufficient) {
-        throw new Error(
-          'GPU inference thất bại và không đủ dung lượng để chuyển sang WASM: cần khoảng ' +
-          Math.ceil(fallbackBudget.required / 1048576) +
-          ' MiB, còn ' + Math.floor(fallbackBudget.remaining / 1048576) + ' MiB.',
-          { cause: gpuError }
-        );
-      }
+      const { options: fallback } = await prepareWasmFallback(
+        model,
+        gpuError,
+        'GPU inference thất bại và không đủ dung lượng để chuyển sang WASM'
+      );
 
       // Người dùng có thể bấm dừng trong lúc kiểm tra dtype/dung lượng.
       if (stopRequested) {

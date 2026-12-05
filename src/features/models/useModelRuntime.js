@@ -24,6 +24,10 @@ export function useModelRuntime({ searchClientRef }) {
   const llmClientRef = useRef(null);
   const llmIdleTimerRef = useRef(null);
   const generationRef = useRef(0);
+  const llmStatusRef = useRef(llmState.status);
+  const embeddingStatusRef = useRef(embeddingState.status);
+  llmStatusRef.current = llmState.status;
+  embeddingStatusRef.current = embeddingState.status;
 
   useEffect(() => {
     const client = createLLMClient({
@@ -59,7 +63,7 @@ export function useModelRuntime({ searchClientRef }) {
         console.warn('Demi: không thể tự giải phóng bộ nhớ mô hình.', error);
       }
     }, LLM_IDLE_UNLOAD_MS);
-  }, [clearLLMIdleUnload, llmClientRef]);
+  }, [clearLLMIdleUnload]);
 
   const beginLLMGeneration = useCallback(() => {
     generationRef.current += 1;
@@ -76,16 +80,18 @@ export function useModelRuntime({ searchClientRef }) {
   );
 
   const stopLLMGeneration = useCallback(async () => {
-    if (llmClientRef.current && llmState.status === 'generating') {
+    if (llmClientRef.current && llmStatusRef.current === 'generating') {
       const stopRequest = llmClientRef.current.stop().catch(() => {});
-      setLLMState((current) => ({ ...current, status: 'loaded' }));
+      setLLMState((current) => current.status === 'generating'
+        ? { ...current, status: 'loaded' }
+        : current);
       await stopRequest;
     }
-  }, [llmState.status]);
+  }, []);
 
   const loadLLM = useCallback(async () => {
     const client = llmClientRef.current;
-    if (!client || ['loading', 'generating', 'removing'].includes(llmState.status)) return;
+    if (!client || ['loading', 'generating', 'removing'].includes(llmStatusRef.current)) return;
     setLLMState((current) => ({ ...current, status: 'loading', progress: null, error: '' }));
     try {
       const result = await client.load(DEFAULT_LLM_MODEL, {
@@ -114,7 +120,7 @@ export function useModelRuntime({ searchClientRef }) {
         error: getErrorMessage(error, 'Không thể nạp mô hình AI.'),
       }));
     }
-  }, [llmState.status, scheduleLLMIdleUnload]);
+  }, [scheduleLLMIdleUnload]);
 
   const unloadLLM = useCallback(async () => {
     const client = llmClientRef.current;
@@ -162,7 +168,7 @@ export function useModelRuntime({ searchClientRef }) {
 
   const installEmbeddingModel = useCallback(async () => {
     const client = searchClientRef.current;
-    if (!client || ['downloading', 'indexing', 'removing'].includes(embeddingState.status)) return;
+    if (!client || ['downloading', 'indexing', 'removing'].includes(embeddingStatusRef.current)) return;
     setEmbeddingState({ status: 'downloading', progress: null, error: '' });
     try {
       const result = await client.installEmbeddingModel((progress) => {
@@ -184,11 +190,11 @@ export function useModelRuntime({ searchClientRef }) {
         error: getErrorMessage(error, 'Không thể cài đặt mô hình embedding.'),
       });
     }
-  }, [embeddingState.status, searchClientRef]);
+  }, [searchClientRef]);
 
   const removeEmbeddingModel = useCallback(async () => {
     const client = searchClientRef.current;
-    if (!client || ['downloading', 'indexing', 'removing'].includes(embeddingState.status)) return;
+    if (!client || ['downloading', 'indexing', 'removing'].includes(embeddingStatusRef.current)) return;
     setEmbeddingState({ status: 'removing', progress: null, error: '' });
     try {
       await client.removeEmbeddingModel((progress) => {
@@ -204,7 +210,7 @@ export function useModelRuntime({ searchClientRef }) {
     } finally {
       client.dispose();
     }
-  }, [embeddingState.status, searchClientRef]);
+  }, [searchClientRef]);
 
   return {
     embeddingState,

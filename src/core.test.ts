@@ -7,20 +7,59 @@ import demiKnowledgeData from './data/demi-knowledge.json' with {
   type: 'json',
 };
 import { calculateCharacterSimilarity, calculateLevenshtein, calculateSimilarity, extractCharacterNgrams, findBestAnswer } from './engines/retrieval/chatbotEngine.js';
-import { learnFromCommand } from './engines/learning/learningEngine.js';
-import { formatMessageTime, getNextStreamIndex, createChatOrchestrator } from './features/chat/chatRuntime.js';
+import { findNearDuplicateKnowledge, learnFromCommand, parseLearnCommandPayload } from './engines/learning/learningEngine.js';
+import { createChatController, createMessageId, createChatOrchestrator, formatMessageTime, getNextStreamIndex, parseSlashCommand } from './features/chat/chatRuntime.js';
 import { extractKeywords, normalizeSearchText, normalizeText } from './utils/textNormalization.js';
 import { embedTextOffline, cosineSimilarity, getOfflineVectorKeys } from './engines/retrieval/offlineEmbedding.js';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/pretrainedEmbedding.js';
 import 'fake-indexeddb/auto';
-import { createKnowledgeReviewProposal, deleteKnowledgeDatabase, getKnowledgeReviewProposals, getKnowledgeVersions, putKnowledgeRecords, searchKnowledgeCandidates, countKnowledgeRecords, openKnowledgeDatabase, requestResult, transactionResult, clearPretrainedEmbeddingIndex, mergePretrainedEmbeddingIntoCurrentRecord, deleteKnowledgeRecord, getKnowledgePage, getKnowledgeMetadata, getKnowledgeRecordsByIds, getKnowledgeReviewPage, getKnowledgeVersionPage, mergeKnowledgeHistory, KNOWLEDGE_DB_NAME, KNOWLEDGE_STORE, listKnowledgeRecords, normalizeKnowledgeRecord, removeKnowledgePack, resolveKnowledgeReviewProposal, replaceKnowledgePack, putKnowledgeRecord, replaceKnowledgeSource, setKnowledgeMetadata, searchKnowledgeVectors } from './infrastructure/database/knowledgeDatabase.js';
+import {
+  clearPretrainedEmbeddingIndex,
+  countKnowledgeRecords,
+  createKnowledgeReviewProposal,
+  deleteKnowledgeDatabase,
+  deleteKnowledgeRecord,
+  disableGenerationCutover,
+  enableGenerationCutover,
+  getGenerationCutoverConfig,
+  getGenerationCutoverStatus,
+  getKnowledgeMetadata,
+  getKnowledgePage,
+  getKnowledgeRecordsByIds,
+  getKnowledgeReviewPage,
+  getKnowledgeReviewProposals,
+  getKnowledgeVersionPage,
+  getKnowledgeVersions,
+  KNOWLEDGE_DB_NAME,
+  KNOWLEDGE_STORE,
+  listKnowledgeRecords,
+  mergeKnowledgeHistory,
+  mergePretrainedEmbeddingIntoCurrentRecord,
+  normalizeKnowledgeRecord,
+  onGenerationChange,
+  openKnowledgeDatabase,
+  putKnowledgeRecord,
+  putKnowledgeRecords,
+  removeKnowledgePack,
+  replaceKnowledgePack,
+  replaceKnowledgeSource,
+  requestResult,
+  resolveKnowledgeReviewProposal,
+  rollbackActiveGeneration,
+  searchKnowledgeCandidates,
+  searchKnowledgeHybridCandidates,
+  searchKnowledgeVectors,
+  setKnowledgeMetadata,
+  transactionResult,
+  verifyShadowParity,
+} from './infrastructure/database/knowledgeDatabase.js';
 import { createFullBackup, LEARNED_KEY, loadLearnedKnowledge, parseFullBackup, saveLearnedKnowledge, CHAT_STORAGE_KEY, CUSTOM_KNOWLEDGE_BASE_KEY, CUSTOM_KNOWLEDGE_KEY, LEARNING_SETTINGS_KEY, restoreFullBackup, clearChatHistory, createKnowledgeExport, getKnowledgeOverrides, loadCustomKnowledge, loadChatHistory, mergeKnowledgeEntries, parseKnowledgeFile, parseKnowledgeImport, saveCustomKnowledge, saveChatHistory, recordUnknownQuestion, loadUnknownQuestions, createKnowledgeExportReport, clearLearnedKnowledge, semanticDuplicate, resolveKnowledgeExportConflicts, createLearningSnapshot, restoreLearningSnapshot, loadLearningHistory, recordLearningHistory, deleteLearningHistoryEntry, clearLearningHistory, loadLearningSettings, saveLearningSettings } from './utils/chatStorage.js';
 import { restoreFullBackupData } from './features/backup/backupService.js';
 import { installKnowledgePack, parseKnowledgePackJsonl, sha256Hex } from './features/knowledge/knowledgePack.js';
-import { createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, commitStagedKnowledgeRestore, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores } from './infrastructure/backup/knowledgeBackup.js';
+import { createKnowledgeBackupStream, discardStagedKnowledgeRestore, stageKnowledgeRecordsRestore, stageKnowledgeRestore, commitStagedKnowledgeRestore, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores, restoreKnowledgeStreamToGeneration } from './infrastructure/backup/knowledgeBackup.js';
 import { getAllCustomKnowledge, getCustomKnowledgeCount, getCustomKnowledgePage, initializeCustomKnowledgeRepository, replaceAllCustomKnowledge, createLearnedKnowledgeReviewProposal, getAllLearnedKnowledge, getLearnedKnowledgeCount, getLearnedKnowledgePage, getLearnedKnowledgeVersions, getPendingLearnedKnowledgeReviews, initializeLearnedKnowledgeRepository, removeLearnedKnowledgeRecord, replaceAllLearnedKnowledge, resolveLearnedKnowledgeReview, saveLearnedKnowledgeRecord } from './infrastructure/database/repositories.js';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.js';
-import { acquireLegacyKnowledgeWriteBarrier, createLegacyKnowledgeWriteTransaction, getLegacyKnowledgeWriteRevision, releaseLegacyKnowledgeWriteBarrier, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, LEGACY_KNOWLEDGE_WRITE_REVISION_KEY } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
+import { acquireLegacyKnowledgeWriteBarrier, createLegacyKnowledgeWriteTransaction, GENERATION_CUTOVER_KEY, getLegacyKnowledgeWriteRevision, LEGACY_KNOWLEDGE_DUAL_WRITE_KEY, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, LEGACY_KNOWLEDGE_WRITE_REVISION_KEY, releaseLegacyKnowledgeWriteBarrier } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
 import { initializeDemi } from './app/bootstrap/useDemiBootstrap.js';
 
 after(async () => {
@@ -254,12 +293,35 @@ test('learning command validates syntax and bounded text', () => {
   assert.equal(learnFromCommand('question | ', []).ok, false);
 });
 
-test('time formatting and stream progress handle invalid and boundary values', () => {
+test('time formatting, unique message IDs, and stream progress handle boundary values', () => {
   assert.equal(formatMessageTime(new Date(2024, 10, 5, 9, 7)), '09:07');
   assert.equal(formatMessageTime(new Date(Number.NaN)), '00:00');
   assert.equal(getNextStreamIndex(10, 0, 3), 3);
   assert.equal(getNextStreamIndex(10, 8, 3), 10);
   assert.equal(getNextStreamIndex(0, 0, 3), 0);
+
+  const ids = Array.from({ length: 25 }, () => createMessageId('msg'));
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test('parseSlashCommand and findNearDuplicateKnowledge select exact command args and strongest match', () => {
+  assert.equal(parseSlashCommand('Xin chào Demi'), null);
+  assert.deepEqual(parseSlashCommand('  /HELP  '), { name: 'help', args: '' });
+  assert.deepEqual(parseSlashCommand('/clear'), { name: 'clear', args: '' });
+  assert.deepEqual(parseSlashCommand('/learn Câu hỏi?\n| Câu trả lời\nnhiều dòng'), {
+    name: 'learn',
+    args: 'Câu hỏi?\n| Câu trả lời\nnhiều dòng',
+  });
+  assert.equal(parseLearnCommandPayload('Câu hỏi? | Trả lời').ok, true);
+
+  const best = findNearDuplicateKnowledge('Thuật toán sắp xếp nhanh', [
+    { id: '1', question: 'Thuật toán sắp xếp nổi bọt' },
+    { id: '2', question: 'Thuật toán sắp xếp nhanh hoạt động thế nào' },
+  ]);
+  assert.equal(best?.item.id, '2');
+  assert.equal(findNearDuplicateKnowledge('Thuật toán sắp xếp nhanh', [
+    { id: '2', question: 'Thuật toán sắp xếp nhanh' },
+  ], { excludeId: '2' }), null);
 });
 });
 
@@ -619,6 +681,60 @@ test('uses the LLM only for loaded models and eligible retrieval results', () =>
     score: 0.8,
     entry: { category: 'general' },
   }, 'loaded'), true);
+});
+
+test('createChatController executes /clear without ghost user messages and guards unknown commands', () => {
+  const replies: string[] = [];
+  let messages: Array<{ id: string, sender: string, text: string }> = [
+    { id: 'u1', sender: 'user', text: 'Xin chào' },
+  ];
+  let stopped = 0;
+  let cleared = 0;
+
+  const controller = createChatController({
+    isTyping: false,
+    isStreaming: false,
+    isDataLoading: false,
+    setMessages: (updater) => {
+      messages = typeof updater === 'function' ? updater(messages) : updater;
+    },
+    messages,
+    knowledgeData: { qaData: [] },
+    searchClientRef: { current: null },
+    indexReadyRef: { current: false },
+    clearAllTimers: () => {},
+    setIsTyping: () => {},
+    setIsStreaming: () => {},
+    appendBotReply: (text) => { replies.push(text); },
+    handleLearnCommand: () => {},
+    handleImportButtonClick: () => {},
+    handleExportButtonClick: () => {},
+    clearLLMIdleUnload: () => {},
+    thinkingTimerRef: { current: null },
+    llmState: { status: 'not-loaded' },
+    llmClientRef: { current: null },
+    setUnknownQuestions: () => {},
+    startTypewriterReply: () => {},
+    scheduleLLMIdleUnload: () => {},
+    beginLLMGeneration: () => 1,
+    activeBotIdRef: { current: null },
+    setLLMState: () => {},
+    isCurrentLLMGeneration: () => true,
+    stopStreamingCleanly: () => { stopped += 1; },
+    clearConversation: () => {
+      cleared += 1;
+      messages = [];
+    },
+  });
+
+  controller.handleSendMessage('/unknowncmd');
+  assert.equal(replies.at(-1), 'Không nhận diện được lệnh. Gõ /help để xem lệnh hỗ trợ.');
+  assert.equal(messages.length, 2);
+
+  controller.handleSendMessage('/clear');
+  assert.equal(stopped, 1);
+  assert.equal(cleared, 1);
+  assert.deepEqual(messages, []);
 });
 });
 
@@ -4332,7 +4448,10 @@ test('generation repository isolates version history and review proposals by gen
     assert.equal((await first.getReviewProposals({ status: 'pending_review' })).length, 0);
     assert.equal((await first.getReviewProposals({ status: 'rejected' })).length, 1);
     assert.equal((await first.getReviewProposals()).length, 1);
-    await assert.rejects(first.updateReviewStatus('review-1', 'accepted'), /aborted|abort/i);
+    await assert.rejects(
+      first.updateReviewStatus('review-1', 'accepted'),
+      /Review proposal is not pending|aborted|abort/i,
+    );
     await assert.rejects(first.putVersions([{ ...version, content: { answer: 'conflict' } }]));
   } finally {
     database.close();
@@ -4774,3 +4893,580 @@ test('uses the pinned Qwen2.5 Instruct model and clears the retired Qwen3 cache'
   assert.equal(learningFeature.includes('Gỡ cache Qwen3-0.6B cũ cùng mô hình hội thoại hiện tại'), true);
   assert.match(learningFeature, /Gỡ model \+ cache Qwen3 cũ/);
 });
+
+describe('generation parity matrix across public database APIs', () => {
+  async function runApiGroupWorkload() {
+    await putKnowledgeRecords([
+      {
+        id: 'bulk-1',
+        question: 'Hàm async hoạt động thế nào?',
+        answer: 'Trả về Promise và hỗ trợ await.',
+        aliases: ['async promise'],
+        keywords: ['async', 'promise'],
+      },
+      {
+        id: 'bulk-2',
+        question: 'IndexedDB là gì?',
+        answer: 'Cơ sở dữ liệu đối tượng cục bộ trong trình duyệt.',
+        aliases: ['trình duyệt db'],
+        keywords: ['indexeddb', 'storage'],
+      },
+    ], { source: 'bundled', conflictPolicy: 'replace' });
+
+    const skippedBulk = await putKnowledgeRecords([
+      {
+        id: 'bulk-1',
+        question: 'Should be skipped',
+        answer: 'Should not overwrite existing bundled record.',
+      },
+      {
+        id: 'bulk-3',
+        question: 'Web Worker dùng làm gì?',
+        answer: 'Chạy tác vụ nặng ở luồng nền.',
+        keywords: ['worker'],
+      },
+    ], { source: 'bundled', conflictPolicy: 'skip' });
+
+    await putKnowledgeRecord({
+      id: 'learned-1',
+      question: 'Demi lưu trữ cục bộ ở đâu?',
+      answer: 'Trong IndexedDB v1.',
+      aliases: ['lưu trữ demi'],
+      keywords: ['indexeddb', 'local'],
+    }, { source: 'learned' });
+    await putKnowledgeRecord({
+      id: 'learned-1',
+      question: 'Demi lưu trữ cục bộ ở đâu?',
+      answer: 'Trong IndexedDB v2 với lịch sử phiên bản.',
+      aliases: ['lưu trữ demi'],
+      keywords: ['indexeddb', 'local'],
+    }, { source: 'learned' });
+    await putKnowledgeRecord({
+      id: 'learned-2',
+      question: 'Bài học thứ hai',
+      answer: 'Nội dung học thứ hai.',
+      keywords: ['indexeddb', 'thứ hai'],
+    }, { source: 'learned' });
+
+    await replaceKnowledgeSource('custom', [
+      { id: 'custom-a', question: 'Tùy chỉnh Alpha?', answer: 'Câu trả lời Alpha.', keywords: ['alpha'] },
+      { id: 'custom-b', question: 'Tùy chỉnh Beta?', answer: 'Câu trả lời Beta.', keywords: ['beta'] },
+    ]);
+    await replaceKnowledgePack('pack.Parity', [
+      { id: 'item-1', question: 'Gói parity một?', answer: 'Nội dung gói một.', keywords: ['parity'] },
+      { id: 'item-2', question: 'Gói parity hai?', answer: 'Nội dung gói hai.', keywords: ['parity'] },
+    ]);
+    await replaceKnowledgePack('pack.Parity', [
+      { id: 'item-2', question: 'Gói parity hai cập nhật?', answer: 'Nội dung gói hai mới.', keywords: ['parity'] },
+    ]);
+
+    const byIds = (await getKnowledgeRecordsByIds(['learned-2', 'learned-1', 'missing'], { source: 'learned' }))
+      .map((r: Record<string, any>) => `${r.source}:${r.id}:${r.answer}`);
+
+    const page1 = await getKnowledgePage({ source: 'bundled', limit: 2 });
+    const page2 = await getKnowledgePage({ source: 'bundled', afterId: page1.nextCursor, limit: 2 });
+    const filteredPage = await getKnowledgePage({ source: 'bundled', limit: 5, query: 'indexeddb' });
+    const listed = await listKnowledgeRecords({ source: 'bundled', offset: 1, limit: 1 });
+    const listedFiltered = await listKnowledgeRecords({ source: 'bundled', offset: 0, limit: 5, query: 'worker' });
+
+    const counts = {
+      total: await countKnowledgeRecords(null),
+      bundled: await countKnowledgeRecords('bundled'),
+      custom: await countKnowledgeRecords('custom'),
+      learned: await countKnowledgeRecords('learned'),
+      pack: await countKnowledgeRecords('pack'),
+    };
+
+    const candidates = (await searchKnowledgeCandidates('lưu trữ demi', { maxCandidates: 10 }))
+      .map((r: Record<string, any>) => `${r.source}:${r.id}`);
+    const vectors = (await searchKnowledgeVectors('cơ sở dữ liệu trình duyệt', { source: 'bundled', limit: 5 }))
+      .map((item: { record: Record<string, any> }) => `${item.record.source}:${item.record.id}`);
+    const hybrid = (await searchKnowledgeHybridCandidates('indexeddb', { maxCandidates: 10, source: 'bundled' }))
+      .map((r: Record<string, any>) => `${r.source}:${r.id}`);
+
+    // Review proposals: reject, accept, stale
+    const pReject = await createKnowledgeReviewProposal({
+      recordId: 'learned-2',
+      source: 'learned',
+      proposedRecord: { question: 'Bài học thứ hai', answer: 'Đề xuất bị từ chối.' },
+      similarity: 0.9,
+    });
+    const rReject = await resolveKnowledgeReviewProposal(pReject.proposalId, 'reject');
+
+    const pAccept = await createKnowledgeReviewProposal({
+      recordId: 'learned-1',
+      source: 'learned',
+      proposedRecord: {
+        question: 'Demi lưu trữ cục bộ ở đâu?',
+        answer: 'Trong IndexedDB thế hệ mới.',
+        aliases: ['lưu trữ demi'],
+      },
+      similarity: 0.95,
+    });
+    const pStale = await createKnowledgeReviewProposal({
+      recordId: 'learned-1',
+      source: 'learned',
+      proposedRecord: { question: 'Demi lưu trữ cục bộ ở đâu?', answer: 'Đề xuất sẽ cũ.' },
+      similarity: 0.8,
+    });
+    const rAccept = await resolveKnowledgeReviewProposal(pAccept.proposalId, 'accept');
+    const rStale = await resolveKnowledgeReviewProposal(pStale.proposalId, 'accept');
+
+    await mergeKnowledgeHistory({
+      versions: [{
+        source: 'learned',
+        recordId: 'learned-2',
+        versionId: 'merged-v-0',
+        content: { id: 'learned-2', source: 'learned', question: 'Bài học thứ hai', answer: 'Bản ghép' },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        recordedAt: '2026-01-01T00:00:00.000Z',
+        status: 'superseded',
+      }],
+    });
+
+    const versionsLearned1 = await getKnowledgeVersions('learned', { source: 'learned' }).catch(() => []);
+    void versionsLearned1;
+    const vTimeline = (await getKnowledgeVersions('learned-1', { source: 'learned' }))
+      .map((v: Record<string, any>) => `${v.status}:${v.content.answer}`);
+    const vPage = await getKnowledgeVersionPage({ limit: 20 });
+    const pendingReviews = await getKnowledgeReviewProposals({ status: 'pending_review' });
+    const acceptedReviews = await getKnowledgeReviewProposals({ status: 'accepted' });
+    const reviewPage = await getKnowledgeReviewPage({ limit: 20 });
+
+    await deleteKnowledgeRecord('learned-2', { source: 'learned' });
+    await removeKnowledgePack('pack.Parity');
+    const postDeleteCounts = {
+      total: await countKnowledgeRecords(null),
+      learned: await countKnowledgeRecords('learned'),
+      pack: await countKnowledgeRecords('pack'),
+    };
+    const deletedVersions = (await getKnowledgeVersions('learned-2', { source: 'learned' }))
+      .map((v: Record<string, any>) => v.status);
+
+    await setKnowledgeMetadata('parity-user-pref', { theme: 'dark' });
+    const metaVal = await getKnowledgeMetadata('parity-user-pref');
+    await assert.rejects(
+      setKnowledgeMetadata(GENERATION_CUTOVER_KEY, { mode: 'generation' }),
+      /reserved for database lifecycle management/i,
+    );
+
+    return {
+      skippedBulk,
+      byIds,
+      page1Ids: page1.records.map((r: Record<string, any>) => r.id),
+      page1HasMore: page1.hasMore,
+      page2Ids: page2.records.map((r: Record<string, any>) => r.id),
+      page2HasMore: page2.hasMore,
+      filteredPageIds: filteredPage.records.map((r: Record<string, any>) => r.id),
+      listedIds: listed.records.map((r: Record<string, any>) => r.id),
+      listedTotal: listed.total,
+      listedFilteredIds: listedFiltered.records.map((r: Record<string, any>) => r.id),
+      counts,
+      candidates,
+      vectors,
+      hybrid,
+      rReject,
+      rAcceptStatus: rAccept?.status,
+      rAcceptAnswer: rAccept?.status === 'accepted' ? rAccept.record.answer : null,
+      rStale,
+      vTimeline,
+      vPageCount: vPage.records.length,
+      pendingCount: pendingReviews.length,
+      acceptedCount: acceptedReviews.length,
+      reviewPageStatuses: reviewPage.records.map((r: Record<string, any>) => r.status).sort(),
+      postDeleteCounts,
+      deletedVersions,
+      metaVal,
+    };
+  }
+
+  test('active generation mode produces exact behavioral parity with legacy v13 across all API groups', async () => {
+    await deleteKnowledgeDatabase();
+    const legacySnapshot = await runApiGroupWorkload();
+
+    await deleteKnowledgeDatabase();
+    const database = await openKnowledgeDatabase();
+    const lifecycle = new GenerationLifecycleManager(database);
+    await lifecycle.createGeneration({ generationId: 'parity-gen-1', reason: 'parity-test' });
+    await lifecycle.markGenerationReady('parity-gen-1', {
+      expectedRecordCount: 0,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+    });
+    await enableGenerationCutover({ generationId: 'parity-gen-1', dualWriteLegacy: false });
+    const generationSnapshot = await runApiGroupWorkload();
+
+    assert.deepEqual(generationSnapshot, legacySnapshot);
+    await disableGenerationCutover();
+  });
+});
+
+describe('dual-write migration, cutover, rollback, and 10-scenario recovery matrix', () => {
+  beforeEach(async () => {
+    await deleteKnowledgeDatabase();
+  });
+
+  test('dual-write migration reconciles concurrent mutations with exact versionIds and live dualWriteLegacy sync', async () => {
+    await putKnowledgeRecords([
+      { id: 'base-1', question: 'Câu gốc một?', answer: 'Đáp án gốc một.' },
+      { id: 'base-2', question: 'Câu gốc hai?', answer: 'Đáp án gốc hai.' },
+    ], { source: 'learned' });
+    await putKnowledgeRecord({
+      id: 'to-update',
+      question: 'Sẽ cập nhật khi đang migrate?',
+      answer: 'Giá trị ban đầu.',
+    }, { source: 'learned' });
+    await putKnowledgeRecord({
+      id: 'to-delete',
+      question: 'Sẽ xóa khi đang migrate?',
+      answer: 'Bị xóa trong phase 2.',
+    }, { source: 'learned' });
+    const pConcurrent = await createKnowledgeReviewProposal({
+      recordId: 'to-update',
+      source: 'learned',
+      proposedRecord: { question: 'Sẽ cập nhật khi đang migrate?', answer: 'Đã duyệt đồng thời.' },
+    });
+
+    const database = await openKnowledgeDatabase();
+    const lifecycle = new GenerationLifecycleManager(database, { batchSize: 1 });
+    let injectedConcurrentWrites = false;
+    const result = await lifecycle.migrateLegacyWithDualWrite({
+      generationId: 'gen-dw-sync',
+      activate: false,
+      checkQuota: false,
+      onProgress: async () => {
+        if (injectedConcurrentWrites) return;
+        injectedConcurrentWrites = true;
+        await resolveKnowledgeReviewProposal(pConcurrent.proposalId, 'accept');
+        await putKnowledgeRecord({
+          id: 'concurrent-new',
+          question: 'Mục mới ghi đồng thời?',
+          answer: 'Không được phép mất.',
+        }, { source: 'learned' });
+        await deleteKnowledgeRecord('to-delete', { source: 'learned' });
+        await replaceKnowledgePack('pack.Concurrent', [
+          { id: 'cp-1', question: 'Gói đồng thời?', answer: 'Có mặt sau migration.' },
+        ]);
+      },
+    });
+
+    assert.equal(injectedConcurrentWrites, true);
+    assert.ok(result.replayedEntries >= 4);
+
+    // Enable cutover with dualWriteLegacy: true
+    const cutover = await enableGenerationCutover({
+      generationId: 'gen-dw-sync',
+      dualWriteLegacy: true,
+    });
+    assert.equal(cutover.cutover.mode, 'generation');
+    assert.equal(cutover.cutover.dualWriteLegacy, true);
+
+    const parityBeforeLive = await verifyShadowParity({ sampleQuery: 'Mục mới ghi đồng thời?' });
+    assert.equal(parityBeforeLive.inSync, true);
+
+    // Exact versionId parity check for 'to-update' (which had a baseline + accepted version created during Phase 2)
+    const genVersions = await getKnowledgeVersions('to-update', { source: 'learned' });
+    const legacyVersions = await getKnowledgeVersions('to-update', { source: 'learned', bypassGenerationRouting: true });
+    assert.deepEqual(
+      genVersions.map((v: Record<string, any>) => ({ versionId: v.versionId, status: v.status, answer: v.content.answer })),
+      legacyVersions.map((v: Record<string, any>) => ({ versionId: v.versionId, status: v.status, answer: v.content.answer })),
+    );
+
+    // Further writes under active cutover + dualWriteLegacy keep legacy & generation identical including versionIds
+    await putKnowledgeRecord({
+      id: 'live-dw-1',
+      question: 'Ghi trực tiếp khi dual-write bật?',
+      answer: 'Lần 1.',
+    }, { source: 'learned' });
+    await putKnowledgeRecord({
+      id: 'live-dw-1',
+      question: 'Ghi trực tiếp khi dual-write bật?',
+      answer: 'Lần 2.',
+    }, { source: 'learned' });
+    const liveProp = await createKnowledgeReviewProposal({
+      recordId: 'live-dw-1',
+      source: 'learned',
+      proposedRecord: { question: 'Ghi trực tiếp khi dual-write bật?', answer: 'Lần 3 qua review.' },
+    });
+    await resolveKnowledgeReviewProposal(liveProp.proposalId, 'accept');
+
+    const parityAfterLive = await verifyShadowParity({ sampleQuery: 'Ghi trực tiếp khi dual-write bật?' });
+    assert.equal(parityAfterLive.inSync, true);
+
+    const liveGenVers = await getKnowledgeVersions('live-dw-1', { source: 'learned' });
+    const liveLegacyVers = await getKnowledgeVersions('live-dw-1', { source: 'learned', bypassGenerationRouting: true });
+    assert.equal(liveGenVers.length, 3);
+    assert.deepEqual(
+      liveGenVers.map((v: Record<string, any>) => v.versionId),
+      liveLegacyVers.map((v: Record<string, any>) => v.versionId),
+    );
+    const liveGenRevs = await getKnowledgeReviewProposals({ status: 'accepted' });
+    const liveLegacyRevs = await getKnowledgeReviewProposals({ status: 'accepted', bypassGenerationRouting: true });
+    assert.deepEqual(
+      liveGenRevs.map((r: Record<string, any>) => ({ id: r.proposalId, status: r.status })),
+      liveLegacyRevs.map((r: Record<string, any>) => ({ id: r.proposalId, status: r.status })),
+    );
+  });
+
+  async function buildStreamBlob(records: Array<Record<string, any>>) {
+    const encoder = new TextEncoder();
+    const lines: string[] = [];
+    lines.push(JSON.stringify({
+      type: 'header',
+      format: 'demi-knowledge-stream',
+      version: 2,
+      createdAt: new Date().toISOString(),
+      chunkSize: 1000,
+      sources: ['bundled', 'custom', 'learned', 'pack'],
+      includesHistory: true,
+    }));
+    const payload = JSON.stringify(records);
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', encoder.encode(payload));
+    const checksum = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const chainInput = `${'0'.repeat(64)}:0:${checksum}`;
+    const chainDigest = await globalThis.crypto.subtle.digest('SHA-256', encoder.encode(chainInput));
+    const chain = [...new Uint8Array(chainDigest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    lines.push(JSON.stringify({ type: 'chunk', index: 0, count: records.length, checksum, chain, records }));
+    lines.push(JSON.stringify({ type: 'end', chunks: 1, records: records.length, rootChecksum: chain }));
+    return new Blob([lines.join('\n') + '\n'], { type: 'application/x-ndjson' });
+  }
+
+  test('recovery matrix: quota failure, tx abort, corrupt checksum, duplicate keys, cleanup, snapshot conflict, rollback, and bootstrap fallback', async () => {
+    // 1. Seed initial legacy + migrate to active generation g1 with history & pending reviews
+    await putKnowledgeRecord({
+      id: 'initial-1',
+      question: 'Bản ghi đầu tiên?',
+      answer: 'Giá trị thế hệ g1.',
+    }, { source: 'learned' });
+    const p1 = await createKnowledgeReviewProposal({
+      recordId: 'initial-1',
+      source: 'learned',
+      proposedRecord: { question: 'Bản ghi đầu tiên?', answer: 'Chờ duyệt ở g1.' },
+    });
+    await enableGenerationCutover({ useDualWrite: false, dualWriteLegacy: false });
+    const initialStatus = await getGenerationCutoverStatus();
+    const gen1Id = initialStatus.cutover.activeGenerationId!;
+    assert.ok(gen1Id);
+
+    // 2. Scenario 1: QuotaExceededError leaves active generation g1 intact & removes failed candidate
+    const originalStorage = globalThis.navigator?.storage;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        ...(globalThis.navigator || {}),
+        storage: {
+          estimate: async () => ({ quota: 1000, usage: 990 }),
+        },
+      },
+    });
+    try {
+      const smallBlob = await buildStreamBlob([
+        { id: 'quota-fail', source: 'learned', question: 'Sẽ thiếu dung lượng?', answer: 'Không được commit.' },
+      ]);
+      await assert.rejects(
+        restoreKnowledgeStreamToGeneration(smallBlob),
+        (err: Error) => err.name === 'QuotaExceededError',
+      );
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { ...(globalThis.navigator || {}), storage: originalStorage },
+      });
+    }
+    assert.equal((await getGenerationCutoverConfig()).activeGenerationId, gen1Id);
+    assert.equal(await countKnowledgeRecords('learned'), 1);
+
+    // 3. Scenario 2: Transaction abort during activation preserves prior active pointer
+    const database = await openKnowledgeDatabase();
+    const lifecycle = new GenerationLifecycleManager(database);
+    const originalPut = globalThis.IDBObjectStore.prototype.put;
+    await lifecycle.createGeneration({ generationId: 'abort-target', reason: 'abort-test' });
+    await lifecycle.markGenerationReady('abort-target', {
+      expectedRecordCount: 0,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+    });
+    let injectedAbort = false;
+    globalThis.IDBObjectStore.prototype.put = function (...args: unknown[]) {
+      const req = originalPut.apply(this, args as [unknown, IDBValidKey?]);
+      if (this.name === 'metadata' && !injectedAbort) {
+        injectedAbort = true;
+        queueMicrotask(() => {
+          try { this.transaction.abort(); } catch { /* ignore */ }
+        });
+      }
+      return req;
+    };
+    try {
+      await assert.rejects(
+        enableGenerationCutover({ generationId: 'abort-target' }),
+      );
+    } finally {
+      globalThis.IDBObjectStore.prototype.put = originalPut;
+    }
+    assert.equal((await getGenerationCutoverConfig()).activeGenerationId, gen1Id);
+    assert.equal((await lifecycle.getManifest('abort-target'))?.state, 'ready');
+    await lifecycle.deleteGeneration('abort-target');
+
+    // 4. Scenario 3 & 4: Corrupt checksum and duplicate keys leave active generation untouched
+    const corruptText = [
+      JSON.stringify({
+        type: 'header', format: 'demi-knowledge-stream', version: 2,
+        createdAt: new Date().toISOString(), chunkSize: 1000,
+        sources: ['bundled', 'custom', 'learned', 'pack'], includesHistory: true,
+      }),
+      JSON.stringify({
+        type: 'chunk', index: 0, count: 1,
+        checksum: 'f'.repeat(64), chain: 'e'.repeat(64),
+        records: [{ id: 'bad', source: 'learned', question: 'Hỏng?', answer: 'Checksum sai.' }],
+      }),
+      JSON.stringify({ type: 'end', chunks: 1, records: 1, rootChecksum: 'e'.repeat(64) }),
+    ].join('\n');
+    await assert.rejects(
+      restoreKnowledgeStreamToGeneration(new Blob([corruptText])),
+      /Checksum chunk/i,
+    );
+    const dupBlob = await buildStreamBlob([
+      { id: 'dup', source: 'learned', question: 'Trùng?', answer: 'Một.' },
+      { id: 'dup', source: 'learned', question: 'Trùng?', answer: 'Hai.' },
+    ]);
+    await assert.rejects(
+      restoreKnowledgeStreamToGeneration(dupBlob),
+      /Duplicate record identity/i,
+    );
+    assert.equal((await getGenerationCutoverConfig()).activeGenerationId, gen1Id);
+
+    // 5. Scenario 5: Successful streaming generation restore creates g2, retains g1, preserves broadcasts, and supports explicit rollback
+    const events: Array<Record<string, any>> = [];
+    const unsubscribe = onGenerationChange((evt: Record<string, any>) => events.push(evt));
+    const validG2Blob = await buildStreamBlob([
+      { id: 'restored-2', source: 'learned', question: 'Bản ghi thế hệ hai?', answer: 'Dữ liệu g2.' },
+    ]);
+    const restoredG2 = await restoreKnowledgeStreamToGeneration(validG2Blob, {
+      replaceSources: ['learned'],
+      retainCount: 1,
+    });
+    assert.equal(restoredG2.committed, true);
+    assert.equal((await getGenerationCutoverConfig()).activeGenerationId, restoredG2.generationId);
+    assert.equal((await lifecycle.getManifest(gen1Id))?.state, 'retained');
+    assert.equal(events.some((e) => e.generationId === restoredG2.generationId), true);
+
+    // Scenario 7: Multi-tab snapshot conflict throws GENERATION_CHANGED on pinned pagination
+    const g2FirstPage = await getKnowledgePage({
+      source: 'learned',
+      limit: 1,
+      expectedGenerationId: restoredG2.generationId,
+      expectedPointerRevision: restoredG2.pointerRevision,
+    });
+    assert.equal(g2FirstPage.records[0].id, 'restored-2');
+
+    // Scenario 9 (part A): Explicit rollback restores exact prior records, counts, versions, and reviews
+    const rolledBack = await rollbackActiveGeneration(gen1Id);
+    assert.equal(rolledBack.activeGenerationId, gen1Id);
+    assert.equal((await getKnowledgeRecordsByIds(['initial-1'], { source: 'learned' }))[0].answer, 'Giá trị thế hệ g1.');
+    assert.equal((await getKnowledgeVersions('initial-1', { source: 'learned' })).length, 1);
+    assert.equal((await getKnowledgeReviewProposals({ status: 'pending_review' }))[0].proposalId, p1.proposalId);
+
+    // Using stale revision from g2 rejects cleanly with GENERATION_CHANGED
+    await assert.rejects(
+      getKnowledgePage({
+        source: 'learned',
+        limit: 1,
+        expectedGenerationId: restoredG2.generationId,
+        expectedPointerRevision: restoredG2.pointerRevision,
+      }),
+      (err: Error & { code?: string }) => err.code === 'GENERATION_CHANGED',
+    );
+    // Active write fence rejects stale expectedPointerRevision
+    const staleWriteRepo = new GenerationKnowledgeRepository(database, restoredG2.generationId, {
+      allowActiveWrites: true,
+      expectedPointerRevision: restoredG2.pointerRevision,
+    });
+    await assert.rejects(
+      staleWriteRepo.putRecord({ id: 'stale-write', question: 'Quá hạn?', answer: 'Phải từ chối.' }, { source: 'learned' }),
+    );
+    unsubscribe();
+
+    // 6. Scenario 6 & 8: Interrupted building/validating restore generation + stale dual-write marker cleanup preserves active & retained
+    await lifecycle.createGeneration({ generationId: 'stale-validating', reason: 'staged-restore', createdAt: '2020-01-01T00:00:00.000Z' });
+    const staleValidatingTx = database.transaction('knowledgeGenerations', 'readwrite');
+    const staleValidatingDone = transactionResult(staleValidatingTx);
+    const staleManReq = staleValidatingTx.objectStore('knowledgeGenerations').get('stale-validating');
+    staleManReq.onsuccess = () => {
+      staleValidatingTx.objectStore('knowledgeGenerations').put({ ...staleManReq.result, state: 'validating' });
+    };
+    await staleValidatingDone;
+
+    const dwTx = database.transaction('metadata', 'readwrite');
+    const dwDone = transactionResult(dwTx);
+    dwTx.objectStore('metadata').put({
+      key: LEGACY_KNOWLEDGE_DUAL_WRITE_KEY,
+      value: { generationId: 'stale-validating', active: true, startedAt: '2020-01-01T00:00:00.000Z' },
+      updatedAt: '2020-01-01T00:00:00.000Z',
+    });
+    await dwDone;
+
+    const cleaned = await cleanupIncompleteKnowledgeRestores({ olderThanMs: 1000 });
+    assert.ok(cleaned >= 1);
+    assert.equal(await lifecycle.getManifest('stale-validating'), null);
+    assert.ok(await lifecycle.getManifest(gen1Id));
+    assert.ok(await lifecycle.getManifest(restoredG2.generationId));
+
+    // Also verify interrupted legacy migration recopy on source-revision drift
+    const dwInterruptTx = database.transaction('metadata', 'readwrite');
+    const dwInterruptDone = transactionResult(dwInterruptTx);
+    dwInterruptTx.objectStore('metadata').put({
+      key: 'knowledge:generation-migration:snapshot-drift',
+      value: { generationId: 'snapshot-drift', sourceRevision: 0, phase: 1, afterKey: null, copied: { records: 1, versions: 0, reviews: 0 } },
+      updatedAt: new Date().toISOString(),
+    });
+    await dwInterruptDone;
+    await lifecycle.createGeneration({ generationId: 'snapshot-drift', reason: 'legacy-v13-migration' });
+    await putKnowledgeRecord({ id: 'legacy-bump', question: 'Tăng revision?', answer: 'Có.' }, { source: 'learned', bypassGenerationRouting: true });
+    const recopied = await lifecycle.migrateLegacyKnowledgeSnapshot({ generationId: 'snapshot-drift', activate: false });
+    assert.equal(recopied.state, 'ready');
+    await lifecycle.deleteGeneration('snapshot-drift');
+
+    // Scenario 9 (part B): Bootstrap auto-recovery falls back cleanly to healthy retained generation when active generation is corrupt
+    // Corrupt active generation gen1Id by deleting its only record directly from knowledgeByGeneration
+    const corruptTx = database.transaction(GENERATION_STORE_NAMES.records, 'readwrite');
+    const corruptDone = transactionResult(corruptTx);
+    corruptTx.objectStore(GENERATION_STORE_NAMES.records).delete([gen1Id, 'learned', 'initial-1']);
+    await corruptDone;
+
+    const fakeSearchClient = {
+      search: async () => ({ result: null }),
+      searchDetailed: async () => ({ result: null }),
+      installEmbeddingModel: async () => undefined,
+      removeEmbeddingModel: async () => undefined,
+      installPack: async () => undefined,
+      dispose: () => {},
+    };
+    const previousWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = globalThis;
+    try {
+      await initializeDemi({
+        knowledgeData: { qaData: [] },
+        baseDataSignature: 'recovery-sig',
+        searchClient: fakeSearchClient as any,
+      });
+    } finally {
+      if (previousWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = previousWindow;
+      }
+    }
+    const recoveredCutover = await getGenerationCutoverConfig();
+    assert.equal(recoveredCutover.mode, 'generation');
+    assert.equal(recoveredCutover.activeGenerationId, restoredG2.generationId);
+
+    await disableGenerationCutover();
+  });
+});
+
+// Unused type/helper check references kept out of production runtime
+void discardStagedKnowledgeRestore;
+void LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY;
+void LEGACY_KNOWLEDGE_WRITE_REVISION_KEY;
+

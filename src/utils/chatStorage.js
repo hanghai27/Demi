@@ -262,6 +262,15 @@ export function createKnowledgeExport(baseData, customEntries) {
   };
 }
 
+function isValidChatMessage(item) {
+  return Boolean(
+    item &&
+    typeof item.id === 'string' &&
+    (item.sender === 'user' || item.sender === 'bot') &&
+    typeof item.text === 'string'
+  );
+}
+
 /**
  * Tải lịch sử tin nhắn đã lưu từ localStorage (chuẩn hóa trạng thái isStreaming về false).
  */
@@ -283,13 +292,7 @@ export function loadChatHistory(customStorage) {
     }
 
     return parsed
-      .filter(
-        (item) =>
-          item &&
-          typeof item.id === 'string' &&
-          (item.sender === 'user' || item.sender === 'bot') &&
-          typeof item.text === 'string'
-      )
+      .filter(isValidChatMessage)
       .map((item) => ({
         id: item.id,
         sender: item.sender,
@@ -311,11 +314,7 @@ export function saveChatHistory(messages, customStorage) {
   const storage = resolveStorage(customStorage);
   if (!storage || !Array.isArray(messages) ||
     !canReplaceStoredValue(storage, CHAT_STORAGE_KEY, (value) =>
-      Array.isArray(value) && value.every((item) =>
-        item && typeof item.id === 'string' &&
-        (item.sender === 'user' || item.sender === 'bot') &&
-        typeof item.text === 'string'
-      )
+      Array.isArray(value) && value.every(isValidChatMessage)
     )) return false;
 
   try {
@@ -584,11 +583,7 @@ function validateBackupPayload(payload) {
     let valid;
     switch (key) {
       case CHAT_STORAGE_KEY:
-        valid = Array.isArray(value) && value.every((item) =>
-          item && typeof item.id === 'string' &&
-          (item.sender === 'user' || item.sender === 'bot') &&
-          typeof item.text === 'string'
-        );
+        valid = Array.isArray(value) && value.every(isValidChatMessage);
         break;
       case CUSTOM_KNOWLEDGE_KEY:
         valid = Boolean(validateKnowledgeEntries(value, KNOWLEDGE_LIMITS.maxCustomEntries));
@@ -824,6 +819,22 @@ export function resolveKnowledgeExportConflicts(baseData, learnedEntries, resolu
   let added = 0;
   let skipped = 0;
 
+  const appendResolvedEntry = (entry, learnedIndex, answer, preferredId = '') => {
+    let recordId = preferredId;
+    if (!recordId || ids.has(recordId)) {
+      let suffix = 1;
+      recordId = `learned-${learnedIndex}-${suffix}`;
+      while (ids.has(recordId)) recordId = `learned-${learnedIndex}-${++suffix}`;
+    }
+    ids.add(recordId);
+    qaData.push({
+      id: recordId,
+      keywords: [...new Set([entry.question.trim(), ...(entry.keywords || [])])],
+      answer,
+    });
+    added += 1;
+  };
+
   learnedEntries.forEach((entry, learnedIndex) => {
     if (!validateExportCandidate(entry)) {
       const choice = choiceByLearnedIndex.get(learnedIndex);
@@ -838,6 +849,7 @@ export function resolveKnowledgeExportConflicts(baseData, learnedEntries, resolu
     };
     const match = findSemanticMatch(candidate, qaData);
     const choice = choiceByLearnedIndex.get(learnedIndex);
+    const requestedId = typeof entry.id === 'string' ? entry.id.trim() : '';
 
     if (match) {
       if (match.existing.answer === candidate.answer) return;
@@ -845,49 +857,20 @@ export function resolveKnowledgeExportConflicts(baseData, learnedEntries, resolu
         skipped += 1;
         return;
       }
-
-      let generatedId = typeof entry.id === 'string' ? entry.id.trim() : '';
-      if (!generatedId || ids.has(generatedId)) {
-        let suffix = 1;
-        generatedId = `learned-${learnedIndex}-${suffix}`;
-        while (ids.has(generatedId)) generatedId = `learned-${learnedIndex}-${++suffix}`;
-      }
-      ids.add(generatedId);
-      qaData.push({
-        id: generatedId,
-        keywords: [...new Set([entry.question.trim(), ...(entry.keywords || [])])],
-        answer: candidate.answer,
-      });
-      added += 1;
+      appendResolvedEntry(entry, learnedIndex, candidate.answer, requestedId);
       return;
     }
 
-    const requestedId = typeof entry.id === 'string' ? entry.id.trim() : '';
     if (!requestedId || ids.has(requestedId)) {
       if (choice !== 'keep_learned') {
         skipped += 1;
         return;
       }
-      let suffix = 1;
-      let generatedId = `learned-${learnedIndex}-${suffix}`;
-      while (ids.has(generatedId)) generatedId = `learned-${learnedIndex}-${++suffix}`;
-      ids.add(generatedId);
-      qaData.push({
-        id: generatedId,
-        keywords: [...new Set([entry.question.trim(), ...(entry.keywords || [])])],
-        answer: candidate.answer,
-      });
-      added += 1;
+      appendResolvedEntry(entry, learnedIndex, candidate.answer);
       return;
     }
 
-    ids.add(requestedId);
-    qaData.push({
-      id: requestedId,
-      keywords: [...new Set([entry.question.trim(), ...(entry.keywords || [])])],
-      answer: candidate.answer,
-    });
-    added += 1;
+    appendResolvedEntry(entry, learnedIndex, candidate.answer, requestedId);
   });
 
   const data = { ...baseData, qaData };

@@ -1,7 +1,9 @@
 import { calculateSimilarity } from '../retrieval/chatbotEngine.js';
 import { extractKeywords } from '../../utils/textNormalization.js';
 
-export function learnFromCommand(payload, existing = []) {
+export const LEARN_DUPLICATE_THRESHOLD = 0.58;
+
+export function parseLearnCommandPayload(payload) {
   const raw = String(payload ?? '');
   const separatorIndex = raw.indexOf('|');
   if (separatorIndex < 1) {
@@ -11,30 +13,49 @@ export function learnFromCommand(payload, existing = []) {
   const question = raw.slice(0, separatorIndex).trim();
   const answer = raw.slice(separatorIndex + 1).trim();
   const validation = validateLearnedKnowledge({ question, answer });
-  if (!validation.valid) return { ok: false, error: validation.error };
+  if (!validation.valid) {
+    return { ok: false, error: validation.error };
+  }
+  return { ok: true, question, answer };
+}
 
-  let duplicate;
-  let duplicateSimilarity = 0;
-  for (const item of existing) {
-    if (!item?.question) continue;
+export function findNearDuplicateKnowledge(
+  question,
+  candidates = [],
+  { excludeId = null, threshold = LEARN_DUPLICATE_THRESHOLD } = {}
+) {
+  let bestMatch = null;
+  let bestSimilarity = 0;
+
+  for (const item of candidates) {
+    if (!item?.question || (excludeId !== null && item.id === excludeId)) continue;
     const similarity = calculateSimilarity(question, item.question);
-    if (similarity >= 0.58) {
-      duplicate = item;
-      duplicateSimilarity = similarity;
-      break;
+    if (similarity >= threshold && similarity > bestSimilarity) {
+      bestMatch = item;
+      bestSimilarity = similarity;
     }
   }
+
+  return bestMatch ? { item: bestMatch, similarity: bestSimilarity } : null;
+}
+
+export function learnFromCommand(payload, existing = []) {
+  const parsed = parseLearnCommandPayload(payload);
+  if (!parsed.ok) return parsed;
+
+  const { question, answer } = parsed;
+  const match = findNearDuplicateKnowledge(question, existing);
   const now = new Date().toISOString();
 
-  if (duplicate) {
+  if (match) {
     return {
       ok: true,
       updated: false,
       reviewRequired: true,
-      duplicate,
-      similarity: duplicateSimilarity,
+      duplicate: match.item,
+      similarity: match.similarity,
       entry: {
-        ...duplicate,
+        ...match.item,
         question,
         answer,
         keywords: extractKeywords(question),

@@ -79,6 +79,22 @@ export function calculateSimilarity(left, right) {
   ));
 }
 
+function isApprovedKnowledgeEntry(item) {
+  return Boolean(
+    item &&
+    (!item.status || item.status === 'approved') &&
+    typeof item.answer === 'string' &&
+    item.answer.trim()
+  );
+}
+
+function getEntryComparablePhrases(item) {
+  return [
+    item.question,
+    ...(Array.isArray(item.keywords) ? item.keywords : []),
+  ].filter((candidate) => typeof candidate === 'string' && candidate.trim());
+}
+
 export function findBestAnswer(question, entries = [], options = {}) {
   if (typeof question !== 'string' || !question.trim() || !Array.isArray(entries)) {
     return { status: 'unknown', answer: FALLBACK_MESSAGE, question };
@@ -87,16 +103,10 @@ export function findBestAnswer(question, entries = [], options = {}) {
   // This also covers short questions whose words are all filtered as stopwords,
   // so correctness does not depend on keyword extraction.
   const normalizedQuestion = normalizeText(question);
-  for (const item of entries) {
-    if (!item || (item.status && item.status !== 'approved') ||
-      typeof item.answer !== 'string' || !item.answer.trim()) continue;
+  const approvedEntries = entries.filter(isApprovedKnowledgeEntry);
 
-    const exactCandidates = [
-      item.question,
-      ...(Array.isArray(item.keywords) ? item.keywords : []),
-    ];
-    if (exactCandidates.some((candidate) =>
-      typeof candidate === 'string' &&
+  for (const item of approvedEntries) {
+    if (getEntryComparablePhrases(item).some((candidate) =>
       normalizeText(candidate) === normalizedQuestion
     )) {
       return {
@@ -112,13 +122,8 @@ export function findBestAnswer(question, entries = [], options = {}) {
   let bestMatch = null;
   let bestScore = 0;
 
-  for (const item of entries) {
-    if (!item || (item.status && item.status !== 'approved') || typeof item.answer !== 'string' || !item.answer.trim()) continue;
-
-    const keywords = Array.isArray(item.keywords) ? item.keywords.filter(Boolean) : [];
-    const candidates = [item.question, ...keywords].filter(
-      (candidate) => typeof candidate === 'string' && candidate.trim(),
-    );
+  for (const item of approvedEntries) {
+    const candidates = getEntryComparablePhrases(item);
     if (!candidates.length) continue;
 
     const score = Math.max(...candidates.map((candidate) =>

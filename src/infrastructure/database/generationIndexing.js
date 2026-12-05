@@ -3,6 +3,7 @@ import {
   acquireLegacyKnowledgeWriteBarrier,
   checkStorageQuotaForBytes,
   GENERATION_CLEANUP_PREFIX,
+  GENERATION_CUTOVER_KEY,
   GENERATION_JOURNAL_PREFIX,
   GENERATION_MIGRATION_PREFIX,
   getLegacyKnowledgeWriteRevision,
@@ -1078,8 +1079,13 @@ export class GenerationLifecycleManager {
     return readyManifest;
   }
 
-  /** @param {{ activatedAt?: string }} [options] */
-  async activateGeneration(generationId, { activatedAt = new Date().toISOString() } = {}) {
+  /** @param {{ activatedAt?: string, cutover?: { dualWriteLegacy?: boolean, reason?: string } | null, extraMetadataPuts?: Array<{ key: string, value: unknown }>, deleteMetadataKeys?: string[] }} [options] */
+  async activateGeneration(generationId, {
+    activatedAt = new Date().toISOString(),
+    cutover = null,
+    extraMetadataPuts = [],
+    deleteMetadataKeys = [],
+  } = {}) {
     requireNonEmptyString(generationId, 'generationId');
     if (!Number.isFinite(Date.parse(activatedAt))) throw new TypeError('activatedAt must be a valid date string.');
     const transaction = this.database.transaction(
@@ -1090,10 +1096,16 @@ export class GenerationLifecycleManager {
     const metadata = transaction.objectStore(this.metadataStore);
     const manifests = transaction.objectStore(GENERATION_STORE_NAMES.manifests);
     let pointer;
+    let nextCutover = null;
     const pointerRequest = metadata.get(GENERATION_ACTIVE_POINTER_KEY);
     const targetRequest = manifests.get(generationId);
-    Promise.all([generationRequestResult(pointerRequest), generationRequestResult(targetRequest)])
-      .then(([current, target]) => {
+    const cutoverRequest = cutover ? metadata.get(GENERATION_CUTOVER_KEY) : null;
+    Promise.all([
+      generationRequestResult(pointerRequest),
+      generationRequestResult(targetRequest),
+      cutoverRequest ? generationRequestResult(cutoverRequest) : Promise.resolve(null),
+    ])
+      .then(([current, target, existingCutoverEntry]) => {
         if (!target || target.state !== 'ready') {
           transaction.abort();
           return;
@@ -1110,6 +1122,37 @@ export class GenerationLifecycleManager {
         manifests.put({ ...target, state: 'active', activatedAt, updatedAt: activatedAt });
         pointer = { key: GENERATION_ACTIVE_POINTER_KEY, generationId, revision, updatedAt: activatedAt };
         metadata.put(pointer);
+        if (cutover && typeof cutover === 'object') {
+          const dualWriteLegacy = cutover.dualWriteLegacy !== undefined
+            ? Boolean(cutover.dualWriteLegacy)
+            : Boolean(existingCutoverEntry?.value?.dualWriteLegacy);
+          nextCutover = {
+            mode: 'generation',
+            activeGenerationId: generationId,
+            dualWriteLegacy,
+            ...(cutover.reason ? { reason: cutover.reason } : {}),
+            updatedAt: activatedAt,
+          };
+          metadata.put({
+            key: GENERATION_CUTOVER_KEY,
+            value: nextCutover,
+            updatedAt: activatedAt,
+          });
+        }
+        for (const item of extraMetadataPuts) {
+          if (item && typeof item.key === 'string' && item.key) {
+            metadata.put({
+              key: item.key,
+              value: item.value,
+              updatedAt: activatedAt,
+            });
+          }
+        }
+        for (const key of deleteMetadataKeys) {
+          if (typeof key === 'string' && key) {
+            metadata.delete(key);
+          }
+        }
       })
       .catch(() => transaction.abort());
     await completed;
@@ -1117,13 +1160,19 @@ export class GenerationLifecycleManager {
     if (typeof BroadcastChannel !== 'undefined') {
       const channel = new BroadcastChannel('demi-generation');
       channel.postMessage({ type: 'active-generation-changed', ...pointer });
+      if (nextCutover) {
+        channel.postMessage({ type: 'generation-cutover-changed', ...nextCutover });
+      }
       channel.close();
     }
     return pointer;
   }
 
-  /** @param {{ rolledBackAt?: string }} [options] */
-  async rollbackGeneration(generationId, { rolledBackAt = new Date().toISOString() } = {}) {
+  /** @param {{ rolledBackAt?: string, cutover?: { dualWriteLegacy?: boolean, reason?: string } | null }} [options] */
+  async rollbackGeneration(generationId, {
+    rolledBackAt = new Date().toISOString(),
+    cutover = null,
+  } = {}) {
     requireNonEmptyString(generationId, 'generationId');
     if (!Number.isFinite(Date.parse(rolledBackAt))) throw new TypeError('rolledBackAt must be a valid date string.');
     const transaction = this.database.transaction(
@@ -1134,10 +1183,16 @@ export class GenerationLifecycleManager {
     const metadata = transaction.objectStore(this.metadataStore);
     const manifests = transaction.objectStore(GENERATION_STORE_NAMES.manifests);
     let pointer;
+    let nextCutover = null;
     const currentRequest = metadata.get(GENERATION_ACTIVE_POINTER_KEY);
     const targetRequest = manifests.get(generationId);
-    Promise.all([generationRequestResult(currentRequest), generationRequestResult(targetRequest)])
-      .then(([current, target]) => {
+    const cutoverRequest = cutover ? metadata.get(GENERATION_CUTOVER_KEY) : null;
+    Promise.all([
+      generationRequestResult(currentRequest),
+      generationRequestResult(targetRequest),
+      cutoverRequest ? generationRequestResult(cutoverRequest) : Promise.resolve(null),
+    ])
+      .then(([current, target, existingCutoverEntry]) => {
         if (!target || target.state !== 'retained' || current?.generationId === generationId) {
           transaction.abort();
           return;
@@ -1154,6 +1209,23 @@ export class GenerationLifecycleManager {
         manifests.put({ ...target, state: 'active', activatedAt: rolledBackAt, updatedAt: rolledBackAt });
         pointer = { key: GENERATION_ACTIVE_POINTER_KEY, generationId, revision, updatedAt: rolledBackAt };
         metadata.put(pointer);
+        if (cutover && typeof cutover === 'object') {
+          const dualWriteLegacy = cutover.dualWriteLegacy !== undefined
+            ? Boolean(cutover.dualWriteLegacy)
+            : Boolean(existingCutoverEntry?.value?.dualWriteLegacy);
+          nextCutover = {
+            mode: 'generation',
+            activeGenerationId: generationId,
+            dualWriteLegacy,
+            ...(cutover.reason ? { reason: cutover.reason } : {}),
+            updatedAt: rolledBackAt,
+          };
+          metadata.put({
+            key: GENERATION_CUTOVER_KEY,
+            value: nextCutover,
+            updatedAt: rolledBackAt,
+          });
+        }
       })
       .catch(() => transaction.abort());
     await completed;
@@ -1161,6 +1233,9 @@ export class GenerationLifecycleManager {
     if (typeof BroadcastChannel !== 'undefined') {
       const channel = new BroadcastChannel('demi-generation');
       channel.postMessage({ type: 'active-generation-changed', ...pointer, rollback: true });
+      if (nextCutover) {
+        channel.postMessage({ type: 'generation-cutover-changed', ...nextCutover });
+      }
       channel.close();
     }
     return pointer;
@@ -1289,6 +1364,13 @@ export class GenerationLifecycleManager {
    * Holds the write barrier only briefly at startup (to set the high-water anchor)
    * and at final catch-up + verification, allowing tabs to continue writing while
    * bulk copy runs.
+   *
+   * @param {{
+   *   generationId: string,
+   *   activate?: boolean,
+   *   checkQuota?: boolean,
+   *   onProgress?: (progress: Record<string, unknown>) => void | Promise<void>,
+   * }} [options]
    */
   async migrateLegacyWithDualWrite({
     generationId,
@@ -1469,14 +1551,31 @@ export class GenerationLifecycleManager {
         .sort((a, b) => a.value.revision - b.value.revision);
 
       let needsFullReconcile = false;
+      const sourceReconciles = new Set();
       for (const { value: entry } of sortedEntries) {
         await renewFinal();
         if (entry.op === 'untracked_legacy_tx' || entry.op === 'commitRestore' || entry.op === 'rebuildEmbedding' || entry.op === 'clearEmbedding') {
           needsFullReconcile = true;
           break;
         }
+        if (entry.op === 'replaceSource') {
+          if (entry.source) sourceReconciles.add(entry.source);
+          else needsFullReconcile = true;
+          checkpoint.appliedRevision = entry.revision;
+          continue;
+        }
+        if (entry.op === 'replacePack' || entry.op === 'removePack') {
+          sourceReconciles.add('pack');
+          checkpoint.appliedRevision = entry.revision;
+          continue;
+        }
         await this._replayJournalEntry(repository, entry);
         checkpoint.appliedRevision = entry.revision;
+      }
+      if (!needsFullReconcile && sourceReconciles.size > 0) {
+        for (const source of sourceReconciles) {
+          await this._reconcileLegacySourceIntoGeneration(repository, source, renewFinal);
+        }
       }
 
       if (needsFullReconcile || sortedEntries.length > 0) {
@@ -1575,7 +1674,11 @@ export class GenerationLifecycleManager {
   async _replayJournalEntry(repository, entry) {
     switch (entry.op) {
       case 'putRecord':
-        await repository.putRecord(entry.record, { source: entry.source || entry.record?.source || 'learned' });
+        await this._reconcileLegacyRecordVersionsReviews(
+          repository,
+          entry.source || entry.record?.source || 'learned',
+          entry.record?.id || entry.recordId,
+        );
         break;
       case 'putRecords':
         await repository.putRecords(entry.records || [], {
@@ -1584,23 +1687,16 @@ export class GenerationLifecycleManager {
         });
         break;
       case 'deleteRecord':
-        await repository.deleteRecord(entry.source || 'learned', entry.recordId);
-        break;
-      case 'replaceSource':
-        await repository.replaceSource(entry.source, entry.records || []);
-        break;
-      case 'replacePack':
-        await repository.replacePack(entry.packId, entry.records || []);
-        break;
-      case 'removePack':
-        await repository.removePack(entry.packId);
+        await this._reconcileLegacyRecordVersionsReviews(
+          repository,
+          entry.source || 'learned',
+          entry.recordId,
+        );
         break;
       case 'mergeHistory':
         await repository.mergeHistory({ versions: entry.versions || [], reviews: entry.reviews || [] });
         break;
       case 'createReviewProposal':
-        await this._reconcileLegacyRecordVersionsReviews(repository, entry.source || 'learned', entry.recordId);
-        break;
       case 'resolveReviewProposal':
         await this._reconcileLegacyRecordVersionsReviews(repository, entry.source || 'learned', entry.recordId);
         break;
@@ -1610,36 +1706,94 @@ export class GenerationLifecycleManager {
   }
 
   async _reconcileLegacyRecordVersionsReviews(repository, source, recordId) {
+    if (!recordId) return;
     const tx = this.database.transaction(['knowledge', 'knowledgeVersions', 'knowledgeReviews'], 'readonly');
     const done = generationTransactionResult(tx);
     const [rec, vers, revs] = await Promise.all([
-      recordId ? generationRequestResult(tx.objectStore('knowledge').get([source, recordId])) : Promise.resolve(null),
-      recordId ? generationRequestResult(tx.objectStore('knowledgeVersions').index('sourceRecord').getAll([source, recordId])) : Promise.resolve([]),
-      recordId ? generationRequestResult(tx.objectStore('knowledgeReviews').index('sourceRecord').getAll([source, recordId])) : Promise.resolve([]),
+      generationRequestResult(tx.objectStore('knowledge').get([source, recordId])),
+      generationRequestResult(tx.objectStore('knowledgeVersions').index('sourceRecord').getAll([source, recordId])),
+      generationRequestResult(tx.objectStore('knowledgeReviews').index('sourceRecord').getAll([source, recordId])),
     ]);
     await done;
     if (rec) {
       await repository.putRecords([rec]);
-    } else if (recordId) {
+    } else {
       await repository.deleteRecord(source, recordId);
     }
-    if (vers.length) {
-      const delTx = this.database.transaction([GENERATION_STORE_NAMES.versions, GENERATION_STORE_NAMES.manifests], 'readwrite');
-      const delDone = generationTransactionResult(delTx);
-      guardGenerationWritable(delTx, repository.generationId);
-      const vStore = delTx.objectStore(GENERATION_STORE_NAMES.versions);
-      const existing = await generationRequestResult(vStore.index('generationRecord').getAllKeys([repository.generationId, source, recordId]));
-      for (const k of existing) vStore.delete(k);
-      for (const v of vers) vStore.put({ ...v, generationId: repository.generationId });
-      await delDone;
+    const delTx = this.database.transaction([GENERATION_STORE_NAMES.versions, GENERATION_STORE_NAMES.manifests], 'readwrite');
+    const delDone = generationTransactionResult(delTx);
+    guardGenerationWritable(delTx, repository.generationId);
+    const vStore = delTx.objectStore(GENERATION_STORE_NAMES.versions);
+    const existingVers = await generationRequestResult(vStore.index('generationRecord').getAllKeys([repository.generationId, source, recordId]));
+    for (const k of existingVers) vStore.delete(k);
+    for (const v of vers) vStore.put({ ...v, generationId: repository.generationId });
+    await delDone;
+
+    const rTx = this.database.transaction([GENERATION_STORE_NAMES.reviews, GENERATION_STORE_NAMES.manifests], 'readwrite');
+    const rDone = generationTransactionResult(rTx);
+    guardGenerationWritable(rTx, repository.generationId);
+    const rStore = rTx.objectStore(GENERATION_STORE_NAMES.reviews);
+    const existingRevs = await generationRequestResult(rStore.index('generationSourceRecord').getAllKeys([repository.generationId, source, recordId]));
+    for (const k of existingRevs) rStore.delete(k);
+    for (const r of revs) rStore.put({ ...r, generationId: repository.generationId });
+    await rDone;
+  }
+
+  async _reconcileLegacySourceIntoGeneration(repository, source, renewBarrier) {
+    const generationId = repository.generationId;
+    while (true) {
+      await renewBarrier?.();
+      const tx = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
+      const done = generationTransactionResult(tx);
+      const store = tx.objectStore(GENERATION_STORE_NAMES.records);
+      const existing = await generationRequestResult(
+        store.index('generationSource').getAll(IDBKeyRange.only([generationId, source]), this.batchSize)
+      );
+      await done;
+      if (!existing.length) break;
+      for (const rec of existing) {
+        await repository.deleteRecord(source, rec.id);
+      }
+      if (existing.length < this.batchSize) break;
     }
-    if (revs.length) {
-      const rTx = this.database.transaction([GENERATION_STORE_NAMES.reviews, GENERATION_STORE_NAMES.manifests], 'readwrite');
-      const rDone = generationTransactionResult(rTx);
-      guardGenerationWritable(rTx, repository.generationId);
-      const rStore = rTx.objectStore(GENERATION_STORE_NAMES.reviews);
-      for (const r of revs) rStore.put({ ...r, generationId: repository.generationId });
-      await rDone;
+    while (true) {
+      await renewBarrier?.();
+      const vTx = this.database.transaction(GENERATION_STORE_NAMES.versions, 'readwrite');
+      const vDone = generationTransactionResult(vTx);
+      const vStore = vTx.objectStore(GENERATION_STORE_NAMES.versions);
+      const vKeys = await generationRequestResult(
+        vStore.index('generationSource').getAllKeys(IDBKeyRange.only([generationId, source]), this.batchSize)
+      );
+      for (const k of vKeys) vStore.delete(k);
+      await vDone;
+      if (vKeys.length < this.batchSize) break;
+    }
+    for (const [legacyStore, target] of [
+      ['knowledge', 'records'],
+      ['knowledgeVersions', 'versions'],
+    ]) {
+      let afterKey = null;
+      while (true) {
+        await renewBarrier?.();
+        const tx = this.database.transaction(legacyStore, 'readonly');
+        const done = generationTransactionResult(tx);
+        const store = tx.objectStore(legacyStore);
+        const lower = afterKey === null
+          ? (target === 'records' ? [source, ''] : [source, '', ''])
+          : afterKey;
+        const upper = target === 'records' ? [source, '\uffff'] : [source, '\uffff', '\uffff'];
+        const range = IDBKeyRange.bound(lower, upper, afterKey !== null, false);
+        const [rows, keys] = await Promise.all([
+          generationRequestResult(store.getAll(range, this.batchSize)),
+          generationRequestResult(store.getAllKeys(range, this.batchSize)),
+        ]);
+        await done;
+        if (!rows.length) break;
+        if (target === 'records') await repository.putRecords(rows);
+        else await repository.putVersions(rows);
+        afterKey = keys.at(-1);
+        if (rows.length < this.batchSize) break;
+      }
     }
   }
 
@@ -2284,8 +2438,12 @@ export class GenerationKnowledgeRepository {
     if (source !== null && !['bundled', 'custom', 'learned', 'pack'].includes(source)) {
       throw new Error(`Invalid knowledge source: ${source}.`);
     }
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
+    const transaction = this.database.transaction(
+      this._readStores([GENERATION_STORE_NAMES.records]),
+      'readonly',
+    );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const countIndex = store.index('generationSource');
     const count = source === null
@@ -2347,8 +2505,12 @@ export class GenerationKnowledgeRepository {
     const uniqueIds = [...new Set(ids.map((id) => requireNonEmptyString(id, 'recordId')))];
     if (!uniqueIds.length) return [];
 
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
+    const transaction = this.database.transaction(
+      this._readStores([GENERATION_STORE_NAMES.records]),
+      'readonly',
+    );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const store = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const requests = uniqueIds.map((id) => generationRequestResult(
       store.get([this.generationId, source, id])
@@ -2364,8 +2526,12 @@ export class GenerationKnowledgeRepository {
       throw new Error(`Invalid knowledge source: ${source}.`);
     }
     requireNonEmptyString(recordId, 'recordId');
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.records, 'readonly');
+    const transaction = this.database.transaction(
+      this._readStores([GENERATION_STORE_NAMES.records]),
+      'readonly',
+    );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const request = transaction.objectStore(GENERATION_STORE_NAMES.records)
       .get([this.generationId, source, recordId]);
     const record = await generationRequestResult(request);
@@ -2591,11 +2757,12 @@ export class GenerationKnowledgeRepository {
       throw new RangeError('limit must be between 1 and 5000.');
     }
 
-    const transaction = this.database.transaction([
-      GENERATION_STORE_NAMES.records,
-      storeName,
-    ], 'readonly');
+    const transaction = this.database.transaction(
+      this._readStores([GENERATION_STORE_NAMES.records, storeName]),
+      'readonly',
+    );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const postingIndex = transaction.objectStore(storeName)
       .index(source === undefined ? 'generationValue' : 'generationValueSource');
@@ -2720,10 +2887,11 @@ export class GenerationKnowledgeRepository {
     const vectorKeys = pretrainedEmbeddingKeys(queryVector);
     if (!vectorKeys.length) return [];
     const transaction = this.database.transaction(
-      GENERATION_STORE_NAMES.pretrainedVectors,
+      this._readStores([GENERATION_STORE_NAMES.pretrainedVectors]),
       'readonly',
     );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const index = transaction.objectStore(GENERATION_STORE_NAMES.pretrainedVectors)
       .index(source === null ? 'generationValue' : 'generationValueSource');
     const counts = await Promise.all(vectorKeys.map(async (key) => ({
@@ -2791,8 +2959,12 @@ export class GenerationKnowledgeRepository {
     const vectorKeys = getOfflineVectorKeys(query, 12);
     if (!vectorKeys.length) return [];
 
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.vectors, 'readonly');
+    const transaction = this.database.transaction(
+      this._readStores([GENERATION_STORE_NAMES.vectors]),
+      'readonly',
+    );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const index = transaction.objectStore(GENERATION_STORE_NAMES.vectors)
       .index(source === null ? 'generationValue' : 'generationValueSource');
     const counts = await Promise.all(vectorKeys.map(async (key) => ({
@@ -2864,11 +3036,15 @@ export class GenerationKnowledgeRepository {
     }
 
     const queryTokens = uniqueStrings(normalizedQuery.split(' ').filter(Boolean), 12);
-    const transaction = this.database.transaction([
-      GENERATION_STORE_NAMES.records,
-      GENERATION_STORE_NAMES.tokens,
-    ], 'readonly');
+    const transaction = this.database.transaction(
+      this._readStores([
+        GENERATION_STORE_NAMES.records,
+        GENERATION_STORE_NAMES.tokens,
+      ]),
+      'readonly',
+    );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const recordsStore = transaction.objectStore(GENERATION_STORE_NAMES.records);
     const exactIndex = recordsStore.index('generationQuestionSource');
     const tokenIndex = transaction.objectStore(GENERATION_STORE_NAMES.tokens)
@@ -3020,8 +3196,12 @@ export class GenerationKnowledgeRepository {
   async getVersions(source, recordId) {
     requireNonEmptyString(source, 'source');
     requireNonEmptyString(recordId, 'recordId');
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.versions, 'readonly');
+    const transaction = this.database.transaction(
+      this._readStores([GENERATION_STORE_NAMES.versions]),
+      'readonly',
+    );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const request = transaction.objectStore(GENERATION_STORE_NAMES.versions)
       .index('generationRecord')
       .getAll([this.generationId, source, recordId]);
@@ -3264,10 +3444,14 @@ export class GenerationKnowledgeRepository {
 
   async getReviewProposals({ status } = {}) {
     if (status !== undefined) requireNonEmptyString(status, 'status');
-    const transaction = this.database.transaction(GENERATION_STORE_NAMES.reviews, 'readonly');
+    const transaction = this.database.transaction(
+      this._readStores([GENERATION_STORE_NAMES.reviews]),
+      'readonly',
+    );
     const completed = generationTransactionResult(transaction);
+    this._guardRead(transaction);
     const index = transaction.objectStore(GENERATION_STORE_NAMES.reviews)
-      .index(status === undefined ? 'generationStatus' : 'generationStatus');
+      .index('generationStatus');
     const key = status === undefined
       ? IDBKeyRange.bound([this.generationId, ''], [this.generationId, '\uffff'])
       : IDBKeyRange.only([this.generationId, status]);

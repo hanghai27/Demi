@@ -1,25 +1,136 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
-  ArrowUpRight,
+  ArrowRight,
   BookOpen,
   Check,
+  ChevronDown,
+  Code2,
   Copy,
+  Cpu,
+  Database,
   Download,
+  HelpCircle,
+  Lightbulb,
   Menu,
+  MessageSquare,
   Moon,
-  MessageSquarePlus,
+  MoreHorizontal,
   PackageOpen,
   Plus,
   Send,
-  ShieldCheck,
   Sparkles,
-  Sun,
   Square,
+  Sun,
   Trash2,
   Upload,
   User,
   X,
 } from 'lucide-react';
+
+function DemiBrandMark({ size = 32 }) {
+  const gradId = useId();
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 40 40"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <defs>
+        <linearGradient id={gradId} x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#9D85FF" />
+          <stop offset="55%" stopColor="#6140EB" />
+          <stop offset="100%" stopColor="#4F9CF9" />
+        </linearGradient>
+      </defs>
+      <rect width="40" height="40" rx="12" fill={`url(#${gradId})`} fillOpacity="0.18" />
+      <rect x="0.75" y="0.75" width="38.5" height="38.5" rx="11.25" stroke={`url(#${gradId})`} strokeOpacity="0.55" strokeWidth="1.5" />
+      <path
+        d="M20 8.5L29.5 14V26L20 31.5L10.5 26V14L20 8.5Z"
+        stroke={`url(#${gradId})`}
+        strokeWidth="2.2"
+        strokeLinejoin="round"
+      />
+      <circle cx="20" cy="20" r="4.2" fill={`url(#${gradId})`} />
+    </svg>
+  );
+}
+
+function DemiOrbHero() {
+  const coreId = useId();
+  const glowId = useId();
+  return (
+    <div
+      aria-hidden="true"
+      className="demi-orb-ring flex h-16 w-16 items-center justify-center rounded-full"
+    >
+      <svg width="64" height="64" viewBox="0 0 64 64" fill="none">
+        <defs>
+          <radialGradient id={coreId} cx="35%" cy="28%" r="72%">
+            <stop offset="0%" stopColor="#F5D0FE" />
+            <stop offset="32%" stopColor="#9B7BFF" />
+            <stop offset="68%" stopColor="#4328C9" />
+            <stop offset="100%" stopColor="#12142B" />
+          </radialGradient>
+          <linearGradient id={glowId} x1="10" y1="54" x2="54" y2="10" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#60A5FA" stopOpacity="0.65" />
+            <stop offset="50%" stopColor="#C084FC" stopOpacity="0.85" />
+            <stop offset="100%" stopColor="#F472B6" stopOpacity="0.55" />
+          </linearGradient>
+        </defs>
+        <circle cx="32" cy="32" r="31" fill={`url(#${coreId})`} />
+        <ellipse
+          cx="32"
+          cy="32"
+          rx="23"
+          ry="11"
+          transform="rotate(-24 32 32)"
+          stroke={`url(#${glowId})`}
+          strokeWidth="2.2"
+          strokeOpacity="0.72"
+        />
+        <ellipse
+          cx="25"
+          cy="21"
+          rx="9"
+          ry="5"
+          transform="rotate(-18 25 21)"
+          fill="#FFFFFF"
+          fillOpacity="0.22"
+        />
+      </svg>
+    </div>
+  );
+}
+
+function StarterIcon({ id }) {
+  if (id === 'sug-programming') return <Code2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />;
+  if (id === 'sug-ideas') return <Lightbulb className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />;
+  return <BookOpen className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />;
+}
+
+function llmStatusSummary(llmStatus) {
+  switch (llmStatus) {
+    case 'loaded':
+      return 'Qwen2.5 0.5B · Sẵn sàng';
+    case 'generating':
+      return 'Qwen2.5 0.5B · Đang trả lời';
+    case 'loading':
+      return 'Qwen2.5 0.5B · Đang nạp';
+    case 'error':
+      return 'Qwen2.5 0.5B · Lỗi nạp';
+    default:
+      return 'Qwen2.5 0.5B · Cục bộ';
+  }
+}
+
+const COMPOSER_CHIP_CLASS =
+  'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-transparent px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45';
+
+const MENU_ITEM_CLASS =
+  'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45';
 
 export function ChatInput({
   onSendMessage,
@@ -28,11 +139,15 @@ export function ChatInput({
   disabled,
   draft,
   onDraftChange,
+  onImportKnowledge,
+  onImportKnowledgePack,
+  knowledgeActionsDisabled,
 }) {
   const [inputState, setInputState] = useState(() => ({
     draft,
     value: typeof draft === 'string' ? draft : '',
   }));
+  const inputRef = useRef(null);
   const inputValue =
     typeof draft === 'string' && draft !== inputState.draft
       ? draft
@@ -48,16 +163,24 @@ export function ChatInput({
     onDraftChange?.('');
   };
 
+  const handlePrefillLearn = () => {
+    const nextDraft = '/learn ';
+    setInputState({ draft, value: nextDraft });
+    onDraftChange?.(nextDraft);
+    inputRef.current?.focus();
+  };
+
   return (
-    <div className="demi-composer-shell border-t border-[var(--border)] bg-[var(--surface-panel)] px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-4">
+    <div className="shrink-0 px-3 pt-2 pb-[max(0.85rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-5">
       <form
         onSubmit={handleSubmit}
-        className="demi-composer mx-auto flex max-w-3xl items-center gap-2.5 rounded-full border border-[var(--border-strong)] bg-[var(--surface-raised)] p-1.5 pl-4 shadow-xs transition-colors focus-within:border-[var(--accent)] focus-within:bg-[var(--surface-panel)] focus-within:ring-2 focus-within:ring-[var(--accent)]/15"
+        className="demi-composer mx-auto flex max-w-3xl flex-col gap-2.5 rounded-2xl border p-3 transition-colors focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/15 sm:p-3.5"
       >
         <label htmlFor="chat-message-input" className="sr-only">
           Nhập câu hỏi cho trợ lý AI Demi
         </label>
         <input
+          ref={inputRef}
           id="chat-message-input"
           type="text"
           value={inputValue}
@@ -65,31 +188,70 @@ export function ChatInput({
             setInputState({ draft, value: event.target.value });
             onDraftChange?.(event.target.value);
           }}
-          placeholder="Đặt câu hỏi hoặc gõ /help để xem lệnh..."
+          placeholder="Đặt câu hỏi, nhập /learn để dạy kiến thức hoặc /help để xem lệnh..."
           autoComplete="off"
-          className="h-10 min-w-0 flex-1 bg-transparent text-base text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none sm:text-sm"
+          className="h-10 w-full min-w-0 bg-transparent px-1 text-base text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none sm:text-sm"
         />
-        {isStreaming ? (
-          <button
-            type="button"
-            onClick={onStopGenerating}
-            aria-label="Dừng phản hồi"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--danger-soft)] px-4 text-sm font-semibold text-[var(--danger)] transition-colors duration-150 hover:bg-[var(--danger-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)] sm:px-5"
-          >
-            <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-            <span className="hidden sm:inline">Dừng</span>
-          </button>
-        ) : (
-          <button
-            type="submit"
-            disabled={!canSubmit}
-            aria-label="Gửi tin nhắn"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-full bg-[var(--accent-strong)] px-4 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:bg-[var(--surface-hover)] disabled:text-[var(--text-muted)] sm:px-5"
-          >
-            <span className="hidden sm:inline">Gửi</span>
-            <Send className="h-4 w-4" aria-hidden="true" />
-          </button>
-        )}
+
+        <div className="flex items-end justify-between gap-2 pt-0.5 sm:items-center">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            {onImportKnowledge && (
+              <button
+                type="button"
+                onClick={onImportKnowledge}
+                disabled={knowledgeActionsDisabled}
+                className={COMPOSER_CHIP_CLASS}
+              >
+                <Upload className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>Import JSON</span>
+              </button>
+            )}
+            {onImportKnowledgePack && (
+              <button
+                type="button"
+                onClick={onImportKnowledgePack}
+                disabled={knowledgeActionsDisabled}
+                className={COMPOSER_CHIP_CLASS}
+              >
+                <PackageOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>Gói kiến thức</span>
+              </button>
+            )}
+            {onDraftChange && (
+              <button
+                type="button"
+                onClick={handlePrefillLearn}
+                disabled={disabled || isStreaming}
+                className={COMPOSER_CHIP_CLASS}
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                <span>Dạy /learn</span>
+              </button>
+            )}
+          </div>
+
+          {isStreaming ? (
+            <button
+              type="button"
+              onClick={onStopGenerating}
+              aria-label="Dừng phản hồi"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 text-xs font-semibold text-[var(--danger)] transition-colors duration-150 hover:bg-[var(--danger)] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)]"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+              <span>Dừng</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!canSubmit}
+              aria-label="Gửi tin nhắn"
+              className="demi-send-button inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm font-semibold text-white transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:bg-[var(--surface-raised)] disabled:bg-none disabled:text-[var(--text-muted)] disabled:shadow-none sm:w-auto sm:gap-1.5 sm:px-3.5"
+            >
+              <span className="hidden sm:inline">Gửi</span>
+              <Send className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </form>
     </div>
   );
@@ -99,6 +261,11 @@ export function ChatSidebar({
   onSelectQuestion,
   suggestedQuestions,
   onNewChat,
+  onOpenLearningManager,
+  learnedTotal = 0,
+  originalCount = 0,
+  reviewCount = 0,
+  embeddingStatus = 'not-installed',
   disabled,
   mobileOpen,
   onCloseMobile,
@@ -151,58 +318,137 @@ export function ChatSidebar({
   }, [mobileOpen, onCloseMobile]);
 
   const sidebarContent = (
-    <div className="demi-sidebar-content flex h-full flex-col bg-[var(--surface-raised)] text-[var(--text-primary)]">
-      <div className="border-b border-white/10 p-4">
+    <div className="demi-sidebar-content flex h-full flex-col">
+      <div className="px-4 pt-4 pb-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--warning-soft)] text-[var(--text-primary)]">
-              <Sparkles className="h-5 w-5" />
-            </span>
-            <div>
-              <div className="font-display text-base font-bold tracking-tight text-white">Demi AI</div>
-              <div className="text-[11px] text-[var(--text-secondary)]">Trợ lý AI đa lĩnh vực</div>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <DemiBrandMark size={34} />
+            <div className="min-w-0">
+              <div className="font-display truncate text-sm font-bold tracking-tight text-[var(--text-primary)]">
+                Demi AI
+              </div>
+              <div className="truncate text-[11px] text-[var(--text-muted)]">
+                Trợ lý tri thức cục bộ
+              </div>
             </div>
           </div>
-          <button type="button" onClick={onCloseMobile} aria-label="Đóng thanh bên" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-panel)]/10 hover:text-[var(--text-primary)] lg:hidden">
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Đóng thanh bên"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] lg:hidden"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
-        <button type="button" onClick={handleReset} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--warning-soft)] px-3.5 py-2.5 text-sm font-bold text-[var(--text-primary)] transition-colors hover:bg-[var(--warning)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--warning)]">
-          <Plus className="h-4 w-4" aria-hidden="true" />
+
+        <button
+          type="button"
+          onClick={handleReset}
+          className="demi-new-chat-btn mt-4 flex h-10 w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl px-3.5 text-sm font-semibold text-white transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+        >
+          <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>Cuộc trò chuyện mới</span>
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto p-3.5">
-        <p className="px-2 text-xs font-semibold text-[var(--text-muted)]">Chủ đề gợi ý</p>
-        <div className="mt-2.5 space-y-1.5">
+
+      <div className="chat-scroll flex-1 overflow-y-auto px-3 py-2">
+        <div className="flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)]">
+          <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Chủ đề gợi ý</span>
+        </div>
+        <div className="mt-1 space-y-0.5">
           {suggestedQuestions.map((item) => (
-            <button key={item.id} type="button" disabled={disabled} onClick={() => handlePickQuestion(item.question)} className="group flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-[var(--surface-panel)]/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--warning)] disabled:cursor-not-allowed disabled:opacity-50">
-              <MessageSquarePlus className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning)]/80 transition-colors group-hover:text-[var(--warning)]" aria-hidden="true" />
-              <div className="min-w-0">
-                <div className="text-[11px] font-medium text-[var(--text-muted)]">{item.topic}</div>
-                <div className="mt-0.5 text-sm leading-snug font-medium text-[var(--text-primary)] group-hover:text-[var(--text-primary)]">{item.question}</div>
-              </div>
+            <button
+              key={item.id}
+              type="button"
+              disabled={disabled}
+              onClick={() => handlePickQuestion(item.question)}
+              className="group flex w-full flex-col rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span className="truncate text-sm font-medium text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
+                {item.question}
+              </span>
+              <span className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                {item.topic}
+              </span>
             </button>
           ))}
         </div>
       </div>
+
+      <div className="border-t border-[var(--border)] p-3">
+        <div className="space-y-0.5">
+          {onOpenLearningManager && (
+            <button
+              type="button"
+              onClick={() => {
+                onCloseMobile();
+                onOpenLearningManager();
+              }}
+              className="flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            >
+              <span className="flex items-center gap-2">
+                <BookOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                <span>Kho học tập &amp; mô hình</span>
+              </span>
+              {reviewCount > 0 && (
+                <span className="font-mono-num text-[11px] font-semibold text-[var(--warning)]">
+                  {reviewCount} rà soát
+                </span>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => handlePickQuestion('/help')}
+            className="flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <HelpCircle className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            <span>Hướng dẫn lệnh (/help)</span>
+          </button>
+        </div>
+
+        <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] p-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+            <Database className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+            <span>Kho dữ liệu trên thiết bị</span>
+          </div>
+          <p className="font-mono-num mt-1.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+            {learnedTotal.toLocaleString('vi-VN')} đã học · {originalCount.toLocaleString('vi-VN')} kiến thức gốc
+            {embeddingStatus === 'ready' ? ' · Vector sẵn sàng' : ''}
+          </p>
+        </div>
+      </div>
     </div>
   );
+
   return (
     <>
-      <aside aria-label="Thanh điều hướng trợ lý AI" className="demi-sidebar hidden w-72 shrink-0 lg:block xl:w-80">{sidebarContent}</aside>
+      <aside
+        aria-label="Thanh điều hướng trợ lý AI"
+        className="demi-sidebar hidden w-[272px] shrink-0 lg:block xl:w-[284px]"
+      >
+        {sidebarContent}
+      </aside>
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Menu gợi ý câu hỏi">
+        <div
+          className="fixed inset-0 z-50 flex lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu gợi ý câu hỏi"
+        >
           <button
             type="button"
             aria-label="Đóng menu chủ đề"
             tabIndex={-1}
-            className="fixed inset-0 cursor-default bg-slate-950/65 backdrop-blur-sm"
+            className="fixed inset-0 cursor-default bg-black/70 backdrop-blur-xs"
             onClick={onCloseMobile}
           />
           <div
             ref={mobileDialogRef}
-            className="relative z-10 h-full w-80 max-w-[86vw] shadow-2xl"
+            className="relative z-10 h-full w-80 max-w-[86vw] border-r border-[var(--border)] shadow-2xl"
           >
             {sidebarContent}
           </div>
@@ -215,6 +461,7 @@ export function ChatSidebar({
 export function MessageBubble({ message, onTeachQuestion }) {
   const isUser = message.sender === 'user';
   const [copied, setCopied] = useState(false);
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(message.text);
@@ -226,52 +473,81 @@ export function MessageBubble({ message, onTeachQuestion }) {
   };
 
   return (
-    <div data-sender={message.sender} data-streaming={message.isStreaming ? 'true' : 'false'} className={`flex items-end gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
-      {!isUser && <div aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-raised)] text-[var(--warning)] shadow-xs"><ShieldCheck className="h-4 w-4" /></div>}
-      <div className={`flex min-w-0 max-w-[84%] flex-col sm:max-w-[76%] ${isUser ? 'items-end' : 'items-start'}`}>
-        <div className={`demi-message-bubble break-words rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line shadow-xs ${isUser ? 'demi-message-user rounded-br-sm bg-[var(--accent-strong)] text-white' : 'demi-message-assistant rounded-bl-sm border border-[var(--border)] bg-[var(--surface-panel)] text-[var(--text-primary)]'}`}>
-          <span>{message.text}</span>
-          {!isUser && message.knowledgeOrigin === 'user_learning' && !message.isStreaming && <span className="mt-2 block text-[10px] font-semibold uppercase tracking-wide text-[var(--warning)]">Kiến thức người dùng cung cấp</span>}
-          {!isUser && message.unknownQuestion && !message.isStreaming && <button type="button" onClick={() => onTeachQuestion?.(message.unknownQuestion)} className="mt-3 block rounded-lg border border-[var(--warning-border)] bg-[var(--warning-soft)] px-3 py-2 text-xs font-semibold text-[var(--warning)] hover:bg-[var(--warning-soft)]">Dạy bot câu này</button>}
-          {!isUser && message.isStreaming && <span aria-hidden="true" className="typing-caret ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 rounded-xs bg-[var(--accent-strong)]" />}
+    <div
+      data-sender={message.sender}
+      data-streaming={message.isStreaming ? 'true' : 'false'}
+      className={`flex items-end gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
+    >
+      {!isUser && (
+        <div className="shrink-0">
+          <DemiBrandMark size={30} />
         </div>
-        <div className="mt-1.5 flex items-center gap-3 px-1">
-          <span className="font-mono-num text-[11px] text-[var(--text-muted)]">{isUser ? 'Bạn' : 'Demi AI'} · {message.time}</span>
+      )}
+      <div className={`flex min-w-0 max-w-[85%] flex-col sm:max-w-[78%] ${isUser ? 'items-end' : 'items-start'}`}>
+        <div
+          className={`break-words rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line ${
+            isUser
+              ? 'demi-message-user rounded-br-sm text-white'
+              : 'demi-message-assistant rounded-bl-sm border text-[var(--text-primary)]'
+          }`}
+        >
+          <span>{message.text}</span>
+          {!isUser && message.knowledgeOrigin === 'user_learning' && !message.isStreaming && (
+            <span className="mt-2 block text-[11px] font-medium text-[var(--warning)]">
+              Nguồn: Kiến thức người dùng dạy
+            </span>
+          )}
+          {!isUser && message.unknownQuestion && !message.isStreaming && (
+            <button
+              type="button"
+              onClick={() => onTeachQuestion?.(message.unknownQuestion)}
+              className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-[var(--warning-border)] bg-[var(--warning-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--warning)] transition-colors hover:brightness-110"
+            >
+              Dạy bot câu này
+            </button>
+          )}
+          {!isUser && message.isStreaming && (
+            <span
+              aria-hidden="true"
+              className="typing-caret ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 rounded-xs bg-[var(--accent)]"
+            />
+          )}
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
+          <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+            {isUser ? 'Bạn' : 'Demi AI'} · {message.time}
+          </span>
           {!isUser && !message.isStreaming && message.text.length > 0 && (
-            <button type="button" onClick={handleCopy} aria-label="Sao chép câu trả lời" className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]">
-              {copied ? <><Check className="h-3 w-3 text-[var(--success)]" aria-hidden="true" /><span className="text-[var(--success)]">Đã chép</span></> : <><Copy className="h-3 w-3" aria-hidden="true" /><span>Sao chép</span></>}
+            <button
+              type="button"
+              onClick={handleCopy}
+              aria-label="Sao chép câu trả lời"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3 w-3 text-[var(--success)]" aria-hidden="true" />
+                  <span className="text-[var(--success)]">Đã chép</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" aria-hidden="true" />
+                  <span>Sao chép</span>
+                </>
+              )}
             </button>
           )}
         </div>
       </div>
-      {isUser && <div aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--warning-soft)] text-[var(--text-primary)] shadow-xs"><User className="h-4 w-4" /></div>}
+      {isUser && (
+        <div
+          aria-hidden="true"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface-panel)] text-[var(--text-secondary)]"
+        >
+          <User className="h-4 w-4" />
+        </div>
+      )}
     </div>
-  );
-}
-
-function HeaderActionButton({
-  ariaLabel,
-  icon: Icon,
-  label,
-  onClick,
-  disabled = false,
-  variant = 'default',
-}) {
-  const classes = variant === 'destructive'
-    ? 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--danger-border)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-[var(--border)] disabled:hover:bg-[var(--surface-raised)] disabled:hover:text-[var(--text-secondary)] sm:w-auto sm:px-2.5 lg:px-3'
-    : 'inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:px-2.5 lg:px-3';
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-label={ariaLabel}
-      className={classes}
-    >
-      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-      <span className="hidden sm:inline">{label}</span>
-    </button>
   );
 }
 
@@ -296,213 +572,294 @@ export default function ChatWindow({
   dataLoadError,
   dataLoadingStatus,
   onRetryDataLoad,
+  llmStatus = 'not-loaded',
+  reviewCount = 0,
   theme = 'dark',
   onToggleTheme,
 }) {
   const scrollContainerRef = useRef(null);
+  const actionsMenuRef = useRef(null);
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
-    if (!container) {
-      return;
-    }
+    if (!container) return;
     container.scrollTo({
       top: container.scrollHeight,
       behavior: isStreaming ? 'auto' : 'smooth',
     });
   }, [messages, isTyping, isStreaming]);
 
-  const starterCards = suggestedQuestions.slice(0, 4);
+  useEffect(() => {
+    if (!actionsMenuOpen) return undefined;
+    const handleOutsideClick = (event) => {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(event.target)) {
+        setActionsMenuOpen(false);
+      }
+    };
+    const handleEscape = (event) => {
+      if (event.key === 'Escape') setActionsMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [actionsMenuOpen]);
+
+  const starterCards = suggestedQuestions.slice(0, 3);
   const hasHistory = messages.length > 0 || isTyping || isStreaming;
 
   return (
-    <main className="demi-main flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--surface)]">
-      {/* Header gọn tập trung vào Trợ lý AI */}
-      <header className="demi-topbar flex shrink-0 flex-col gap-2 border-b border-[var(--border)] bg-[var(--surface-panel)] px-3 py-2 sm:px-4 xl:h-14 xl:flex-row xl:items-center xl:justify-between xl:gap-3 xl:px-6 xl:py-0">
-        <div className="flex min-w-0 items-center gap-3">
-          <button
-            type="button"
-            onClick={onOpenMobileSidebar}
-            aria-label="Mở danh sách chủ đề gợi ý"
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] lg:hidden"
-          >
-            <Menu className="h-4 w-4" />
-          </button>
-
-          <h1 className="font-display truncate text-sm font-bold tracking-tight text-[var(--text-primary)] sm:text-base">
-            Trợ lý AI đa lĩnh vực - Demi
-          </h1>
-        </div>
-
-        <div className="flex w-full shrink-0 items-center justify-between gap-1 sm:w-auto sm:justify-end sm:gap-1.5">
-          <HeaderActionButton
-            ariaLabel={theme === 'dark' ? 'Chuyển sang chế độ sáng' : 'Chuyển sang chế độ tối'}
-            icon={theme === 'dark' ? Sun : Moon}
-            label={theme === 'dark' ? 'Sáng' : 'Tối'}
-            onClick={onToggleTheme}
-          />
-          <HeaderActionButton
-            ariaLabel="Import dữ liệu JSON"
-            icon={Upload}
-            label="Import"
-            onClick={onImportKnowledge}
-            disabled={knowledgeActionsDisabled}
-          />
-          {onImportKnowledgePack && (
-            <HeaderActionButton
-              ariaLabel="Cài gói kiến thức"
-              icon={PackageOpen}
-              label="Gói kiến thức"
-              onClick={onImportKnowledgePack}
-              disabled={knowledgeActionsDisabled}
-            />
-          )}
-          <HeaderActionButton
-            ariaLabel="Quản lý kiến thức đã học"
-            icon={BookOpen}
-            label="Học tập"
-            onClick={onOpenLearningManager}
-          />
-          <HeaderActionButton
-            ariaLabel="Export dữ liệu JSON"
-            icon={Download}
-            label="Export"
-            onClick={onExportKnowledge}
-            disabled={knowledgeActionsDisabled}
-          />
-          <HeaderActionButton
-            ariaLabel="Xóa hội thoại"
-            icon={Trash2}
-            label="Xóa hội thoại"
-            onClick={onClearHistory}
-            disabled={!hasHistory}
-            variant="destructive"
-          />
-        </div>
-      </header>
-
-      {dataLoadError && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--warning-border)] bg-[var(--warning-soft)] px-4 py-2 text-xs text-[var(--warning)] sm:px-6"
-        >
-          <p>
-            Không khởi tạo được dữ liệu cục bộ ({dataLoadError}). Đang dùng kho kiến thức
-            được đóng gói trong ứng dụng.
-          </p>
-          <button
-            type="button"
-            onClick={onRetryDataLoad}
-            className="rounded border border-[var(--warning-border)] px-2 py-1 font-semibold hover:bg-[var(--warning-soft)]"
-          >
-            Thử lại
-          </button>
-        </div>
-      )}
-
-      {isDataLoading && (
-        <p
-          role="status"
-          className="border-b border-[var(--border)] bg-[var(--surface-panel)] px-4 py-2 text-xs text-[var(--text-secondary)] sm:px-6"
-        >
-          {dataLoadingStatus || 'Đang khởi tạo kho kiến thức cục bộ...'}
-        </p>
-      )}
-
-      {/* Vùng hiển thị hội thoại hoặc màn hình chào AI */}
-      <div
-        ref={scrollContainerRef}
-        data-testid="chat-messages-area"
-        className="chat-scroll min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-6"
-      >
-        {messages.length === 0 ? (
-          <div className="demi-welcome mx-auto flex min-h-full max-w-2xl flex-col items-center justify-center py-6 text-center sm:py-8">
-            <div
-              aria-hidden="true"
-              className="demi-orb flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--surface-raised)] text-[var(--warning)] shadow-lg shadow-slate-900/10"
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:p-2.5 lg:pl-0">
+      <main className="demi-main-frame flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:rounded-[22px] lg:border lg:border-[var(--border)]">
+        <header className="demi-topbar flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] px-3 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onOpenMobileSidebar}
+              aria-label="Mở danh sách chủ đề gợi ý"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--surface-panel)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] lg:hidden"
             >
-              <ShieldCheck className="h-7 w-7" />
-            </div>
+              <Menu className="h-4 w-4" />
+            </button>
 
-            <p className="mt-5 text-xs font-bold uppercase tracking-[0.16em] text-[var(--accent)]">
-              Trợ lý AI đa lĩnh vực
-            </p>
-            <h2 className="font-display mt-2 text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-3xl [text-wrap:balance]">
-              Bạn muốn bắt đầu từ đâu?
-            </h2>
-            <p className="mt-2.5 max-w-lg text-sm leading-relaxed text-[var(--text-secondary)]">
-              Đặt câu hỏi, khám phá một ý tưởng hoặc nhờ Demi hỗ trợ công việc bạn đang làm. Chọn gợi ý bên dưới hoặc nhập yêu cầu của riêng bạn.
-            </p>
+            <h1 className="font-display truncate text-sm font-semibold tracking-tight text-[var(--text-primary)] sm:text-base">
+              Trợ lý AI đa lĩnh vực - Demi
+            </h1>
 
-            <div className="mt-6 grid w-full grid-cols-1 gap-3 text-left sm:mt-8 sm:grid-cols-2">
-              {starterCards.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={isTyping || isStreaming || isDataLoading}
-                  onClick={() => onSendMessage(item.question)}
-                  className="demi-prompt-card group flex min-h-20 items-start justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-panel)] p-4 shadow-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--accent)] hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <div>
-                    <div className="text-xs font-semibold text-[var(--warning)]">
-                      {item.topic}
-                    </div>
-                    <div className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
-                      {item.question}
-                    </div>
-                  </div>
-                  <ArrowUpRight
-                    className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--accent)]"
-                    aria-hidden="true"
-                  />
-                </button>
-              ))}
-            </div>
-            <p className="mt-5 text-xs text-[var(--text-muted)]">
-              Gõ <kbd className="rounded border border-[var(--border-strong)] bg-[var(--surface-panel)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">/help</kbd> để xem lệnh. Hội thoại và kiến thức được lưu trên thiết bị này.
-            </p>
+            <button
+              type="button"
+              onClick={onOpenLearningManager}
+              className="hidden h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] md:inline-flex"
+            >
+              <Cpu className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+              <span>{llmStatusSummary(llmStatus)}</span>
+              <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" aria-hidden="true" />
+            </button>
           </div>
-        ) : (
-          <div className="mx-auto max-w-3xl space-y-5">
-            {messages.map((message) => (
-              <MessageBubble key={message.id} message={message} onTeachQuestion={onTeachQuestion} />
-            ))}
 
-            {isTyping && (
-              <div
-                role="status"
-                aria-live="polite"
-                data-testid="typing-indicator"
-                className="flex items-end gap-2.5"
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={theme === 'dark' ? 'Chuyển sang chế độ sáng' : 'Chuyển sang chế độ tối'}
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:w-auto sm:px-3"
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span className="hidden sm:inline">{theme === 'dark' ? 'Sáng' : 'Tối'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenLearningManager}
+              aria-label="Quản lý kiến thức đã học"
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] sm:px-3"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+              <span className="hidden sm:inline">Học tập</span>
+              {reviewCount > 0 && (
+                <span className="font-mono-num text-[11px] font-semibold text-[var(--warning)]">
+                  · {reviewCount}
+                </span>
+              )}
+            </button>
+
+            <div className="relative" ref={actionsMenuRef}>
+              <button
+                type="button"
+                onClick={() => setActionsMenuOpen((open) => !open)}
+                aria-label="Thao tác dữ liệu và hội thoại"
+                aria-expanded={actionsMenuOpen}
+                aria-haspopup="menu"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-panel)] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
               >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+
+              {actionsMenuOpen && (
                 <div
-                  aria-hidden="true"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-raised)] text-[var(--warning)] shadow-xs"
+                  role="menu"
+                  aria-label="Tùy chọn dữ liệu và hội thoại"
+                  className="absolute right-0 z-30 mt-2 w-56 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-panel)] p-1.5 shadow-2xl"
                 >
-                  <ShieldCheck className="h-4 w-4" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={knowledgeActionsDisabled}
+                    onClick={() => {
+                      setActionsMenuOpen(false);
+                      onImportKnowledge?.();
+                    }}
+                    className={MENU_ITEM_CLASS}
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Import dữ liệu JSON</span>
+                  </button>
+                  {onImportKnowledgePack && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={knowledgeActionsDisabled}
+                      onClick={() => {
+                        setActionsMenuOpen(false);
+                        onImportKnowledgePack();
+                      }}
+                      className={MENU_ITEM_CLASS}
+                    >
+                      <PackageOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Cài gói kiến thức</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={knowledgeActionsDisabled}
+                    onClick={() => {
+                      setActionsMenuOpen(false);
+                      onExportKnowledge?.();
+                    }}
+                    className={MENU_ITEM_CLASS}
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Export dữ liệu JSON</span>
+                  </button>
+                  <div className="my-1 border-t border-[var(--border)]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!hasHistory}
+                    onClick={() => {
+                      setActionsMenuOpen(false);
+                      onClearHistory();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Xóa hội thoại</span>
+                  </button>
                 </div>
-                <div className="flex items-center gap-2.5 rounded-2xl rounded-bl-sm border border-[var(--border)] bg-[var(--surface-panel)] px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)] shadow-xs">
-                  <span className="flex items-center gap-1" aria-hidden="true">
-                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-strong)]" />
-                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-strong)]" />
-                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent-strong)]" />
-                  </span>
-                  <span>Bot đang gõ...</span>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
+          </div>
+        </header>
+
+        {dataLoadError && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--warning-border)] bg-[var(--warning-soft)] px-4 py-2 text-xs text-[var(--warning)] sm:px-6"
+          >
+            <p>
+              Không khởi tạo được dữ liệu cục bộ ({dataLoadError}). Đang dùng kho kiến thức
+              được đóng gói trong ứng dụng.
+            </p>
+            <button
+              type="button"
+              onClick={onRetryDataLoad}
+              className="rounded-lg border border-[var(--warning-border)] px-2.5 py-1 font-semibold transition-colors hover:bg-[var(--warning-soft)]"
+            >
+              Thử lại
+            </button>
           </div>
         )}
-      </div>
 
-      <ChatInput
-        onSendMessage={onSendMessage}
-        draft={inputDraft}
-        onDraftChange={onInputDraftChange}
-        onStopGenerating={onStopGenerating}
-        isStreaming={isStreaming}
-        disabled={isTyping || isDataLoading}
-      />
-    </main>
+        {isDataLoading && (
+          <p
+            role="status"
+            className="border-b border-[var(--border)] bg-[var(--surface-panel)] px-4 py-2 text-xs text-[var(--text-secondary)] sm:px-6"
+          >
+            {dataLoadingStatus || 'Đang khởi tạo kho kiến thức cục bộ...'}
+          </p>
+        )}
+
+        <div
+          ref={scrollContainerRef}
+          data-testid="chat-messages-area"
+          className="chat-scroll min-h-0 flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-8"
+        >
+          {messages.length === 0 ? (
+            <div className="demi-welcome-stage mx-auto flex min-h-full flex-col items-center justify-center text-center">
+              <DemiOrbHero />
+
+              <h2 className="font-display mt-6 text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-4xl [text-wrap:balance]">
+                Bạn muốn bắt đầu từ đâu?
+              </h2>
+              <p className="mt-3 max-w-lg text-sm leading-relaxed text-[var(--text-secondary)]">
+                Tra cứu kho kiến thức cục bộ, dạy kiến thức mới bằng lệnh{' '}
+                <code className="font-mono-num text-[var(--text-primary)]">/learn</code> hoặc bật mô hình AI chạy trực tiếp trên trình duyệt.
+              </p>
+
+              <div className="mt-8 grid w-full max-w-3xl grid-cols-1 gap-3 text-left sm:grid-cols-3">
+                {starterCards.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={isTyping || isStreaming || isDataLoading}
+                    onClick={() => onSendMessage(item.question)}
+                    className="demi-prompt-card group flex min-h-28 flex-col justify-between rounded-2xl border p-4 transition-all duration-150 hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                        <StarterIcon id={item.id} />
+                        <span>{item.topic}</span>
+                      </span>
+                      <ArrowRight
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <p className="mt-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                      {item.question}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto max-w-3xl space-y-6">
+              {messages.map((message) => (
+                <MessageBubble key={message.id} message={message} onTeachQuestion={onTeachQuestion} />
+              ))}
+
+              {isTyping && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-testid="typing-indicator"
+                  className="flex items-end gap-3"
+                >
+                  <DemiBrandMark size={30} />
+                  <div className="demi-message-assistant flex items-center gap-2.5 rounded-2xl rounded-bl-sm border px-4 py-2.5 text-xs font-medium text-[var(--text-secondary)]">
+                    <span className="flex items-center gap-1" aria-hidden="true">
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                      <span className="typing-dot h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                    </span>
+                    <span>Demi đang suy nghĩ...</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <ChatInput
+          onSendMessage={onSendMessage}
+          draft={inputDraft}
+          onDraftChange={onInputDraftChange}
+          onStopGenerating={onStopGenerating}
+          isStreaming={isStreaming}
+          disabled={isTyping || isDataLoading}
+          onImportKnowledge={onImportKnowledge}
+          onImportKnowledgePack={onImportKnowledgePack}
+          knowledgeActionsDisabled={knowledgeActionsDisabled}
+        />
+      </main>
+    </div>
   );
 }

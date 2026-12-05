@@ -970,6 +970,32 @@ try {
       throw new Error('Native transaction abort changed active IndexedDB data.');
     }
 
+    const cutoverFirst = await databaseModule.enableGenerationCutover({ dualWriteLegacy: true });
+    if (cutoverFirst.cutover?.mode !== 'generation' || !cutoverFirst.cutover?.activeGenerationId) {
+      throw new Error('Failed to activate native browser generation cutover.');
+    }
+    const firstGenId = cutoverFirst.cutover.activeGenerationId;
+    await databaseModule.putKnowledgeRecord({
+      id: 'native-gen-parity-1',
+      question: 'Native generation parity test?',
+      answer: 'Live dual-write matches legacy v13.',
+    }, { source: 'learned' });
+    const parityCheck = await databaseModule.verifyShadowParity({
+      sampleQuery: 'Native generation parity test?',
+    });
+    if (!parityCheck.inSync) {
+      throw new Error(`Native browser shadow parity drifted: ${parityCheck.diffs.join('; ')}`);
+    }
+    const cutoverSecond = await databaseModule.enableGenerationCutover({ dualWriteLegacy: true });
+    if (cutoverSecond.cutover?.activeGenerationId === firstGenId) {
+      throw new Error('Second cutover did not create a distinct active generation.');
+    }
+    const rolledBack = await databaseModule.rollbackActiveGeneration(firstGenId);
+    if (rolledBack.activeGenerationId !== firstGenId) {
+      throw new Error('Native browser generation rollback did not restore the target generation.');
+    }
+    await databaseModule.disableGenerationCutover({ reason: 'browser-smoke-reset' });
+
     await databaseModule.deleteKnowledgeDatabase();
     return {
       indexedDBFactory: Object.prototype.toString.call(globalThis.indexedDB),
@@ -982,6 +1008,7 @@ try {
       reservedMetadataKeysProtected: true,
       fullRestoreCommitted: true,
       abortedCommitRolledBack: true,
+      generationCutoverAndRollbackVerified: true,
     };
   });
 

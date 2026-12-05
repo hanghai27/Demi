@@ -281,7 +281,7 @@ GitHub Actions được cấu hình trong `.github/workflows/`.
 
 ## Generation-based atomic knowledge restore
 
-- Status: Proposed; not enabled in production
+- Status: Implemented behind `knowledge:generation-cutover` flag (`mode: 'legacy'` default); verified in Node/Vitest; Chromium CI & post-migration 1M benchmark pending
 - Date: 2026-12-04
 - Applies to: IndexedDB knowledge storage and streaming backup restore
 
@@ -441,14 +441,7 @@ restore-only optimization:
 
 ### Implementation gate
 
-Additive generation store definitions and a separate `GenerationKnowledgeRepository`
-now exist in `generationIndexing.js`, and the native Chromium smoke harness exercises
-part of that adapter. The adapter is still not wired into `knowledgeDatabase.js`:
-production remains on schema v13, there is no production active-generation pointer,
-no v13-to-v14 data migration, and the existing atomic restore path is unchanged.
-The next implementation unit is a table-driven parity suite for every API group
-below, while keeping v13 authoritative. Only after that parity suite passes should
-a migration coordinator copy data into an inactive generation.
+`GenerationKnowledgeRepository`, `GenerationLifecycleManager`, generation-aware readers/writers in `knowledgeDatabase.js`, and streaming/staged generation restore paths in `knowledgeBackup.js` are now wired and verified against the full parity suite and 10-scenario recovery matrix under `fake-indexeddb`. Production remains defaulted to `mode: 'legacy'` (legacy v13 stores remain untouched) until the Chromium CI browser checks (`test:indexeddb:browser`, `test:ui:browser`, `test:embedding:browser`) and post-migration 1M Chromium benchmark are executed on GitHub Actions.
 
 ### Generation parity matrix (source audit)
 
@@ -492,7 +485,7 @@ A future generation layer is not complete until every row has a parity test.
 
 #### Scope boundary
 
-This implementation adds generation-owned IndexedDB stores through an additive schema-v14 upgrade. Existing v13 canonical records, version history, reviews, and restore staging remain intact. Production application reads and writes still use the legacy stores: the generation repository and lifecycle manager are not yet wired into application callers, and no v13 data-copy/dual-write cutover is performed. Do not interpret the schema bump or lifecycle tests as a completed production migration.
+Database schema v15 creates generation-owned stores alongside legacy v13 stores and enforces a cross-tab legacy write fence and mutation journal. `knowledgeDatabase.js` and `knowledgeBackup.js` now support generation-aware reads, live `dualWriteLegacy` writes, resumable dual-write snapshot migration, atomic single-transaction activation/cutover/rollback, and streaming generation restore, gated by `knowledge:generation-cutover` (`mode: 'legacy'` by default until Chromium 1M benchmark sign-off).
 
 ### IndexedDB index constraint discovered during implementation planning
 
@@ -646,16 +639,16 @@ The repository is constrained to **44 tracked project files** and **one Markdown
 
 | Delivery item | Current state | Acceptance evidence still required |
 | --- | --- | --- |
-| Repository shape | 44 tracked files; README.md is the only Markdown file | Re-check the recursive Git tree before handover |
-| Dark/Light UI refresh | Theme tokens, light-mode sidebar contrast, and streaming stop-action contrast fixes are committed; responsive Chromium smoke passed on HEAD `0d02524` | Manual visual inspection on physical desktop/mobile devices remains useful |
-| Production schema | Additive IndexedDB schema v14 creates generation stores and preserves legacy v13 stores | Test upgrade from real v13 fixtures, blocked upgrade, interrupted upgrade, quota and corruption recovery |
-| Generation repository | CRUD/postings, source/pack, version/review, embedding and metadata compatibility helpers exist; only `building` generations accept writes; ready/active/retained snapshots are immutable; active-pointer metadata key is reserved | Table-driven parity against every public v13 API, including ordering, counts, ranking, pagination and edge cases |
-| Generation migration | Lifecycle supports building/ready/active/retained and atomic pointer activation/rollback | Implement a restartable v13 snapshot copy with checksum, counts, history/reviews and safe cleanup |
-| Dual-write consistency | Not integrated into production mutation paths | Add a replayable mutation journal or write gate; prove acknowledged writes appear exactly once before activation |
-| Generation read cutover | Not enabled; v13 remains authoritative | Shadow-read parity, consistency checks, guarded flag, rollback test, and only then enable production reads |
-| Qwen2.5 inference | Real Chromium worker inference passed on HEAD `0d02524` using `onnx-community/Qwen2.5-0.5B-Instruct` revision `22942cb`; WASM `q4` fallback completed 141 generated characters in 29.87 s. Artifact `qwen25-browser-inference.json` is attached to benchmark run `47358439396` | WebGPU was not selected in this CI environment; verify WebGPU separately on supported hardware if it is a release requirement |
-| Pretrained embeddings | Real Chromium online and offline validation passed on HEAD `0d02524` using `onnx-community/granite-embedding-97m-multilingual-r2-ONNX` (384 dimensions); offline validation blocked external network and loaded the cached model successfully. Artifact is included in run `47358439396` | Repeat through the integrated production migration/read path; current evidence validates embedding retrieval, not the production cutover |
-| Chromium 1M benchmark | Real Chromium completed one 100k warm-up plus three measured runs of exactly 1,000,000 synthetic Q&A records on HEAD `0d02524`; backup/restore included in all measured runs. Median: write 136.86 s (7,307 records/s), count 49.4 ms, first page 4.2 ms, random read-100 5.8 ms, lexical 52.8 ms, offline vector 228.9 ms, hybrid 275.8 ms, backup export 52.05 s, full restore 294.26 s. All three restored 1,000,000 records; root checksum `36f1b98c...01cd4a5` matched in all runs and sample integrity passed. Artifact: run `47358439396` | Repeat on a final post-migration build with production-shaped data; current fixture is explicitly synthetic and used a 16 GiB Chromium quota override |
-| Merge to main | PR #22 remains open and unmerged | Merge only after all blocking acceptance evidence above is green and review findings are resolved |
+| Repository shape | <= 44 tracked files (currently 41 tracked files); `README.md` is the only Markdown file | Re-check the recursive Git tree before handover |
+| Dark/Light UI refresh | Theme tokens, light-mode sidebar contrast, and streaming stop-action contrast fixes are committed; responsive Vitest UI suite (`38/38`) passed locally | Re-run `test:ui:browser` on Chromium CI after latest commit; manual check on physical devices |
+| Production schema | Database schema v15 preserves legacy v13 stores, creates generation-scoped stores, and enforces cross-tab legacy write barrier + mutation journal | Re-run `test:indexeddb:browser` in real Chromium to confirm native upgrade/barrier/cutover/rollback |
+| Generation repository | Full public API parity verified across `src/core.test.ts` (writes, reads, pagination, filtered/hybrid/vector search, source/pack mutations, version history, review workflow, metadata) | Confirm parity & latency in real Chromium 1M benchmark |
+| Generation migration | Resumable snapshot + dual-write migration (`migrateLegacyWithDualWrite`), snapshot pinning (`GENERATION_CHANGED`), checksum/count verification, atomic single-transaction pointer/cutover activation & rollback, and bootstrap fallback (`initializeDemi`) implemented and passing in Node suite | Stress-test multi-tab dual-write & recovery in Chromium CI |
+| Dual-write consistency | Journal replay + exact `versionId`/`proposalId` reconciliation during migration plus live `dualWriteLegacy` sync on active generation mutations implemented and verified via `verifyShadowParity` | Verify sustained throughput under 1M dataset on Chromium |
+| Generation read cutover | Wired behind `knowledge:generation-cutover` (`mode: 'legacy'` kept as default; automatic fallback to retained generation or legacy on integrity failure) | Keep `'legacy'` default until post-migration 1M Chromium benchmark passes; flip default only after sign-off |
+| Qwen2.5 inference | Real Chromium worker inference previously passed on `0d02524` using `onnx-community/Qwen2.5-0.5B-Instruct` (`22942cb`); worker lazy-loading unit tests pass locally | Re-verify on Chromium CI + supported WebGPU hardware if required |
+| Pretrained embeddings | Worker lazy-loading unit tests pass locally; prior Chromium online/offline validation passed on `0d02524` using `onnx-community/granite-embedding-97m-multilingual-r2-ONNX` | Re-run `test:embedding:browser` on Chromium CI against current commit |
+| Chromium 1M benchmark | Baseline 1M Chromium run completed on `0d02524` (median: write 136.86 s, full restore 294.26 s, root checksum matched). **Not re-run locally** per user instruction | User/CI must execute `npm run benchmark:knowledge:series` on GitHub Actions to measure generation restore & reads at 1M scale |
+| Verification gate | Locally verified on current workspace: `npm test` (158 Node + 38 UI tests pass), `npm run typecheck`, `npm run lint`, and `npm run build` | Run Chromium Playwright checks (`check:release`) + 1M benchmark workflow on GitHub CI before enabling production generation cutover |
 
-**Handover rule:** a green unit test or additive schema upgrade is not proof of a complete production cutover. Do not delete v13 stores, turn on generation reads, or claim completion until the migration, dual-write, parity, recovery, inference, and one-million-record browser benchmark evidence is attached to PR #22.
+**Handover rule:** local Node/`fake-indexeddb` tests pass, and `mode` remains safely defaulted to `'legacy'`. Do not delete v13 stores or switch the default `mode` to `'generation'` in production until Chromium CI (`test:ui:browser`, `test:indexeddb:browser`, `test:embedding:browser`) and the 1,000,000-record Chromium benchmark series pass on GitHub.

@@ -16,6 +16,7 @@ import {
   stageKnowledgeRecordsRestore,
   stageKnowledgeRestore,
 } from '../../infrastructure/backup/knowledgeBackup.js';
+import { MAX_KNOWLEDGE_PACK_BYTES } from '../knowledge/knowledgePack.js';
 import {
   CUSTOM_KNOWLEDGE_KEY,
   createFullBackup,
@@ -25,8 +26,6 @@ import {
   parseFullBackup,
   restoreFullBackup,
 } from '../../utils/chatStorage.js';
-
-const MAX_IMPORT_SIZE_BYTES = 32 * 1024 * 1024;
 
 async function loadKnowledgeHistory() {
   const [versions, reviews] = await Promise.all([
@@ -231,7 +230,7 @@ export function createBackupManagement({
     if (!file) return;
     let committed = false;
     try {
-      if (file.size > MAX_IMPORT_SIZE_BYTES) throw new Error('Tệp vượt quá giới hạn 32 MB.');
+      if (file.size > MAX_KNOWLEDGE_PACK_BYTES) throw new Error('Tệp vượt quá giới hạn 32 MB.');
       const backup = parseFullBackup(await file.text());
       const confirmed = window.confirm(
         `Khôi phục backup Demi phiên bản ${backup.schemaVersion}?\\n- Kiến thức gốc: ${backup.bundledKnowledge.qaData.length}\\n- Kiến thức đã học: ${Array.isArray(backup.storage.custom_learned) ? backup.storage.custom_learned.length : 0}\\n- Câu hỏi chưa biết: ${Array.isArray(backup.storage.custom_unknown_questions) ? backup.storage.custom_unknown_questions.length : 0}\\n- Hội thoại: ${Array.isArray(backup.storage['demi_atgt_chat_history_v1']) ? backup.storage['demi_atgt_chat_history_v1'].length : 0}\\n- Phiên bản kiến thức: ${backup.knowledgeHistory.versions.length}\\n- Đề xuất rà soát: ${backup.knowledgeHistory.reviews.length}\\n\\nDữ liệu hiện tại sẽ được thay bằng dữ liệu trong backup; lịch sử đã có được giữ và gộp. Bạn muốn tiếp tục?`

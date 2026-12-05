@@ -79,6 +79,8 @@ export default function App() {
     startTypewriterReply,
     appendBotReply,
     clearConversation,
+    beginConversationTurn,
+    isCurrentConversationTurn,
   } = useChatConversation({
     llmState,
     llmClientRef,
@@ -244,9 +246,10 @@ export default function App() {
     activeBotIdRef,
     setLLMState,
     isCurrentLLMGeneration,
-    invalidateLLMGeneration,
-    stopLLMGeneration,
+    stopStreamingCleanly,
     clearConversation,
+    beginConversationTurn,
+    isCurrentConversationTurn,
   }), [
     isTyping,
     isStreaming,
@@ -274,9 +277,10 @@ export default function App() {
     activeBotIdRef,
     setLLMState,
     isCurrentLLMGeneration,
-    invalidateLLMGeneration,
-    stopLLMGeneration,
+    stopStreamingCleanly,
     clearConversation,
+    beginConversationTurn,
+    isCurrentConversationTurn,
   ]);
   const { handleSendMessage, handleClearHistory } = chatController;
 
@@ -352,11 +356,16 @@ export default function App() {
   ]);
 
   return (
-    <div data-theme={theme} className="demi-shell flex h-dvh min-h-0 min-w-0 overflow-hidden bg-[var(--surface)] text-[var(--text-primary)]">
+    <div data-theme={theme} className="demi-shell flex h-dvh min-h-0 min-w-0 overflow-hidden bg-[var(--app-bg)] text-[var(--text-primary)]">
       <ChatSidebar
         onSelectQuestion={handleSendMessage}
         onNewChat={handleClearHistory}
+        onOpenLearningManager={() => setShowLearningManager(true)}
         suggestedQuestions={knowledgeData.suggestedQuestions}
+        learnedTotal={learnedTotal}
+        originalCount={knowledgeData.qaData.length}
+        reviewCount={reviewProposals.length}
+        embeddingStatus={embeddingState.status}
         disabled={isTyping || isStreaming || isDataLoading}
         mobileOpen={mobileSidebarOpen}
         onCloseMobile={closeMobileSidebar}
@@ -385,6 +394,8 @@ export default function App() {
         dataLoadError={dataLoadError}
         dataLoadingStatus={bootstrapProgress?.label}
         onRetryDataLoad={retryBootstrap}
+        llmStatus={llmState.status}
+        reviewCount={reviewProposals.length}
         theme={theme}
         onToggleTheme={handleToggleTheme}
       />
