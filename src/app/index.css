@@ -92,7 +92,8 @@
     font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
     font-variant-numeric: tabular-nums;
   }
-  ::selection { background: var(--accent-soft); color: var(--text-primary); }
+  ::selection { background: #1d4ed8; color: #ffffff; }
+  [data-theme='light'] ::selection { background: #2563eb; color: #ffffff; }
 }
 
 #root { min-height: 100dvh; }
@@ -309,22 +310,28 @@
 }
 
 .demi-message-assistant {
+  border-color: rgba(147, 197, 253, 0.14);
+  background: rgba(15, 29, 58, 0.68);
+  box-shadow: inset 0 1px 0 rgba(191, 219, 254, 0.06);
+}
+
+[data-theme='light'] .demi-message-assistant {
+  border-color: var(--border);
+  background: var(--surface-raised);
+  box-shadow: none;
+}
+
+.demi-message-user {
   background: linear-gradient(135deg, #3b82f6 0%, #2563eb 55%, #1d4ed8 100%);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
     0 10px 26px rgba(37, 99, 235, 0.34);
 }
 
-.demi-message-user {
-  border-color: rgba(147, 197, 253, 0.14);
-  background: rgba(15, 29, 58, 0.68);
-  box-shadow: inset 0 1px 0 rgba(191, 219, 254, 0.06);
-}
-
-[data-theme='light'] .demi-message-user {
-  border-color: var(--border);
-  background: var(--surface-raised);
-  box-shadow: none;
+.demi-message-user::selection,
+.demi-message-user ::selection {
+  background: #dbeafe;
+  color: #0b1f4d;
 }
 
 .demi-learning-overlay {
