@@ -454,9 +454,9 @@ These browser checks still require a green run on the exact PR head before certi
 
 ### Generation parity matrix (source audit)
 
-The following matrix is the required adapter boundary. It is based on the exported
-functions and IndexedDB transaction sites in the current v13 implementation.
-A future generation layer is not complete until every row has a parity test.
+The following matrix records the required adapter boundary, based on exported
+functions and IndexedDB transaction sites in the v13 implementation. Generation
+cutover remains opt-in until every row has a parity test and browser evidence.
 
 | API group | Current entry points | Required generation behavior |
 | --- | --- | --- |
@@ -634,7 +634,7 @@ dual-write protocol with a replayable high-water mark. A vague promise to
 acknowledged mutation is represented exactly once in the candidate generation
 before marking its manifest `ready`.
 
-#### Required adapter contract before production schema bump
+#### Remaining API parity acceptance before production cutover
 
 `GenerationKnowledgeRepository` exposes routed CRUD, indexed search, source/pack,
 version/review, and embedding-maintenance operations. Its constructor pins an explicit
@@ -663,8 +663,8 @@ The repository is constrained to **44 project files plus the existing `.gitignor
 | Qwen2.5 inference | Real Chromium worker inference passed on HEAD `0d02524` using `onnx-community/Qwen2.5-0.5B-Instruct` revision `22942cb`; WASM `q4` fallback completed 141 generated characters in 29.87 s. Artifact `qwen25-browser-inference.json` is attached to benchmark run `47358439396` | WebGPU was not selected in this CI environment; verify WebGPU separately on supported hardware if it is a release requirement |
 | Pretrained embeddings | Real Chromium online and offline validation passed on HEAD `0d02524` using `onnx-community/granite-embedding-97m-multilingual-r2-ONNX` (384 dimensions); offline validation blocked external network and loaded the cached model successfully. Artifact is included in run `47358439396` | Repeat through the integrated production migration/read path; current evidence validates embedding retrieval, not the production cutover |
 | Chromium 1M benchmark | Real Chromium completed one 100k warm-up plus three measured runs of exactly 1,000,000 synthetic Q&A records on HEAD `0d02524`; backup/restore included in all measured runs. Median: write 136.86 s (7,307 records/s), count 49.4 ms, first page 4.2 ms, random read-100 5.8 ms, lexical 52.8 ms, offline vector 228.9 ms, hybrid 275.8 ms, backup export 52.05 s, full restore 294.26 s. All three restored 1,000,000 records; root checksum `36f1b98c...01cd4a5` matched in all runs and sample integrity passed. Artifact: run `47358439396` | Repeat on a final post-migration build with production-shaped data; current fixture is explicitly synthetic and used a 16 GiB Chromium quota override |
-| Backup/restore recovery | Generation restore uses legacy + generation cross-tab write leases, bounded lease renewal, checksum/count verification, and one atomic pointer/cutover/restore-metadata transaction; partial-source restore preserves untouched sources/history | Run Chromium recovery coverage for quota failure, corrupt checksum, transaction abort, abandoned receiving/staging state, and concurrent writers on the exact PR head |
-| API parity | `verifyShadowParity` compares canonical records page-by-page plus complete version and review pages and per-source counts | Run the full Chromium parity suite and expand coverage for search ranking, review acceptance/stale transitions, embedding rebuild/clear, metadata, and source/pack mutation edge cases |
+| Backup/restore recovery | Generation restore uses both cross-tab write leases, bounded renewal through checksum scans, atomic pointer/cutover/restore metadata, and source-scoped history replacement; Chromium cases were added for quota, corruption, transaction abort, and abandoned staging | Await a green Chromium run on the exact PR head; add explicit two-tab concurrent-writer and process-termination runs |
+| API parity | `verifyShadowParity` compares canonical records, complete version/review pages, and per-source counts; Chromium cutover/restore smoke calls it before and after restore | CI must pass; remaining explicit cases include ranking parity, review accept/stale transitions, embedding rebuild/clear, metadata semantics, and all source/pack mutations |
 | Merge to main | PR #22 was merged into `main` as `8a42221`; current `main` HEAD is `c2db043` | Keep follow-up work on a separate branch and merge only after the remaining acceptance evidence is green |
 
 **Handover rule:** legacy v13 stores remain the fallback and generation cutover stays opt-in. Do not claim backup/restore recovery or complete API parity until the expanded Chromium acceptance workflow passes on the exact PR head and the remaining search-ranking, review-resolution, embedding-maintenance, metadata, and source/pack edge cases are covered.
