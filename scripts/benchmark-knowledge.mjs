@@ -377,6 +377,23 @@ try {
         status: 'approved',
       },
     ], { source: 'learned' });
+
+    // Exercise the twelfth legacy writer with the actual pretrained model loaded.
+    const barrierModule = await import('/src/infrastructure/database/legacyKnowledgeWriteBarrier.js');
+    const barrierDatabase = await database.openKnowledgeDatabase();
+    const barrierToken = await barrierModule.acquireLegacyKnowledgeWriteBarrier(barrierDatabase);
+    let rebuildBlockedByBarrier = false;
+    try {
+      await database.rebuildPretrainedEmbeddingIndex({ batchSize: 16 });
+    } catch (error) {
+      rebuildBlockedByBarrier = /writes are paused/i.test(error?.message || '');
+    } finally {
+      await barrierModule.releaseLegacyKnowledgeWriteBarrier(barrierDatabase, barrierToken);
+    }
+    if (!rebuildBlockedByBarrier) {
+      throw new Error('Pretrained embedding rebuild bypassed the legacy write barrier.');
+    }
+
     const vectorResults = await database.searchPretrainedKnowledgeVectors(texts[0], {
       source: 'learned',
       limit: 5,
@@ -396,12 +413,15 @@ try {
       unrelatedCosine,
       vectorSearchIds,
       vectorSearchScores,
+      rebuildBlockedByBarrier,
       storage: await navigator.storage?.estimate?.() ?? null,
       userAgent: navigator.userAgent,
     };
   });
   if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
   assert.equal(online.installed.ready, true);
+  assert.equal(online.rebuildBlockedByBarrier, true,
+    'Pretrained embedding rebuild must use the legacy write barrier.');
   assert.deepEqual(online.dimensions, [384, 384, 384]);
   assert.ok(Number.isFinite(online.relatedCosine) && Number.isFinite(online.unrelatedCosine));
   assert.ok(online.relatedCosine > online.unrelatedCosine,
