@@ -1229,6 +1229,7 @@ try {
       abortedCommitRolledBack: true,
       generationCutoverIntegrityVerified: true,
       fullRecordHistoryReviewParityBeforeAndAfterRestore: true,
+      publicDatabaseApiParityVerified: true,
       streamingGenerationRestoreCommitted: true,
       corruptedBackupRejectedAndStagingCleaned: true,
       quotaFailureSurfaced: true,
