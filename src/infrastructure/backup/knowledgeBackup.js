@@ -1408,17 +1408,38 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
       .map((m) => m.generationId);
 
     const targets = new Set([...genCleanupIds, ...staleRestoreGenIds]);
-    for (const genId of targets) {
-      if (genId === activeId || genId === activeDualWriteId) continue;
-      if (manifestMap.has(genId)) {
-        const deleted = await lifecycle.deleteGeneration(genId).catch(() => false);
-        if (deleted) cleanedGenerations += 1;
-      } else if (genCleanupIds.has(genId)) {
-        const tx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-        const done = transactionResult(tx);
-        tx.objectStore(KNOWLEDGE_METADATA_STORE).delete(`${GENERATION_CLEANUP_PREFIX}${genId}`);
-        await done;
-        cleanedGenerations += 1;
+    let cleanupLegacyBarrier = null;
+    let cleanupGenerationBarrier = null;
+    try {
+      // Serialize startup cleanup against a restore that may begin after the
+      // initial metadata snapshot. If either lease is busy, leave markers intact.
+      cleanupLegacyBarrier = await acquireLegacyKnowledgeWriteBarrier(database, {
+        leaseMs: 60 * 60 * 1000,
+      });
+      cleanupGenerationBarrier = await acquireGenerationWriteBarrier(database);
+      for (const genId of targets) {
+        if (genId === activeId || genId === activeDualWriteId) continue;
+        await renewLegacyKnowledgeWriteBarrier(database, cleanupLegacyBarrier);
+        await renewGenerationWriteBarrier(database, cleanupGenerationBarrier);
+        if (manifestMap.has(genId)) {
+          const deleted = await lifecycle.deleteGeneration(genId).catch(() => false);
+          if (deleted) cleanedGenerations += 1;
+        } else if (genCleanupIds.has(genId)) {
+          const tx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
+          const done = transactionResult(tx);
+          tx.objectStore(KNOWLEDGE_METADATA_STORE).delete(`${GENERATION_CLEANUP_PREFIX}${genId}`);
+          await done;
+          cleanedGenerations += 1;
+        }
+      }
+    } catch {
+      // Another tab owns a migration/restore lease. Leave cleanup markers for retry.
+    } finally {
+      if (cleanupGenerationBarrier) {
+        await releaseGenerationWriteBarrier(database, cleanupGenerationBarrier).catch(() => {});
+      }
+      if (cleanupLegacyBarrier) {
+        await releaseLegacyKnowledgeWriteBarrier(database, cleanupLegacyBarrier).catch(() => {});
       }
     }
   }
