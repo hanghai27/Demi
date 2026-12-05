@@ -13,6 +13,7 @@ const RESERVED_EXACT_METADATA_KEYS = new Set([
   LEGACY_KNOWLEDGE_DUAL_WRITE_KEY,
   GENERATION_CUTOVER_KEY,
   'knowledge:active-generation',
+  'knowledge:generation-write-barrier',
 ]);
 
 const RESERVED_PREFIX_METADATA_KEYS = [
