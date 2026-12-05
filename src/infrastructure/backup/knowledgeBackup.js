@@ -918,7 +918,7 @@ async function restoreKnowledgeStreamToGenerationInternal(file, {
 
 export async function restoreKnowledgeStreamToGeneration(file, options = {}) {
   const database = await openKnowledgeDatabase();
-  const legacyToken = await acquireLegacyKnowledgeWriteBarrier(database);
+  const legacyToken = await acquireLegacyKnowledgeWriteBarrier(database, { leaseMs: 60 * 60 * 1000 });
   let generationToken = null;
   try {
     generationToken = await acquireGenerationWriteBarrier(database);
@@ -1144,7 +1144,7 @@ export async function commitStagedKnowledgeRestore(restoreId, {
   const useGeneration = strategy === 'generation' ||
     (strategy === 'auto' && cutover?.mode === 'generation');
   if (useGeneration) {
-    const legacyBarrierToken = await acquireLegacyKnowledgeWriteBarrier(database);
+    const legacyBarrierToken = await acquireLegacyKnowledgeWriteBarrier(database, { leaseMs: 60 * 60 * 1000 });
     let generationBarrierToken = null;
     try {
       generationBarrierToken = await acquireGenerationWriteBarrier(database);
