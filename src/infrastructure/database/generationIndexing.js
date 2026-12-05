@@ -1315,7 +1315,7 @@ export class GenerationLifecycleManager {
     );
   }
 
-  async verifyGenerationIntegrity(generationId, { verifyChecksum = true } = {}) {
+  async verifyGenerationIntegrity(generationId, { verifyChecksum = true, beforeChecksumBatch } = {}) {
     requireNonEmptyString(generationId, 'generationId');
     const manifest = await this.getManifest(generationId);
     if (!manifest) {
@@ -1385,7 +1385,9 @@ export class GenerationLifecycleManager {
 
     let actualChecksum = manifest.checksum || null;
     if (verifyChecksum && manifest.checksum && enforceCounts) {
-      actualChecksum = await calculateGenerationSnapshotChecksum(this.database, generationId);
+      actualChecksum = await calculateGenerationSnapshotChecksum(this.database, generationId, {
+        onBatch: beforeChecksumBatch,
+      });
       if (actualChecksum !== manifest.checksum) {
         return {
           ok: false,
