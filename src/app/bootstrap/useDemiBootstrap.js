@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createKnowledgeSearchClient } from '../../infrastructure/workers/workerClients.js';
 import {
-  disableGenerationCutover,
   getGenerationCutoverConfig,
   getGenerationCutoverStatus,
   getKnowledgeMetadata,
@@ -174,8 +173,13 @@ export async function initializeDemi(options) {
           try {
             await rollbackActiveGeneration();
           } catch (rollbackError) {
-            console.warn('Demi: không thể rollback sang generation dự phòng; quay về kho legacy v13.', rollbackError);
-            await disableGenerationCutover({ reason: 'startup-integrity-fallback' });
+            // Fail closed: legacy may be stale when generation-only writes were
+            // acknowledged. Never change read routing after an unsuccessful rollback.
+            throw new Error(
+              'Demi không thể xác minh generation đang hoạt động và cũng không thể rollback an toàn. ' +
+              'Đã giữ nguyên generation routing để bảo toàn dữ liệu; cần phục hồi generation trước khi tiếp tục.',
+              { cause: rollbackError }
+            );
           }
         }
       },
