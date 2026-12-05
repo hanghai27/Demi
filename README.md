@@ -538,7 +538,7 @@ throughput, and search p95 so the index design is evaluated end-to-end.
 
 ### Additive schema-v15 physical layout (created by the production versionchange migration)
 
-`generationIndexing.js` creates these stores inside the production v13-to-v14 versionchange transaction. The legacy v13 stores are kept in place and remain authoritative for application behavior. Chromium tests exercise an isolated schema and recovery flows; the generation repository has not yet been connected to application reads/writes. The one-million-record benchmark and full adapter parity review are still required before cutover.
+`generationIndexing.js` defines the generation stores and lifecycle used by the additive v15 versionchange migration. The legacy v13 stores remain intact as the fallback source of truth. Application reads and writes are connected through the database routing layer but continue to use v13 unless the durable cutover flag is explicitly enabled. The native Chromium adapter smoke and historical one-million-record benchmark are not substitutes for the still-required end-to-end migration, recovery, and API-parity acceptance on the exact follow-up commit.
 
 #### Generation-owned stores
 
@@ -658,4 +658,4 @@ The repository is constrained to **44 project files plus the existing `.gitignor
 | Chromium 1M benchmark | Real Chromium completed one 100k warm-up plus three measured runs of exactly 1,000,000 synthetic Q&A records on HEAD `0d02524`; backup/restore included in all measured runs. Median: write 136.86 s (7,307 records/s), count 49.4 ms, first page 4.2 ms, random read-100 5.8 ms, lexical 52.8 ms, offline vector 228.9 ms, hybrid 275.8 ms, backup export 52.05 s, full restore 294.26 s. All three restored 1,000,000 records; root checksum `36f1b98c...01cd4a5` matched in all runs and sample integrity passed. Artifact: run `47358439396` | Repeat on a final post-migration build with production-shaped data; current fixture is explicitly synthetic and used a 16 GiB Chromium quota override |
 | Merge to main | PR #22 was merged into `main` as `8a42221`; current `main` HEAD is `c2db043` | Keep follow-up work on a separate branch and merge only after the remaining acceptance evidence is green |
 
-**Handover rule:** a green unit test or additive schema upgrade is not proof of a complete production cutover. Do not delete v13 stores, turn on generation reads, or claim completion until the migration, dual-write, parity, recovery, inference, and one-million-record browser benchmark evidence is attached to PR #22.
+**Handover rule:** a green unit test or additive schema upgrade is not proof of a complete production cutover. Do not delete v13 stores, turn on generation reads, or claim completion until the migration, dual-write, parity, recovery, inference, and one-million-record browser benchmark evidence is attached to the active follow-up PR (PR #23 for the current cutover-race fix).
