@@ -281,7 +281,7 @@ GitHub Actions được cấu hình trong `.github/workflows/`.
 
 ## Generation-based atomic knowledge restore
 
-- Status: Proposed; not enabled in production
+- Status: Implemented behind the durable generation cutover flag; not enabled by default
 - Date: 2026-12-04
 - Applies to: IndexedDB knowledge storage and streaming backup restore
 
@@ -293,13 +293,14 @@ but a restore of one million records has been reported at approximately 14m45s.
 The transaction also performs per-record cursor deletes and writes, so it is not safe
 to claim that a smaller batch size alone solves the bottleneck.
 
-The production database is currently schema version 13. Existing readers and writers
-use the `knowledge` object store and its source/search indexes.
+The production database schema is now version 15. Existing v13 canonical stores are
+preserved as the fallback source of truth; generation-owned records, postings, versions,
+reviews, manifests, and the active pointer are additive.
 
 ## Decision
 
-Do not replace the current commit path until a generation implementation passes
-side-by-side browser benchmarks and recovery tests. The target design is:
+The existing atomic legacy commit path remains available. Generation restore is
+opt-in through the generation cutover state and follows this implemented flow:
 
 1. Add a generation-record store with compound key
    `[generationId, source, id]` and indexes that preserve the existing query shapes:
@@ -312,14 +313,13 @@ side-by-side browser benchmarks and recovery tests. The target design is:
    generation; migration must prevent writes from being lost while copying v13 data.
 3. Stream backup records into a new, inactive generation in bounded transactions.
    Keep the current generation readable throughout staging.
-4. Validate record counts, unique keys, source counts, history references, and
-   checksums before activation.
-5. Activate by updating only the active-generation pointer in a short IndexedDB
-   read-write transaction. The pointer update is the linearization point.
-6. Retain the previous generation until post-switch health checks pass and all
-   supported tabs have observed the new pointer. Rollback is another pointer update.
-7. Delete old generations asynchronously in bounded cursor batches, never in the
-   activation transaction.
+4. Validate record, version, review, and source counts and calculate the generation
+   checksum before activation.
+5. Under both legacy and generation write leases, atomically update the active pointer,
+   cutover metadata, restore-success metadata, and staging-cleanup marker in one
+   IndexedDB transaction. This transaction is the activation linearization point.
+6. Retain the previous generation for rollback; cleanup runs asynchronously in bounded
+   batches and must never delete the active generation or the retained fallback.
 
 ## Migration and concurrency requirements
 
@@ -351,14 +351,16 @@ cross-tab write fence instead of relying on a caller-supplied quiescence flag:
 - If a crashed migration is resumed after the lease expires, the checkpoint's
   source revision is compared with the current revision. Any intervening legacy
   mutation invalidates and deletes the partial generation before a full recopy.
-- Atomic restore commit uses the same write fence. Receiving and staging a backup
-  remain available; only the final transaction that changes authoritative records
-  is blocked during snapshot migration.
-
-This closes the snapshot-writer race for the audited application APIs. It does not
-implement dual-write, generation-aware production reads, or active-generation
-cutover. The v13 stores remain the source of truth until those steps and their
-recovery tests are complete.
+- Generation restore also acquires a generation-specific cross-tab lease. Every
+  generation repository write transaction checks that lease in the same transaction.
+- Restore acquires both leases, renews them between bounded batches, validates the
+  generation checksum/counts, then atomically switches pointer, cutover config,
+  restore-success metadata, and cleanup intent.
+- A crashed restore releases protection when its bounded lease expires; incomplete
+  building generations and receiving/staging records are eligible for startup cleanup.
+- Partial-source restore preserves unselected records and only their local history;
+  selected-source history comes from the backup rather than being merged with stale
+  local history.
 
 ## Benchmark protocol
 
@@ -441,14 +443,14 @@ restore-only optimization:
 
 ### Implementation gate
 
-Additive generation store definitions and a separate `GenerationKnowledgeRepository`
-now exist in `generationIndexing.js`, and the native Chromium smoke harness exercises
-part of that adapter. The adapter is still not wired into `knowledgeDatabase.js`:
-production remains on schema v13, there is no production active-generation pointer,
-no v13-to-v14 data migration, and the existing atomic restore path is unchanged.
-The next implementation unit is a table-driven parity suite for every API group
-below, while keeping v13 authoritative. Only after that parity suite passes should
-a migration coordinator copy data into an inactive generation.
+The schema-v15 generation adapter is wired through the public `knowledgeDatabase.js`
+read/write APIs and the journaled migration coordinator. The cutover remains opt-in.
+`verifyShadowParity` now compares record pages, version-history pages, review proposal
+pages, source counts, and optional search results against legacy stores, rather than
+checking only aggregate counts. The Chromium acceptance harness has been expanded to
+exercise cutover, full parity before/after streaming restore, generation write fencing,
+checksum rejection, quota failure, transaction abort, and abandoned staging cleanup.
+These browser checks still require a green run on the exact PR head before certification.
 
 ### Generation parity matrix (source audit)
 
@@ -634,7 +636,12 @@ before marking its manifest `ready`.
 
 #### Required adapter contract before production schema bump
 
-The separate `GenerationKnowledgeRepository` adapter has broad CRUD, indexed search, source/pack, version/review, and embedding-maintenance operations, but complete v13 API parity is not established. Its constructor pins an explicit generation ID and paged results return that ID. The remaining parity suite must compare normalized records, ordering, counts, candidate identities/ranking, version timelines, review states, embedding maintenance, metadata semantics, and all source/pack mutations against v13 fixtures.
+`GenerationKnowledgeRepository` exposes routed CRUD, indexed search, source/pack,
+version/review, and embedding-maintenance operations. Its constructor pins an explicit
+generation ID and paged reads carry that snapshot. `verifyShadowParity` compares
+canonical record content/order, version timelines, review proposal content/order, source
+counts, and optional candidate identities. Search ranking, embedding maintenance,
+metadata semantics, and all mutation permutations remain additional acceptance areas.
 
 The schema-v15 stores are registered additively while the v13 source stores remain available. The current code now includes restartable snapshot migration with revision-aware checkpoints, a replayable journaled dual-write coordinator, generation-aware routing across the database API, pointer activation/rollback, integrity verification, generation-based streaming/staged restore, and startup fallback to a retained generation or legacy mode. The public production cutover coordinator now requires a fresh journaled migration and keeps the legacy write fence through pointer activation and routing-flag commit, closing the race where an acknowledged legacy write could otherwise land between journal cleanup and cutover. These paths are implemented but are not certified complete until browser recovery, full API parity, and post-change benchmark evidence are attached to the exact commit.
 
@@ -656,6 +663,8 @@ The repository is constrained to **44 project files plus the existing `.gitignor
 | Qwen2.5 inference | Real Chromium worker inference passed on HEAD `0d02524` using `onnx-community/Qwen2.5-0.5B-Instruct` revision `22942cb`; WASM `q4` fallback completed 141 generated characters in 29.87 s. Artifact `qwen25-browser-inference.json` is attached to benchmark run `47358439396` | WebGPU was not selected in this CI environment; verify WebGPU separately on supported hardware if it is a release requirement |
 | Pretrained embeddings | Real Chromium online and offline validation passed on HEAD `0d02524` using `onnx-community/granite-embedding-97m-multilingual-r2-ONNX` (384 dimensions); offline validation blocked external network and loaded the cached model successfully. Artifact is included in run `47358439396` | Repeat through the integrated production migration/read path; current evidence validates embedding retrieval, not the production cutover |
 | Chromium 1M benchmark | Real Chromium completed one 100k warm-up plus three measured runs of exactly 1,000,000 synthetic Q&A records on HEAD `0d02524`; backup/restore included in all measured runs. Median: write 136.86 s (7,307 records/s), count 49.4 ms, first page 4.2 ms, random read-100 5.8 ms, lexical 52.8 ms, offline vector 228.9 ms, hybrid 275.8 ms, backup export 52.05 s, full restore 294.26 s. All three restored 1,000,000 records; root checksum `36f1b98c...01cd4a5` matched in all runs and sample integrity passed. Artifact: run `47358439396` | Repeat on a final post-migration build with production-shaped data; current fixture is explicitly synthetic and used a 16 GiB Chromium quota override |
+| Backup/restore recovery | Generation restore uses legacy + generation cross-tab write leases, bounded lease renewal, checksum/count verification, and one atomic pointer/cutover/restore-metadata transaction; partial-source restore preserves untouched sources/history | Run Chromium recovery coverage for quota failure, corrupt checksum, transaction abort, abandoned receiving/staging state, and concurrent writers on the exact PR head |
+| API parity | `verifyShadowParity` compares canonical records page-by-page plus complete version and review pages and per-source counts | Run the full Chromium parity suite and expand coverage for search ranking, review acceptance/stale transitions, embedding rebuild/clear, metadata, and source/pack mutation edge cases |
 | Merge to main | PR #22 was merged into `main` as `8a42221`; current `main` HEAD is `c2db043` | Keep follow-up work on a separate branch and merge only after the remaining acceptance evidence is green |
 
-**Handover rule:** a green unit test or additive schema upgrade is not proof of a complete production cutover. Do not delete v13 stores, turn on generation reads, or claim completion until the migration, dual-write, parity, recovery, inference, and one-million-record browser benchmark evidence is attached to the active follow-up PR (PR #23 for the current cutover-race fix).
+**Handover rule:** legacy v13 stores remain the fallback and generation cutover stays opt-in. Do not claim backup/restore recovery or complete API parity until the expanded Chromium acceptance workflow passes on the exact PR head and the remaining search-ranking, review-resolution, embedding-maintenance, metadata, and source/pack edge cases are covered.
