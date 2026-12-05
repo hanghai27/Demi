@@ -35,6 +35,8 @@ self.addEventListener('message', async (event) => {
       const model = await installPretrainedEmbeddingModel((progress) => {
         self.postMessage({ requestId, progress: { stage: 'download', ...progress } });
       });
+      // Do not advertise an old or partially rebuilt index as ready.
+      await setKnowledgeMetadata('pretrained-embedding-v1', { ready: false, indexed: 0 });
       const index = await rebuildPretrainedEmbeddingIndex({
         batchSize: 16,
         onProgress: (progress) => self.postMessage({
@@ -42,6 +44,11 @@ self.addEventListener('message', async (event) => {
           progress: { stage: 'index', ...progress },
         }),
       });
+      if (index.skipped > 0) {
+        throw new Error(
+          `Embedding index changed while rebuilding (${index.skipped} records skipped). Retry model indexing.`
+        );
+      }
       await setKnowledgeMetadata('pretrained-embedding-v1', {
         ready: true,
         model: model.model,

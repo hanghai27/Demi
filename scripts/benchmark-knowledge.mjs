@@ -3,13 +3,6 @@ import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import {
-  countKnowledgeRecords,
-  deleteKnowledgeDatabase,
-  getKnowledgePage,
-  putKnowledgeRecords,
-  searchKnowledgeCandidates,
-} from '../src/infrastructure/database/knowledgeDatabase.js';
 
 export function startViteServer(port) {
   return spawn(process.execPath, [
@@ -72,97 +65,6 @@ export async function waitForServer(child, url, {
   throw new Error(timeoutMessage);
 }
 
-async function runNodeBenchmark() {
-await import('fake-indexeddb/auto');
-const TOTAL = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '1000000', 10);
-const BATCH_SIZE = 1000;
-
-if (!Number.isSafeInteger(TOTAL) || TOTAL < 1) {
-  throw new RangeError('DEMI_BENCHMARK_RECORDS phải là số nguyên dương.');
-}
-
-const now = () => performance.now();
-const elapsed = (start) => Number((now() - start).toFixed(2));
-
-function createSyntheticBatch(offset, size) {
-  return Array.from({ length: size }, (_, index) => {
-    const sequence = offset + index;
-    const topic = sequence % 100;
-    return {
-      id: `benchmark-${String(sequence).padStart(8, '0')}`,
-      question: `Dữ liệu benchmark chủ đề ${topic}: tình huống giao thông số ${sequence}`,
-      answer: `Bản ghi tổng hợp chỉ dùng đo hiệu năng, không phải kiến thức pháp luật hay tư vấn thực tế. Mã ${sequence}.`,
-      keywords: ['benchmark', `chude-${topic}`, 'giao thông'],
-      categoryId: `benchmark-${topic}`,
-      status: 'approved',
-      trustLevel: 'user_provided',
-    };
-  });
-}
-
-async function main() {
-  await deleteKnowledgeDatabase().catch(() => {});
-  const writeStarted = now();
-  let inserted = 0;
-
-  for (let offset = 0; offset < TOTAL; offset += BATCH_SIZE) {
-    const size = Math.min(BATCH_SIZE, TOTAL - offset);
-    await putKnowledgeRecords(createSyntheticBatch(offset, size), {
-      source: 'learned',
-      batchSize: BATCH_SIZE,
-    });
-    inserted += size;
-    if (inserted % 100000 === 0 || inserted === TOTAL) {
-      process.stdout.write(`Inserted ${inserted}/${TOTAL}\n`);
-    }
-  }
-
-  const writeMs = elapsed(writeStarted);
-  const countStarted = now();
-  const count = await countKnowledgeRecords('learned');
-  const countMs = elapsed(countStarted);
-
-  const pageStarted = now();
-  const page = await getKnowledgePage({ source: 'learned', limit: 50 });
-  const pageMs = elapsed(pageStarted);
-
-  const searchStarted = now();
-  const candidates = await searchKnowledgeCandidates('tình huống giao thông số 424242', {
-    maxCandidates: 100,
-  });
-  const searchMs = elapsed(searchStarted);
-
-  const result = {
-    disclaimer: 'Synthetic benchmark data only; not real or verified knowledge.',
-    recordsRequested: TOTAL,
-    recordsWritten: inserted,
-    recordsCounted: count,
-    firstPageRecords: page.records.length,
-    firstPageHasMore: page.hasMore,
-    searchCandidates: candidates.length,
-    timingsMs: {
-      writeAllInBatches: writeMs,
-      count: countMs,
-      firstPage: pageMs,
-      indexedSearch: searchMs,
-    },
-    recordsPerSecond: Math.round(inserted / (writeMs / 1000)),
-    runtime: process.version,
-    note: 'Node + fake-indexeddb measures functional throughput, not browser disk, quota, UI memory, or real-device performance.',
-  };
-
-  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-  if (count !== TOTAL || inserted !== TOTAL || page.records.length !== Math.min(50, TOTAL)) {
-    process.exitCode = 1;
-  }
-}
-
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
-}
-
 async function runBrowserKnowledgeBenchmark() {
 const total = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '1000000', 10);
 const benchmarkBackup = process.env.DEMI_BENCHMARK_BACKUP === '1';
@@ -212,22 +114,22 @@ try {
     const start = performance.now();
     let written = 0;
     let writeError = null;
-    const batchSize = 1000;
+    const batchSize = 2000;
+
+    const makeBenchmarkRecord = (id) => {
+      return {
+        id: `browser-bench-${String(id).padStart(8, '0')}`,
+        question: `record ${id}`,
+        answer: `answer ${id}`,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      };
+    };
 
     for (let offset = 0; offset < total; offset += batchSize) {
       const size = Math.min(batchSize, total - offset);
-      const records = Array.from({ length: size }, (_, index) => {
-        const id = offset + index;
-        const topic = id % 100;
-        return {
-          id: `browser-bench-${String(id).padStart(8, '0')}`,
-          question: `Q${id}`,
-          answer: `A${id}`,
-          keywords: [],
-          categoryId: `b${topic}`,
-          status: 'approved',
-        };
-      });
+      const records = Array.from({ length: size }, (_, index) =>
+        makeBenchmarkRecord(offset + index)
+      );
       try {
         await db.putKnowledgeRecords(records, { source: 'learned', batchSize });
         written += size;
@@ -235,7 +137,7 @@ try {
         writeError = { name: error?.name || 'Error', message: error?.message || String(error) };
         break;
       }
-      if (written % 50000 === 0 || written === total) {
+      if (written % 100000 === 0 || written === total) {
         console.log('Browser benchmark inserted ' + written + '/' + total);
       }
     }
@@ -256,7 +158,7 @@ try {
     const randomRead = await db.getKnowledgeRecordsByIds(ids, { source: 'learned' });
     const randomReadMs = performance.now() - readStart;
 
-    const query = 'Q424242';
+    const query = 'record 424242';
     const lexicalStart = performance.now();
     const lexicalResults = count
       ? await db.searchKnowledgeCandidates(query, { maxCandidates: 100 })
@@ -287,17 +189,50 @@ try {
       const exportMs = performance.now() - exportStart;
 
       const restoreStart = performance.now();
+      const stageStart = performance.now();
       const staged = await backupModule.stageKnowledgeRestore({
         stream: () => backupModule.createKnowledgeBackupStream(),
-      }, { batchSize: 500 });
+      }, { batchSize: 1000 });
+      const stageMs = performance.now() - stageStart;
+      const commitStart = performance.now();
       await backupModule.commitStagedKnowledgeRestore(staged.restoreId);
+      const commitMs = performance.now() - commitStart;
       const restoreMs = performance.now() - restoreStart;
+      const verifyStart = performance.now();
+      const restoredKnowledgeCount = await db.countKnowledgeRecords('learned');
+      const sampleIds = Array.from({ length: Math.min(100, total) }, (_, index) => {
+        const id = index;
+        return { id, key: `browser-bench-${String(id).padStart(8, '0')}` };
+      });
+      const restoredSamples = await db.getKnowledgeRecordsByIds(
+        sampleIds.map((sample) => sample.key),
+        { source: 'learned' }
+      );
+      const restoredSampleIntegrity = restoredSamples.length === sampleIds.length &&
+        restoredSamples.every((record, index) => {
+          const id = sampleIds[index].id;
+          const expected = {
+            id: `browser-bench-${String(id).padStart(8, '0')}`,
+            question: `record ${id}`,
+            answer: `answer ${id}`,
+          };
+          return record.id === expected.id &&
+            record.question === expected.question &&
+            record.answer === expected.answer;
+        });
+      const restoreVerificationMs = performance.now() - verifyStart;
       backup = {
         exportMs: Number(exportMs.toFixed(2)),
         exportBytes: bytes,
+        stageMs: Number(stageMs.toFixed(2)),
+        commitMs: Number(commitMs.toFixed(2)),
         restoreMs: Number(restoreMs.toFixed(2)),
+        restoreVerificationMs: Number(restoreVerificationMs.toFixed(2)),
         restoredRecords: staged.records,
-        restoredKnowledgeCount: await db.countKnowledgeRecords('learned'),
+        restoredKnowledgeCount,
+        restoredSampleRecords: restoredSamples.length,
+        restoredSampleIntegrity,
+        rootChecksum: staged.rootChecksum,
       };
     }
 
@@ -313,7 +248,7 @@ try {
     return {
       benchmark: 'real-browser-indexeddb',
       syntheticDataOnly: true,
-      datasetProfile: 'compact synthetic key-value knowledge records to isolate million-record IndexedDB scale',
+      datasetProfile: 'deterministic compact synthetic Q&A records with question, answer and generated search fields; intentionally minimizes fixture payload to isolate IndexedDB scale and write/read/search costs',
       userAgent: navigator.userAgent,
       recordsRequested: total,
       recordsWritten: written,
@@ -442,6 +377,23 @@ try {
         status: 'approved',
       },
     ], { source: 'learned' });
+
+    // Exercise the twelfth legacy writer with the actual pretrained model loaded.
+    const barrierModule = await import('/src/infrastructure/database/legacyKnowledgeWriteBarrier.js');
+    const barrierDatabase = await database.openKnowledgeDatabase();
+    const barrierToken = await barrierModule.acquireLegacyKnowledgeWriteBarrier(barrierDatabase);
+    let rebuildBlockedByBarrier = false;
+    try {
+      await database.rebuildPretrainedEmbeddingIndex({ batchSize: 16 });
+    } catch (error) {
+      rebuildBlockedByBarrier = /writes are paused/i.test(error?.message || '');
+    } finally {
+      await barrierModule.releaseLegacyKnowledgeWriteBarrier(barrierDatabase, barrierToken);
+    }
+    if (!rebuildBlockedByBarrier) {
+      throw new Error('Pretrained embedding rebuild bypassed the legacy write barrier.');
+    }
+
     const vectorResults = await database.searchPretrainedKnowledgeVectors(texts[0], {
       source: 'learned',
       limit: 5,
@@ -461,12 +413,15 @@ try {
       unrelatedCosine,
       vectorSearchIds,
       vectorSearchScores,
+      rebuildBlockedByBarrier,
       storage: await navigator.storage?.estimate?.() ?? null,
       userAgent: navigator.userAgent,
     };
   });
   if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
   assert.equal(online.installed.ready, true);
+  assert.equal(online.rebuildBlockedByBarrier, true,
+    'Pretrained embedding rebuild must use the legacy write barrier.');
   assert.deepEqual(online.dimensions, [384, 384, 384]);
   assert.ok(Number.isFinite(online.relatedCosine) && Number.isFinite(online.unrelatedCosine));
   assert.ok(online.relatedCosine > online.unrelatedCosine,
@@ -562,8 +517,234 @@ try {
     const databaseModule = await import('/src/infrastructure/database/knowledgeDatabase.js');
     const backupModule = await import('/src/features/backup/backupService.js');
     const storageModule = await import('/src/utils/chatStorage.js');
+    const barrierModule = await import('/src/infrastructure/database/legacyKnowledgeWriteBarrier.js');
     if (Object.prototype.toString.call(globalThis.indexedDB) !== '[object IDBFactory]') {
       throw new Error('Test is not using the browser native IndexedDB factory.');
+    }
+
+    // Exercise the generation adapter against Chromium's native IndexedDB,
+    // independently from the production v13 database used by the restore test.
+    const generationModule = await import('/src/infrastructure/database/generationIndexing.js');
+    const { getOfflineVectorKeys } = await import('/src/engines/retrieval/offlineEmbedding.js');
+    const generationDatabaseName = 'demi-generation-native-browser-test';
+    await new Promise((resolve, reject) => {
+      const deletion = globalThis.indexedDB.deleteDatabase(generationDatabaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Stale generation browser test database is blocked.'));
+    });
+    const generationOpen = globalThis.indexedDB.open(generationDatabaseName, 1);
+    generationOpen.onupgradeneeded = () => {
+      generationModule.createGenerationStores({
+        database: generationOpen.result,
+        transaction: generationOpen.transaction,
+      });
+    };
+    const generationDatabase = await new Promise((resolve, reject) => {
+      generationOpen.onsuccess = () => resolve(generationOpen.result);
+      generationOpen.onerror = () => reject(generationOpen.error);
+    });
+    try {
+      const generationOne = new generationModule.GenerationKnowledgeRepository(
+        generationDatabase,
+        'native-generation-1'
+      );
+      const generationTwo = new generationModule.GenerationKnowledgeRepository(
+        generationDatabase,
+        'native-generation-2'
+      );
+      await generationOne.putRecords([{
+        id: 'native-record',
+        source: 'learned',
+        question: 'Generation native obsolete update?',
+        answer: 'Initial generation record.',
+        aliases: ['initial alias'],
+        pretrainedVectorKeys: ['initial-pretrained'],
+        status: 'approved',
+      }]);
+      await generationOne.putRecords([{
+        id: 'native-record',
+        source: 'learned',
+        question: 'Generation native current update?',
+        answer: 'Updated generation record.',
+        aliases: ['updated alias'],
+        pretrainedVectorKeys: ['updated-pretrained'],
+        status: 'approved',
+      }]);
+      await generationTwo.putRecords([{
+        id: 'native-record',
+        source: 'learned',
+        question: 'Isolated generation native?',
+        answer: 'Other generation record.',
+        status: 'approved',
+      }]);
+
+      const initialVectorKeys = getOfflineVectorKeys(
+        'Generation native obsolete update? Initial generation record. initial alias'
+      );
+      const updatedVectorKeys = getOfflineVectorKeys(
+        'Generation native current update? Updated generation record. updated alias'
+      );
+      const removedVectorKey = initialVectorKeys.find((key) => !updatedVectorKeys.includes(key));
+      const updatedVectorKey = updatedVectorKeys[0];
+      if (!removedVectorKey) {
+        throw new Error('The replaced generation record must have at least one old-only vector key.');
+      }
+      const generationCheckResults = {
+        obsolete: (await generationOne.searchByToken('obsolete')).length,
+        current: (await generationOne.searchByToken('current')).length,
+        native: (await generationOne.searchByToken('native', { source: 'learned' })).length,
+        isolated: (await generationTwo.searchByToken('isolated')).length,
+        otherCurrent: (await generationTwo.searchByToken('current')).length,
+        initialAlias: (await generationOne.searchByAlias('initial alias')).length,
+        updatedAlias: (await generationOne.searchByAlias('updated alias')).length,
+        initialVector: (await generationOne.searchByVectorKey(removedVectorKey)).length,
+        updatedVector: (await generationOne.searchByVectorKey(updatedVectorKey)).length,
+        initialPretrained: (await generationOne.searchByPretrainedVectorKey('initial-pretrained')).length,
+        updatedPretrained: (await generationOne.searchByPretrainedVectorKey('updated-pretrained')).length,
+        otherAlias: (await generationTwo.searchByAlias('updated alias')).length,
+        otherVector: (await generationTwo.searchByVectorKey(updatedVectorKey)).length,
+        otherPretrained: (await generationTwo.searchByPretrainedVectorKey('updated-pretrained')).length,
+      };
+      const expectedGenerationChecks = {
+        obsolete: 0, current: 1, native: 1, isolated: 1, otherCurrent: 0,
+        initialAlias: 0, updatedAlias: 1, initialVector: 0, updatedVector: 1,
+        initialPretrained: 0, updatedPretrained: 1, otherAlias: 0,
+        otherVector: 0, otherPretrained: 0,
+      };
+      if (Object.entries(expectedGenerationChecks).some(([key, value]) =>
+        generationCheckResults[key] !== value
+      )) {
+        throw new Error(`Native generation update or lookup isolation invariant failed: ${JSON.stringify(generationCheckResults)}`);
+      }
+
+      await generationOne.putRecords([
+        { id: 'native-pending-a', source: 'learned', question: 'approval filter pending a', answer: 'pending', status: 'pending_review' },
+        { id: 'native-pending-b', source: 'learned', question: 'approval filter pending b', answer: 'pending', status: 'rejected' },
+        { id: 'native-approved-c', source: 'learned', question: 'approval filter approved c', answer: 'approved', status: 'approved' },
+        { id: 'native-approved-d', source: 'learned', question: 'approval filter approved d', answer: 'approved', status: 'approved' },
+      ]);
+      const approvedAfterFilteredPostings = await generationOne.searchByToken(
+        'approval',
+        { approvedOnly: true, limit: 1 }
+      );
+      if (approvedAfterFilteredPostings.length !== 1 ||
+        approvedAfterFilteredPostings[0].id !== 'native-approved-c') {
+        throw new Error('Native generation approvedOnly filtering was applied after the result limit.');
+      }
+
+      const nativeVersion = {
+        source: 'learned',
+        recordId: 'native-record',
+        versionId: 'native-v1',
+        content: { id: 'native-record', answer: 'historical' },
+        recordedAt: '2026-01-01T00:00:00.000Z',
+        status: 'superseded',
+      };
+      const nativeProposal = {
+        proposalId: 'native-review-1',
+        source: 'learned',
+        recordId: 'native-record',
+        originalRecord: { id: 'native-record', answer: 'current' },
+        proposedRecord: { id: 'native-record', answer: 'proposed' },
+        basedOnVersionId: 'native-v1',
+        status: 'pending_review',
+        createdAt: '2026-01-02T00:00:00.000Z',
+      };
+      await generationOne.putVersions([nativeVersion]);
+      await generationOne.putReviewProposals([nativeProposal]);
+      if ((await generationOne.getVersions('learned', 'native-record')).length !== 1 ||
+        (await generationTwo.getVersions('learned', 'native-record')).length !== 0 ||
+        (await generationOne.getReviewProposals({ status: 'pending_review' })).length !== 1 ||
+        (await generationTwo.getReviewProposals()).length !== 0) {
+        throw new Error('Native generation history or review isolation failed.');
+      }
+      await generationOne.updateReviewStatus(
+        'native-review-1',
+        'rejected',
+        { reviewedAt: '2026-01-03T00:00:00.000Z' }
+      );
+      const rejectedProposals = await generationOne.getReviewProposals({ status: 'rejected' });
+      if (rejectedProposals.length !== 1 || rejectedProposals[0].status !== 'rejected' ||
+        (await generationOne.getReviewProposals({ status: 'pending_review' })).length !== 0) {
+        throw new Error('Native generation review status transition failed.');
+      }
+
+      // Source replacement must remove stale records and their inverted postings.
+      await generationOne.putRecords([{
+        id: 'custom-old',
+        source: 'custom',
+        question: 'Obsolete custom source entry?',
+        answer: 'Old custom answer.',
+        status: 'approved',
+      }]);
+      await generationOne.replaceSource('custom', [{
+        id: 'custom-new',
+        question: 'Replacement custom source entry?',
+        answer: 'New custom answer.',
+        status: 'approved',
+      }]);
+      if (await generationOne.getRecord('custom', 'custom-old') !== null ||
+        !(await generationOne.getRecord('custom', 'custom-new')) ||
+        (await generationOne.searchByToken('obsolete', { source: 'custom' })).length !== 0 ||
+        (await generationOne.searchByToken('replacement', { source: 'custom' })).length !== 1) {
+        throw new Error('Generation source replacement left stale records or postings.');
+      }
+
+      // Pack replacement must preserve the pack namespace and remove stale postings.
+      await generationOne.replacePack('pack-one', [
+        { id: 'first', question: 'First pack record?', answer: 'First answer.', status: 'approved' },
+        { id: 'second', question: 'Second pack record?', answer: 'Second answer.', status: 'approved' },
+      ]);
+      await generationOne.replacePack('pack-one', [
+        { id: 'second', question: 'Updated second pack record?', answer: 'Updated second answer.', status: 'approved' },
+      ]);
+      if (await generationOne.getRecord('pack', 'pack-one:first') !== null ||
+        !(await generationOne.getRecord('pack', 'pack-one:second')) ||
+        (await generationOne.searchByToken('first', { source: 'pack' })).length !== 0 ||
+        (await generationOne.searchByToken('updated', { source: 'pack' })).length !== 1) {
+        throw new Error('Generation pack replacement left stale records or postings.');
+      }
+      await generationOne.removePack('pack-one');
+      if (await generationOne.getRecord('pack', 'pack-one:second') !== null ||
+        (await generationOne.searchByToken('updated', { source: 'pack' })).length !== 0) {
+        throw new Error('Generation pack removal left records or inverted postings.');
+      }
+
+      // A continuation cursor must remain scoped to its generation and source.
+      await generationOne.putRecords([
+        { id: 'page-a', source: 'learned', question: 'Page alpha record?', answer: 'Alpha.', status: 'approved' },
+        { id: 'page-b', source: 'learned', question: 'Page beta record?', answer: 'Beta.', status: 'approved' },
+      ]);
+      const firstGenerationPage = await generationOne.getPage({
+        source: 'learned', limit: 1, approvedOnly: false,
+      });
+      const secondGenerationPage = await generationOne.getPage({
+        source: 'learned', afterId: firstGenerationPage.nextCursor,
+        limit: 1, approvedOnly: false,
+      });
+      if (firstGenerationPage.records.length !== 1 ||
+        secondGenerationPage.records.length !== 1 ||
+        firstGenerationPage.records[0].id === secondGenerationPage.records[0].id ||
+        firstGenerationPage.generationId !== 'native-generation-1' ||
+        secondGenerationPage.generationId !== 'native-generation-1') {
+        throw new Error('Generation page continuation crossed or repeated its snapshot.');
+      }
+
+      await generationOne.deleteRecord('learned', 'native-record');
+      if (await generationOne.getRecord('learned', 'native-record') !== null ||
+        (await generationOne.searchByToken('native')).length !== 0 ||
+        (await generationTwo.searchByToken('native')).length !== 1) {
+        throw new Error('Native generation deletion or cross-generation isolation failed.');
+      }
+    } finally {
+      generationDatabase.close();
+      await new Promise((resolve, reject) => {
+        const deletion = globalThis.indexedDB.deleteDatabase(generationDatabaseName);
+        deletion.onsuccess = resolve;
+        deletion.onerror = () => reject(deletion.error);
+        deletion.onblocked = () => reject(new Error('Generation browser test database deletion is blocked.'));
+      });
     }
 
     await databaseModule.deleteKnowledgeDatabase();
@@ -601,8 +782,8 @@ try {
     });
 
     const upgradedDatabase = await databaseModule.openKnowledgeDatabase();
-    if (upgradedDatabase.version !== 13) {
-      throw new Error(`Expected database version 13, received ${upgradedDatabase.version}.`);
+    if (upgradedDatabase.version !== 15) {
+      throw new Error(`Expected database version 15, received ${upgradedDatabase.version}.`);
     }
     const upgradedRecord = (await databaseModule.searchKnowledgeCandidates(
       'Legacy knowledge in native IndexedDB?'
@@ -614,6 +795,99 @@ try {
     );
     if (baselineVersions.length !== 1) {
       throw new Error('Native upgrade did not retain the legacy record version.');
+    }
+
+    // Exercise the cross-tab write fence with two independent native IndexedDB connections.
+    const barrierDatabase = await databaseModule.openKnowledgeDatabase();
+    const secondConnectionRequest = globalThis.indexedDB.open(
+      databaseModule.KNOWLEDGE_DB_NAME,
+      databaseModule.KNOWLEDGE_DB_VERSION || 15
+    );
+    const secondConnection = await new Promise((resolve, reject) => {
+      secondConnectionRequest.onsuccess = () => resolve(secondConnectionRequest.result);
+      secondConnectionRequest.onerror = () => reject(secondConnectionRequest.error);
+    });
+    const barrierToken = await barrierModule.acquireLegacyKnowledgeWriteBarrier(barrierDatabase);
+    let nativeWriterBlocked = false;
+    try {
+      const blockedTransaction = barrierModule.createLegacyKnowledgeWriteTransaction(
+        secondConnection,
+        [databaseModule.KNOWLEDGE_STORE]
+      );
+      const blockedDone = databaseModule.transactionResult(blockedTransaction);
+      blockedTransaction.objectStore(databaseModule.KNOWLEDGE_STORE).put({
+        id: 'native-barrier-blocked',
+        source: 'learned',
+        question: 'Native barrier should block this write?',
+        answer: 'A held migration lease must reject the writer.',
+      });
+      try {
+        await blockedDone;
+      } catch (error) {
+        nativeWriterBlocked = /writes are paused/i.test(error?.message || '');
+      }
+    } finally {
+      await barrierModule.releaseLegacyKnowledgeWriteBarrier(barrierDatabase, barrierToken);
+      secondConnection.close();
+    }
+    if (!nativeWriterBlocked) {
+      throw new Error('A second native IndexedDB connection bypassed the durable migration barrier.');
+    }
+    const revisionBeforeNativeWrite = await barrierModule.getLegacyKnowledgeWriteRevision(barrierDatabase);
+    await databaseModule.putKnowledgeRecord({
+      id: 'native-barrier-revision',
+      question: 'Native barrier revision should advance?',
+      answer: 'A successful write and its revision must commit together.',
+    }, { source: 'learned' });
+    const revisionAfterNativeWrite = await barrierModule.getLegacyKnowledgeWriteRevision(barrierDatabase);
+    if (revisionAfterNativeWrite !== revisionBeforeNativeWrite + 1) {
+      throw new Error('Native IndexedDB legacy write did not advance its source revision exactly once.');
+    }
+
+    // A stale embedding snapshot must not replace a newer record's user content.
+    const embeddingSnapshotInput = {
+      id: 'native-embedding-race',
+      question: 'Embedding snapshot question?',
+      answer: 'Original answer.',
+      aliases: ['original alias'],
+      keywords: ['original keyword'],
+    };
+    await databaseModule.putKnowledgeRecord(embeddingSnapshotInput, { source: 'learned' });
+    const embeddingSnapshot = (await databaseModule.getKnowledgeRecordsByIds(
+      [embeddingSnapshotInput.id],
+      { source: 'learned' }
+    ))[0];
+    await databaseModule.putKnowledgeRecord({
+      ...embeddingSnapshot,
+      answer: 'Updated answer from another tab.',
+    }, { source: 'learned' });
+    const latestEmbeddingRecord = (await databaseModule.getKnowledgeRecordsByIds(
+      [embeddingSnapshotInput.id],
+      { source: 'learned' }
+    ))[0];
+    const staleEmbeddingMerge = databaseModule.mergePretrainedEmbeddingIntoCurrentRecord(
+      latestEmbeddingRecord,
+      embeddingSnapshot,
+      { pretrainedEmbedding: new Int8Array([1, 2]), pretrainedVectorKeys: ['1:+'] }
+    );
+    if (staleEmbeddingMerge !== null ||
+      latestEmbeddingRecord.answer !== 'Updated answer from another tab.') {
+      throw new Error('Native IndexedDB stale embedding snapshot overwrote a newer record.');
+    }
+
+    // Compatibility metadata APIs must not mutate barrier or generation pointers.
+    for (const reservedKey of [
+      barrierModule.LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY,
+      barrierModule.LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
+      'knowledge:active-generation',
+    ]) {
+      let rejected = false;
+      try {
+        await databaseModule.setKnowledgeMetadata(reservedKey, null);
+      } catch (error) {
+        rejected = /reserved for database lifecycle management/i.test(error?.message || '');
+      }
+      if (!rejected) throw new Error(`Native metadata setter accepted reserved key ${reservedKey}.`);
     }
 
     const storage = globalThis.window.localStorage;
@@ -699,8 +973,13 @@ try {
     await databaseModule.deleteKnowledgeDatabase();
     return {
       indexedDBFactory: Object.prototype.toString.call(globalThis.indexedDB),
+      generationAdapterVerified: true,
       upgradedVersion: upgradedDatabase.version,
       legacyRecordPreserved: true,
+      nativeWriteBarrierVerified: true,
+      nativeRevisionTrackingVerified: true,
+      staleEmbeddingMergeRejected: true,
+      reservedMetadataKeysProtected: true,
       fullRestoreCommitted: true,
       abortedCommitRolledBack: true,
     };
@@ -716,9 +995,8 @@ try {
 }
 }
 
-const mode = process.argv[2] || '--node';
+const mode = process.argv[2] || '--browser';
 const runners = {
-  '--node': runNodeBenchmark,
   '--browser': runBrowserKnowledgeBenchmark,
   '--test-embedding': runPretrainedEmbeddingBrowserTest,
   '--test-indexeddb': runBrowserIndexedDBTest,

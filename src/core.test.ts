@@ -1,5 +1,7 @@
 import test, { afterEach, beforeEach, describe } from 'node:test';
+import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GenerationLifecycleManager, GENERATION_INDEX_STORES, GENERATION_STORE_NAMES, GENERATION_ACTIVE_POINTER_KEY, createGenerationStores, GenerationKnowledgeRepository } from './infrastructure/database/generationIndexing.js';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { buildKnowledgePack, validatePackRecords } from '../scripts/build-knowledge-pack.mjs';
 import demiKnowledgeData from './data/demi-knowledge.json' with {
   type: 'json',
@@ -11,13 +13,14 @@ import { extractKeywords, normalizeSearchText, normalizeText } from './utils/tex
 import { embedTextOffline, cosineSimilarity, getOfflineVectorKeys } from './engines/retrieval/offlineEmbedding.js';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/pretrainedEmbedding.js';
 import 'fake-indexeddb/auto';
-import { createKnowledgeReviewProposal, deleteKnowledgeDatabase, getKnowledgeReviewProposals, getKnowledgeVersions, putKnowledgeRecords, searchKnowledgeCandidates, countKnowledgeRecords, openKnowledgeDatabase, requestResult, transactionResult, clearPretrainedEmbeddingIndex, deleteKnowledgeRecord, getKnowledgePage, getKnowledgeMetadata, getKnowledgeReviewPage, getKnowledgeVersionPage, mergeKnowledgeHistory, KNOWLEDGE_DB_NAME, KNOWLEDGE_STORE, listKnowledgeRecords, normalizeKnowledgeRecord, removeKnowledgePack, resolveKnowledgeReviewProposal, replaceKnowledgePack, putKnowledgeRecord, replaceKnowledgeSource, setKnowledgeMetadata, searchKnowledgeVectors } from './infrastructure/database/knowledgeDatabase.js';
+import { createKnowledgeReviewProposal, deleteKnowledgeDatabase, getKnowledgeReviewProposals, getKnowledgeVersions, putKnowledgeRecords, searchKnowledgeCandidates, countKnowledgeRecords, openKnowledgeDatabase, requestResult, transactionResult, clearPretrainedEmbeddingIndex, mergePretrainedEmbeddingIntoCurrentRecord, deleteKnowledgeRecord, getKnowledgePage, getKnowledgeMetadata, getKnowledgeRecordsByIds, getKnowledgeReviewPage, getKnowledgeVersionPage, mergeKnowledgeHistory, KNOWLEDGE_DB_NAME, KNOWLEDGE_STORE, listKnowledgeRecords, normalizeKnowledgeRecord, removeKnowledgePack, resolveKnowledgeReviewProposal, replaceKnowledgePack, putKnowledgeRecord, replaceKnowledgeSource, setKnowledgeMetadata, searchKnowledgeVectors } from './infrastructure/database/knowledgeDatabase.js';
 import { createFullBackup, LEARNED_KEY, loadLearnedKnowledge, parseFullBackup, saveLearnedKnowledge, CHAT_STORAGE_KEY, CUSTOM_KNOWLEDGE_BASE_KEY, CUSTOM_KNOWLEDGE_KEY, LEARNING_SETTINGS_KEY, restoreFullBackup, clearChatHistory, createKnowledgeExport, getKnowledgeOverrides, loadCustomKnowledge, loadChatHistory, mergeKnowledgeEntries, parseKnowledgeFile, parseKnowledgeImport, saveCustomKnowledge, saveChatHistory, recordUnknownQuestion, loadUnknownQuestions, createKnowledgeExportReport, clearLearnedKnowledge, semanticDuplicate, resolveKnowledgeExportConflicts, createLearningSnapshot, restoreLearningSnapshot, loadLearningHistory, recordLearningHistory, deleteLearningHistoryEntry, clearLearningHistory, loadLearningSettings, saveLearningSettings } from './utils/chatStorage.js';
 import { restoreFullBackupData } from './features/backup/backupService.js';
 import { installKnowledgePack, parseKnowledgePackJsonl, sha256Hex } from './features/knowledge/knowledgePack.js';
 import { createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, commitStagedKnowledgeRestore, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores } from './infrastructure/backup/knowledgeBackup.js';
 import { getAllCustomKnowledge, getCustomKnowledgeCount, getCustomKnowledgePage, initializeCustomKnowledgeRepository, replaceAllCustomKnowledge, createLearnedKnowledgeReviewProposal, getAllLearnedKnowledge, getLearnedKnowledgeCount, getLearnedKnowledgePage, getLearnedKnowledgeVersions, getPendingLearnedKnowledgeReviews, initializeLearnedKnowledgeRepository, removeLearnedKnowledgeRecord, replaceAllLearnedKnowledge, resolveLearnedKnowledgeReview, saveLearnedKnowledgeRecord } from './infrastructure/database/repositories.js';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.js';
+import { acquireLegacyKnowledgeWriteBarrier, createLegacyKnowledgeWriteTransaction, getLegacyKnowledgeWriteRevision, releaseLegacyKnowledgeWriteBarrier, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, LEGACY_KNOWLEDGE_WRITE_REVISION_KEY } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
 import { initializeDemi } from './app/bootstrap/useDemiBootstrap.js';
 
 test('stops bootstrap immediately when its AbortSignal is already cancelled', async () => {
@@ -519,11 +522,19 @@ test('keeps active data and legacy storage when staging hits an IndexedDB quota 
   const backup = makeBackup(storage, [incomingRecord]);
   const prototype = IDBObjectStore.prototype;
   const originalPut = prototype.put;
-  prototype.put = function (...args) {
+  const originalAdd = prototype.add;
+  const failStagingWrite = function (this: IDBObjectStore) {
     if (this.name === 'restoreStaging') {
       throw new DOMException('Simulated quota exceeded', 'QuotaExceededError');
     }
+  };
+  prototype.put = function (...args) {
+    failStagingWrite.call(this);
     return originalPut.apply(this, args);
+  };
+  prototype.add = function (...args) {
+    failStagingWrite.call(this);
+    return originalAdd.apply(this, args);
   };
   try {
     await assert.rejects(restoreFullBackupData(
@@ -533,6 +544,7 @@ test('keeps active data and legacy storage when staging hits an IndexedDB quota 
     ), /quota|Quota/i);
   } finally {
     prototype.put = originalPut;
+    prototype.add = originalAdd;
   }
 
   assert.equal((await searchKnowledgeCandidates('Legacy question?'))
@@ -774,6 +786,39 @@ test('streams backup in bounded checksummed chunks and atomically restores it', 
   assert.equal((await searchKnowledgeCandidates('Dữ liệu tạm')).length, 0);
 });
 
+test('rejects duplicate records in a checksummed streaming backup during staging', async () => {
+  await putKnowledgeRecords([
+    { id: 'active', question: 'Dữ liệu đang dùng', answer: 'Cần được giữ.' },
+    { id: 'active-2', question: 'Dữ liệu đang dùng thứ hai', answer: 'Cũng cần được giữ.' },
+  ], { source: 'learned' });
+  const lines = (await backupText()).split('\n').filter(Boolean)
+    .map((line) => JSON.parse(line));
+  const firstChunk = lines.find((item) => item.type === 'chunk');
+  assert.ok(firstChunk);
+  assert.ok(firstChunk.records.length >= 2);
+  firstChunk.records[1] = structuredClone(firstChunk.records[0]);
+
+  let chain = '0'.repeat(64);
+  for (const item of lines) {
+    if (item.type !== 'chunk') continue;
+    const payload = new TextEncoder().encode(JSON.stringify(item.records));
+    item.checksum = await sha256Hex(payload);
+    chain = await sha256Hex(new TextEncoder().encode(
+      `${chain}:${item.index}:${item.checksum}`
+    ));
+    item.chain = chain;
+  }
+  const end = lines.find((item) => item.type === 'end');
+  end.rootChecksum = chain;
+  const duplicateBackup = lines.map((item) => JSON.stringify(item)).join('\n') + '\n';
+
+  await assert.rejects(
+    stageKnowledgeRestore(new Blob([duplicateBackup])),
+    /trùng/
+  );
+  assert.equal((await searchKnowledgeCandidates('Dữ liệu đang dùng')).length, 2);
+});
+
 test('rejects a corrupted chunk checksum without changing active knowledge', async () => {
   await putKnowledgeRecords([
     { id: 'keep', question: 'Dữ liệu đang dùng', answer: 'Không được mất.' },
@@ -794,6 +839,60 @@ test('restores an empty snapshot without leaving old records', async () => {
   assert.equal(staged.records, 0);
   await commitStagedKnowledgeRestore(staged.restoreId);
   assert.equal(await countKnowledgeRecords(), 0);
+});
+
+test('restores more than one IndexedDB page atomically with bounded staging reads', async () => {
+  const records = Array.from({ length: 2500 }, (_, index) => ({
+    id: `restore-page-${index}`,
+    question: `Câu hỏi phân trang khôi phục ${index}?`,
+    answer: `Nội dung khôi phục theo lô ${index}.`,
+  }));
+  await putKnowledgeRecords(records, { source: 'learned' });
+  const backup = await backupText();
+  await putKnowledgeRecords([
+    { id: 'after-snapshot', question: 'Dữ liệu phát sinh sau snapshot?', answer: 'Phải bị thay thế.' },
+  ], { source: 'learned' });
+
+  const staged = await stageKnowledgeRestore(new Blob([backup]), { batchSize: 1000 });
+  assert.equal(staged.records, 2500);
+
+  // A concurrent staged restore must remain isolated from this commit and cleanup.
+  const database = await openKnowledgeDatabase();
+  const otherRestore = database.transaction(['metadata', 'restoreStaging'], 'readwrite');
+  otherRestore.objectStore('metadata').put({
+    key: 'restore:restore-other-session',
+    value: { restoreId: 'restore-other-session', state: 'staged', records: 1 },
+    updatedAt: new Date().toISOString(),
+  });
+  otherRestore.objectStore('restoreStaging').put({
+    restoreId: 'restore-other-session',
+    source: 'learned',
+    id: 'other-session-record',
+    index: 0,
+    record: {
+      id: 'other-session-record',
+      source: 'learned',
+      question: 'Phiên khôi phục khác?',
+      answer: 'Không được xử lý nhầm.',
+    },
+  });
+  await transactionResult(otherRestore);
+
+  await commitStagedKnowledgeRestore(staged.restoreId);
+
+  const verifyOther = database.transaction('restoreStaging', 'readonly');
+  const otherRow = await requestResult(verifyOther.objectStore('restoreStaging')
+    .get(['restore-other-session', 'learned', 'other-session-record']));
+  await transactionResult(verifyOther);
+  assert.ok(otherRow, 'A separate restore session must remain staged');
+
+  assert.equal(await countKnowledgeRecords(), 2500);
+  assert.equal((await searchKnowledgeCandidates('Câu hỏi phân trang khôi phục 2499')).some((item) =>
+    item.id === 'restore-page-2499'
+  ), true);
+  assert.equal((await searchKnowledgeCandidates('Dữ liệu phát sinh sau snapshot')).some((item) =>
+    item.id === 'after-snapshot'
+  ), false);
 });
 
 test('streams and restores version history and review proposals without dropping local history', async () => {
@@ -927,9 +1026,25 @@ test('cleans abandoned receiving sessions but preserves validated staged restore
     index: 0,
     record: { id: 'orphan' },
   });
+  transaction.objectStore('metadata').put({
+    key: 'restore:cleanup:restore-committed',
+    value: {
+      restoreId: 'restore-committed',
+      state: 'cleanup',
+      completedAt: new Date().toISOString(),
+    },
+    updatedAt: new Date().toISOString(),
+  });
+  transaction.objectStore('restoreStaging').put({
+    restoreId: 'restore-committed',
+    source: 'learned',
+    id: 'committed-orphan',
+    index: 0,
+    record: { id: 'committed-orphan' },
+  });
   await transactionResult(transaction);
 
-  assert.equal(await cleanupIncompleteKnowledgeRestores(), 1);
+  assert.equal(await cleanupIncompleteKnowledgeRestores(), 2);
   const check = database.transaction(['metadata', 'restoreStaging'], 'readonly');
   const metadataRequest = requestResult(
     check.objectStore('metadata').get('restore:restore-abandoned')
@@ -937,9 +1052,19 @@ test('cleans abandoned receiving sessions but preserves validated staged restore
   const stagedRequest = requestResult(
     check.objectStore('restoreStaging').get(['restore-abandoned', 'learned', 'orphan'])
   );
-  const [metadata, staged] = await Promise.all([metadataRequest, stagedRequest]);
+  const cleanupMetadataRequest = requestResult(
+    check.objectStore('metadata').get('restore:cleanup:restore-committed')
+  );
+  const committedStagingRequest = requestResult(
+    check.objectStore('restoreStaging').get(['restore-committed', 'learned', 'committed-orphan'])
+  );
+  const [metadata, staged, cleanupMetadata, committedStaging] = await Promise.all([
+    metadataRequest, stagedRequest, cleanupMetadataRequest, committedStagingRequest,
+  ]);
   assert.equal(metadata, undefined);
   assert.equal(staged, undefined);
+  assert.equal(cleanupMetadata, undefined);
+  assert.equal(committedStaging, undefined);
 });
 
 
@@ -950,11 +1075,19 @@ test('keeps the active database unchanged when staging hits a quota error', asyn
   const backup = await backupText();
   const prototype = IDBObjectStore.prototype;
   const originalPut = prototype.put;
-  prototype.put = function (...args) {
+  const originalAdd = prototype.add;
+  const failStagingWrite = function (this: IDBObjectStore) {
     if (this.name === 'restoreStaging') {
       throw new DOMException('Simulated storage quota exceeded', 'QuotaExceededError');
     }
+  };
+  prototype.put = function (...args) {
+    failStagingWrite.call(this);
     return originalPut.apply(this, args);
+  };
+  prototype.add = function (...args) {
+    failStagingWrite.call(this);
+    return originalAdd.apply(this, args);
   };
   try {
     await assert.rejects(
@@ -963,6 +1096,7 @@ test('keeps the active database unchanged when staging hits a quota error', asyn
     );
   } finally {
     prototype.put = originalPut;
+    prototype.add = originalAdd;
   }
   assert.equal(await countKnowledgeRecords(), 1);
   assert.equal((await searchKnowledgeCandidates('Dữ liệu đang hoạt động')).length, 1);
@@ -1038,7 +1172,10 @@ test('upgrades an existing version-one index without losing knowledge', async ()
   });
 
   const database = await openKnowledgeDatabase();
-  assert.equal(database.version, 13);
+  assert.equal(database.version, 15);
+  for (const storeName of Object.values(GENERATION_STORE_NAMES)) {
+    assert.equal(database.objectStoreNames.contains(storeName), true, `missing ${storeName}`);
+  }
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
     .indexNames.contains('normalizedQuestionSource'), true);
   assert.equal(database.transaction(KNOWLEDGE_STORE).objectStore(KNOWLEDGE_STORE)
@@ -1058,6 +1195,125 @@ test('upgrades an existing version-one index without losing knowledge', async ()
   assert.equal(versions.length, 1);
   assert.equal(versions[0].versionId, 'baseline-v11');
   assert.equal(versions[0].content.answer, 'Không bị mất sau khi nâng cấp.');
+});
+
+test('legacy mutation APIs respect the durable write barrier and advance the source revision', async () => {
+  const database = await openKnowledgeDatabase();
+  const barrier = await acquireLegacyKnowledgeWriteBarrier(database);
+  try {
+    await assert.rejects(
+      putKnowledgeRecord({
+        id: 'blocked-by-migration',
+        question: 'Không được ghi khi migration đang chạy',
+        answer: 'Ghi phải bị chặn.',
+      }, { source: 'learned' }),
+      /writes are paused/i,
+    );
+  } finally {
+    await releaseLegacyKnowledgeWriteBarrier(database, barrier);
+  }
+
+  const before = await getLegacyKnowledgeWriteRevision(database);
+  await putKnowledgeRecord({
+    id: 'revision-tracked-write',
+    question: 'Ghi legacy sau migration',
+    answer: 'Revision phải tăng cùng transaction.',
+  }, { source: 'learned' });
+  const after = await getLegacyKnowledgeWriteRevision(database);
+  assert.equal(after, before + 1);
+});
+
+test('rejects writes to reserved lifecycle metadata keys', async () => {
+  const database = await openKnowledgeDatabase();
+  const barrier = await acquireLegacyKnowledgeWriteBarrier(database);
+  try {
+    await assert.rejects(
+      setKnowledgeMetadata(LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, null),
+      /reserved for database lifecycle management/i,
+    );
+    await assert.rejects(
+      putKnowledgeRecord({
+        id: 'reserved-key-barrier-check',
+        question: 'Barrier vẫn phải chặn writer',
+        answer: 'Setter không được phép xóa lease.',
+      }, { source: 'learned' }),
+      /writes are paused/i,
+    );
+  } finally {
+    await releaseLegacyKnowledgeWriteBarrier(database, barrier);
+  }
+
+  await assert.rejects(
+    setKnowledgeMetadata(LEGACY_KNOWLEDGE_WRITE_REVISION_KEY, 0),
+    /reserved for database lifecycle management/i,
+  );
+  await assert.rejects(
+    setKnowledgeMetadata(GENERATION_ACTIVE_POINTER_KEY, null),
+    /reserved for database lifecycle management/i,
+  );
+  assert.equal(await getKnowledgeMetadata(LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY), undefined);
+  assert.equal(await getKnowledgeMetadata(LEGACY_KNOWLEDGE_WRITE_REVISION_KEY), undefined);
+  assert.equal(await getKnowledgeMetadata(GENERATION_ACTIVE_POINTER_KEY), undefined);
+});
+
+test('legacy write barrier blocks every guarded legacy writer entry point', async () => {
+  const database = await openKnowledgeDatabase();
+  const seed = await putKnowledgeRecord({
+    id: 'barrier-matrix-seed',
+    question: 'Barrier matrix seed question',
+    answer: 'Seed content for guarded writer tests.',
+  }, { source: 'learned' });
+  const proposal = await createKnowledgeReviewProposal({
+    recordId: seed.id,
+    source: 'learned',
+    proposedRecord: { ...seed, answer: 'Proposed content.' },
+    similarity: 0.9,
+  });
+  const versions = await getKnowledgeVersions(seed.id, { source: 'learned' });
+  const staged = await stageKnowledgeRecordsRestore({ records: [] });
+  const token = await acquireLegacyKnowledgeWriteBarrier(database);
+
+  const writers: Array<[string, () => Promise<unknown>]> = [
+    ['putKnowledgeRecords', () => putKnowledgeRecords([{
+      id: 'barrier-matrix-bulk',
+      question: 'Bulk writer',
+      answer: 'Must be blocked.',
+    }], { source: 'learned' })],
+    ['putKnowledgeRecord', () => putKnowledgeRecord({
+      id: 'barrier-matrix-single',
+      question: 'Single writer',
+      answer: 'Must be blocked.',
+    }, { source: 'learned' })],
+    ['mergeKnowledgeHistory', () => mergeKnowledgeHistory({
+      versions,
+      reviews: [proposal],
+    })],
+    ['createKnowledgeReviewProposal', () => createKnowledgeReviewProposal({
+      recordId: seed.id,
+      source: 'learned',
+      proposedRecord: { ...seed, answer: 'Another proposal.' },
+    })],
+    ['resolveKnowledgeReviewProposal', () => resolveKnowledgeReviewProposal(proposal.proposalId, 'reject')],
+    ['deleteKnowledgeRecord', () => deleteKnowledgeRecord(seed.id, { source: 'learned' })],
+    ['replaceKnowledgeSource', () => replaceKnowledgeSource('learned', [])],
+    ['replaceKnowledgePack', () => replaceKnowledgePack('barrier-matrix', [])],
+    ['removeKnowledgePack', () => removeKnowledgePack('barrier-matrix')],
+    ['clearPretrainedEmbeddingIndex', () => clearPretrainedEmbeddingIndex({ batchSize: 1 })],
+    ['commitStagedKnowledgeRestore', () => commitStagedKnowledgeRestore(staged.restoreId)],
+  ];
+
+  try {
+    for (const [name, writer] of writers) {
+      await assert.rejects(writer(), /writes are paused/i, `${name} bypassed the legacy write barrier.`);
+    }
+  } finally {
+    await releaseLegacyKnowledgeWriteBarrier(database, token);
+  }
+
+  // Complete the empty staging session after releasing the barrier.
+  await commitStagedKnowledgeRestore(staged.restoreId, { replaceSources: [] });
+  assert.equal((await getKnowledgeRecordsByIds([seed.id], { source: 'learned' }))[0].answer,
+    'Seed content for guarded writer tests.');
 });
 
 test('keeps previous knowledge versions when a record is updated or deleted', async () => {
@@ -1210,6 +1466,41 @@ test('removes pretrained vectors and metadata without deleting knowledge or offl
   assert.equal('pretrainedVectorKeys' in page.records[0], false);
   assert.ok(page.records[0].vectorKeys.length > 0);
   assert.equal(await getKnowledgeMetadata('pretrained-embedding-v1'), undefined);
+});
+
+test('merges embedding fields only into the latest record with matching embedding input', () => {
+  const snapshot = {
+    id: 'embedding-race',
+    source: 'learned',
+    question: 'Câu hỏi ban đầu',
+    answer: 'Nội dung ban đầu',
+    aliases: ['bí danh'],
+    keywords: ['từ khóa'],
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const vectorFields = {
+    pretrainedEmbedding: new Int8Array([1, 2, 3]),
+    pretrainedVectorKeys: ['1:+'],
+    pretrainedEmbeddingVersion: 1,
+  };
+
+  const changed = {
+    ...snapshot,
+    answer: 'Nội dung mới do tab khác cập nhật',
+    updatedAt: '2026-01-02T00:00:00.000Z',
+  };
+  assert.equal(
+    mergePretrainedEmbeddingIntoCurrentRecord(changed, snapshot, vectorFields),
+    null,
+    'A vector computed from stale text must not overwrite a newer record.',
+  );
+
+  const latest = { ...snapshot, notes: 'Metadata mới của tab khác' };
+  const merged = mergePretrainedEmbeddingIntoCurrentRecord(latest, snapshot, vectorFields);
+  assert.equal(merged.answer, latest.answer);
+  assert.equal(merged.notes, latest.notes);
+  assert.equal(merged.pretrainedEmbeddingVersion, 1);
+  assert.deepEqual([...merged.pretrainedEmbedding], [1, 2, 3]);
 });
 
 test('normalizes a knowledge record without requiring extracted keywords', () => {
@@ -1515,6 +1806,60 @@ test('lists knowledge in bounded pages and filters without returning the whole s
   assert.notEqual(firstPage.records[0].id, secondPage.records[0].id);
   assert.equal(filtered.total, 19);
   assert.equal(filtered.records.length, 5);
+});
+
+test('resumes interrupted bulk imports without overwriting records changed after the first batch', async () => {
+  const database = await openKnowledgeDatabase();
+  let barrierToken: { ownerId: string, leaseMs: number } | null = null;
+  let interrupted = false;
+  const records = [
+    { id: 'resume-a', question: 'Bulk import A', answer: 'Original A' },
+    { id: 'resume-b', question: 'Bulk import B', answer: 'Original B' },
+    { id: 'resume-c', question: 'Bulk import C', answer: 'Original C' },
+  ];
+
+  try {
+    await assert.rejects(
+      putKnowledgeRecords(records, {
+        source: 'learned',
+        batchSize: 1,
+        conflictPolicy: 'skip',
+        onProgress: async (progress) => {
+          if (!interrupted && progress.batchesCompleted === 1) {
+            interrupted = true;
+            barrierToken = await acquireLegacyKnowledgeWriteBarrier(database);
+          }
+        },
+      }),
+      /writes are paused/i,
+    );
+    assert.equal(interrupted, true);
+  } finally {
+    if (barrierToken) await releaseLegacyKnowledgeWriteBarrier(database, barrierToken);
+  }
+
+  await putKnowledgeRecord({
+    id: 'resume-a',
+    question: 'Bulk import A',
+    answer: 'Newer content saved after interruption.',
+  }, { source: 'learned' });
+
+  const resumed = await putKnowledgeRecords(records, {
+    source: 'learned',
+    batchSize: 1,
+    conflictPolicy: 'skip',
+  });
+  assert.deepEqual(resumed, { written: 2, skipped: 1, batches: 3 });
+
+  const imported = await getKnowledgeRecordsByIds(
+    records.map((record) => record.id),
+    { source: 'learned' },
+  );
+  assert.equal(imported.find((record) => record.id === 'resume-a')?.answer,
+    'Newer content saved after interruption.');
+  assert.equal(imported.length, 3);
+  assert.equal(imported.find((record) => record.id === 'resume-b')?.answer, 'Original B');
+  assert.equal(imported.find((record) => record.id === 'resume-c')?.answer, 'Original C');
 });
 
 test('rejects invalid records before writing any data', async () => {
@@ -2748,4 +3093,1680 @@ test('legacy storage and backup validation no longer truncate learned/custom dat
   assert.equal(parsedStorage.custom_learned.length, 1001);
   assert.equal(parsedStorage[CUSTOM_KNOWLEDGE_KEY].length, 501);
 });
+});
+
+
+// Generation indexing invariants are kept in the main Node test suite.
+
+test('generation normalization preserves v13 pack identity and trimmed aliases', () => {
+  const normalized = normalizeGenerationRecord({
+    id: 'pack:record',
+    packId: 'pack',
+    question: '  Câu hỏi kiểm thử?  ',
+    answer: '  Nội dung kiểm thử.  ',
+    aliases: [' alias ', 'alias', ''],
+    keywords: [' keyword ', 'keyword'],
+    updatedAt: '2026-12-04T00:00:00.000Z',
+    status: 'published',
+    trustLevel: 'curated',
+  }, 'pack');
+  assert.equal(normalized.id, 'pack:record');
+  assert.equal(normalized.packId, 'pack');
+  assert.equal(normalized.question, 'Câu hỏi kiểm thử?');
+  assert.equal(normalized.answer, 'Nội dung kiểm thử.');
+  assert.deepEqual(normalized.aliases, ['alias', 'keyword']);
+  assert.deepEqual(normalized.keywords, ['keyword']);
+  assert.equal(normalized.status, 'approved');
+  assert.equal(normalized.trustLevel, 'curated');
+});
+
+test('builds unique deterministic postings for every generation index', () => {
+  const rows = buildGenerationIndexRows({
+    id: 'item:1',
+    source: 'learned',
+    tokens: ['hello', 'hello', 'world'],
+    normalizedAliases: ['xin chao', 'xin chao'],
+    vectorKeys: ['v:1', 'v:2'],
+    pretrainedVectorKeys: ['p/1'],
+  }, { generationId: 'generation-A' });
+
+  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens].map((row: { key: string[] }) => row.key), [
+    ['generation-A', 'hello', 'learned', 'item:1'],
+    ['generation-A', 'world', 'learned', 'item:1'],
+  ]);
+  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens][0].recordKey,
+    ['generation-A', 'learned', 'item:1']);
+  assert.equal(rows[GENERATION_INDEX_STORES.aliases].length, 1);
+  assert.equal(rows[GENERATION_INDEX_STORES.vectorKeys].length, 2);
+  assert.equal(rows[GENERATION_INDEX_STORES.pretrainedVectorKeys].length, 1);
+});
+
+test('keeps arbitrary Unicode and delimiters as distinct compound key parts', () => {
+  const rows = buildGenerationIndexRows({
+    id: 'id|with|pipes',
+    source: 'custom',
+    tokens: ['dấu|gạch', 'emoji-😀', '日本語'],
+  }, { generationId: 'gen|一' });
+
+  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens].map((row: { key: string[] }) => row.key), [
+    ['gen|一', 'dấu|gạch', 'custom', 'id|with|pipes'],
+    ['gen|一', 'emoji-😀', 'custom', 'id|with|pipes'],
+    ['gen|一', '日本語', 'custom', 'id|with|pipes'],
+  ]);
+});
+
+test('isolates identical postings across generations', () => {
+  const record = { id: 'same', source: 'learned', tokens: ['shared'] };
+  const first = buildGenerationIndexRows(record, { generationId: 'g1' });
+  const second = buildGenerationIndexRows(record, { generationId: 'g2' });
+
+  assert.notDeepEqual(
+    first[GENERATION_INDEX_STORES.tokens][0].key,
+    second[GENERATION_INDEX_STORES.tokens][0].key
+  );
+  assert.equal(first[GENERATION_INDEX_STORES.tokens][0].value,
+    second[GENERATION_INDEX_STORES.tokens][0].value);
+});
+
+test('ignores malformed optional index arrays but rejects invalid identity', () => {
+  const rows = buildGenerationIndexRows({
+    id: 'record',
+    source: 'learned',
+    tokens: 'not-an-array',
+  }, { generationId: 'g1' });
+
+  assert.deepEqual(rows[GENERATION_INDEX_STORES.tokens], []);
+  assert.throws(() => buildGenerationIndexRows({}, { generationId: 'g1' }), /record.source/);
+  assert.throws(() => buildGenerationIndexRows({
+    id: 'record', source: 'learned',
+  }), /generationId/);
+});
+
+test('returns the exact compound key for record-scoped cleanup', () => {
+  assert.deepEqual(getGenerationRecordIndexKey({
+    generationId: 'g1',
+    source: 'pack',
+    recordId: 'pack:record',
+  }), ['g1', 'pack', 'pack:record']);
+});
+
+
+test('creates generation-scoped stores and record cleanup indexes in IndexedDB', async () => {
+  const databaseName = `demi-generation-schema-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => {
+    createGenerationStores({
+      database: request.result,
+      transaction: request.transaction,
+    });
+  };
+  const database = await requestResult(request);
+
+  try {
+    assert.deepEqual(
+      [...database.objectStoreNames].sort(),
+      Object.values(GENERATION_STORE_NAMES).sort()
+    );
+
+    const transaction = database.transaction(
+      [GENERATION_STORE_NAMES.records, GENERATION_STORE_NAMES.tokens],
+      'readwrite'
+    );
+    const records = transaction.objectStore(GENERATION_STORE_NAMES.records);
+    const tokens = transaction.objectStore(GENERATION_STORE_NAMES.tokens);
+    records.put({
+      generationId: 'g-active',
+      source: 'learned',
+      id: 'record-1',
+      normalizedQuestion: 'hello',
+      categoryId: 'general',
+      status: 'approved',
+    });
+    tokens.put({
+      generationId: 'g-active',
+      value: 'hello',
+      source: 'learned',
+      recordId: 'record-1',
+      key: ['g-active', 'hello', 'learned', 'record-1'],
+      recordKey: ['g-active', 'learned', 'record-1'],
+    });
+    await transactionResult(transaction);
+
+    const verify = database.transaction(GENERATION_STORE_NAMES.tokens, 'readonly');
+    const postings = await requestResult(
+      verify.objectStore(GENERATION_STORE_NAMES.tokens)
+        .index('record')
+        .getAll(IDBKeyRange.only(['g-active', 'learned', 'record-1']))
+    );
+    await transactionResult(verify);
+    assert.equal(postings.length, 1);
+    assert.deepEqual(postings[0].key, ['g-active', 'hello', 'learned', 'record-1']);
+  } finally {
+    database.close();
+    await new Promise((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation schema test database deletion was blocked.'));
+    });
+  }
+});
+
+test('rejects an incompatible pre-existing generation store instead of silently using it', async () => {
+  const databaseName = `demi-generation-schema-invalid-${Date.now()}-${Math.random()}`;
+  const create = indexedDB.open(databaseName, 1);
+  create.onupgradeneeded = () => {
+    create.result.createObjectStore(GENERATION_STORE_NAMES.records, { keyPath: 'id' });
+  };
+  const database = await requestResult(create);
+  database.close();
+
+  const upgrade = indexedDB.open(databaseName, 2);
+  upgrade.onupgradeneeded = () => {
+    const versionChange = upgrade.transaction;
+    assert.ok(versionChange);
+    assert.throws(() => createGenerationStores({
+      database: upgrade.result,
+      transaction: versionChange,
+    }), /incompatible keyPath/);
+    versionChange.abort();
+  };
+  await new Promise<void>((resolve) => {
+    upgrade.onerror = () => resolve();
+    upgrade.onsuccess = () => {
+      upgrade.result.close();
+      resolve();
+    };
+  });
+
+  await new Promise((resolve, reject) => {
+    const deletion = indexedDB.deleteDatabase(databaseName);
+    deletion.onsuccess = resolve;
+    deletion.onerror = () => reject(deletion.error);
+    deletion.onblocked = () => reject(new Error('Invalid schema test database deletion was blocked.'));
+  });
+});
+
+
+test('generation lifecycle activates, rolls back, and deletes only inactive generations', async () => {
+  const databaseName = `demi-generation-lifecycle-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => {
+    request.result.createObjectStore('metadata', { keyPath: 'key' });
+    createGenerationStores({
+      database: request.result,
+      transaction: request.transaction,
+    });
+  };
+  const database = await requestResult(request);
+  const lifecycle = new GenerationLifecycleManager(database, { batchSize: 2 });
+
+  try {
+    await lifecycle.createGeneration({ generationId: 'g1' });
+    const first = new GenerationKnowledgeRepository(database, 'g1');
+    await first.setKnowledgeMetadata('generation-test-metadata', { ready: true, count: 1 });
+    assert.deepEqual(
+      await first.getKnowledgeMetadata('generation-test-metadata'),
+      { ready: true, count: 1 },
+    );
+    await assert.rejects(
+      first.setKnowledgeMetadata(GENERATION_ACTIVE_POINTER_KEY, { generationId: 'attacker' }),
+      /reserved/,
+    );
+    assert.equal(await lifecycle.getActiveGenerationId(), null);
+    assert.equal(
+      first.normalizeKnowledgeRecord({
+        id: 'normalized',
+        question: 'Metadata parity',
+        answer: 'Adapter normalization alias',
+      }, 'learned').source,
+      'learned',
+    );
+    await first.putRecords([{
+      id: 'one',
+      source: 'learned',
+      question: 'Câu hỏi thế hệ một?',
+      answer: 'Nội dung thế hệ một.',
+      status: 'approved',
+    }]);
+    await lifecycle.markGenerationReady('g1', {
+      expectedRecordCount: 1,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+      sourceCounts: { learned: 1 },
+      checksum: await lifecycle.calculateGenerationChecksum('g1'),
+    });
+    await lifecycle.activateGeneration('g1');
+    assert.equal(await lifecycle.getActiveGenerationId(), 'g1');
+    await assert.rejects(
+      first.putRecord({
+        id: 'active-write',
+        question: 'active generation is immutable',
+        answer: 'must reject',
+      }, { source: 'learned' }),
+    );
+    assert.equal(await first.getRecord('learned', 'active-write'), null);
+
+    await lifecycle.createGeneration({ generationId: 'g2', parentGenerationId: 'g1', reason: 'restore' });
+    const second = new GenerationKnowledgeRepository(database, 'g2');
+    await second.putRecords([{
+      id: 'two',
+      source: 'learned',
+      question: 'Câu hỏi thế hệ hai?',
+      answer: 'Nội dung thế hệ hai.',
+      status: 'approved',
+    }]);
+    await lifecycle.markGenerationReady('g2', {
+      expectedRecordCount: 1,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+      sourceCounts: { learned: 1 },
+      checksum: await lifecycle.calculateGenerationChecksum('g2'),
+    });
+    await lifecycle.activateGeneration('g2');
+    assert.equal(await lifecycle.getActiveGenerationId(), 'g2');
+    assert.equal((await lifecycle.getManifest('g1')).state, 'retained');
+    await assert.rejects(
+      first.putRecord({
+        id: 'retained-write',
+        question: 'retained generation is immutable',
+        answer: 'must reject',
+      }, { source: 'learned' }),
+    );
+    await assert.rejects(
+      second.putRecord({
+        id: 'active-second-write',
+        question: 'active generation is immutable',
+        answer: 'must reject',
+      }, { source: 'learned' }),
+    );
+    assert.equal(await first.getRecord('learned', 'retained-write'), null);
+    assert.equal(await second.getRecord('learned', 'active-second-write'), null);
+
+    await assert.rejects(lifecycle.deleteGeneration('g2'), /active generation/);
+    await lifecycle.rollbackGeneration('g1');
+    assert.equal(await lifecycle.getActiveGenerationId(), 'g1');
+    await assert.rejects(
+      first.putRecord({
+        id: 'rolled-back-active-write',
+        question: 'rolled back active generation remains immutable',
+        answer: 'must reject',
+      }, { source: 'learned' }),
+    );
+    await assert.rejects(
+      second.putRecord({
+        id: 'rolled-back-retained-write',
+        question: 'newly retained generation remains immutable',
+        answer: 'must reject',
+      }, { source: 'learned' }),
+    );
+    assert.equal(await first.getRecord('learned', 'rolled-back-active-write'), null);
+    assert.equal(await second.getRecord('learned', 'rolled-back-retained-write'), null);
+    assert.equal((await lifecycle.getManifest('g2')).state, 'retained');
+
+    assert.equal(await lifecycle.deleteGeneration('g2'), true);
+    assert.equal(await lifecycle.getManifest('g2'), null);
+    assert.equal(await first.countRecords('learned'), 1);
+    assert.equal(await lifecycle.deleteGeneration('g1').then(() => false, () => true), true);
+  } finally {
+    database.close();
+    await new Promise((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation lifecycle test database deletion was blocked.'));
+    });
+  }
+});
+
+test('ready generations reject repository mutations until activation', async () => {
+  const databaseName = `demi-generation-ready-freeze-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  const lifecycle = new GenerationLifecycleManager(database);
+
+  try {
+    await lifecycle.createGeneration({ generationId: 'frozen-generation' });
+    const repository = new GenerationKnowledgeRepository(database, 'frozen-generation');
+    await repository.putRecords([{
+      id: 'snapshot-record',
+      source: 'learned',
+      question: 'snapshot stays fixed',
+      answer: 'verified before activation',
+      status: 'approved',
+    }]);
+    await lifecycle.markGenerationReady('frozen-generation', {
+      expectedRecordCount: 1,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+      sourceCounts: { learned: 1 },
+      checksum: await lifecycle.calculateGenerationChecksum('frozen-generation'),
+    });
+
+    await assert.rejects(
+      repository.putRecord({
+        id: 'late-write',
+        question: 'must not enter the ready snapshot',
+        answer: 'late write',
+      }, { source: 'learned' }),
+    );
+    await assert.rejects(
+      repository.putRecords([{
+        id: 'late-batch',
+        source: 'learned',
+        question: 'batch must not mutate ready snapshot',
+        answer: 'late batch write',
+      }]),
+    );
+    await assert.rejects(
+      repository.replaceSource('learned', [{
+        id: 'replacement',
+        question: 'source replacement must not mutate ready snapshot',
+        answer: 'late source replacement',
+      }]),
+    );
+    await assert.rejects(repository.deleteRecord('learned', 'snapshot-record'));
+    assert.equal(await repository.countRecords('learned'), 1);
+    assert.equal(await repository.getRecord('learned', 'late-write'), null);
+  } finally {
+    database.close();
+    await new Promise((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Ready-generation test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation checksum mismatch freezes writes and can be safely revalidated', async () => {
+  const databaseName = `demi-generation-checksum-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  const lifecycle = new GenerationLifecycleManager(database);
+  const generationId = 'checksum-generation';
+
+  try {
+    await lifecycle.createGeneration({ generationId });
+    const repository = new GenerationKnowledgeRepository(database, generationId);
+    await repository.putRecords([{
+      id: 'checksum-record',
+      source: 'learned',
+      question: 'Checksum source record',
+      answer: 'The checksum must describe stored content.',
+      status: 'approved',
+    }]);
+
+    await assert.rejects(lifecycle.markGenerationReady(generationId, {
+      expectedRecordCount: 1,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+      sourceCounts: { learned: 1 },
+      checksum: '0'.repeat(64),
+    }), /checksum mismatch/i);
+    assert.equal((await lifecycle.getManifest(generationId)).state, 'validating');
+    await assert.rejects(repository.putRecord({
+      id: 'late-checksum-write',
+      question: 'A validating generation must be immutable',
+      answer: 'This write must abort.',
+    }, { source: 'learned' }));
+
+    const ready = await lifecycle.markGenerationReady(generationId, {
+      expectedRecordCount: 1,
+      expectedVersionCount: 0,
+      expectedReviewCount: 0,
+      sourceCounts: { learned: 1 },
+    });
+    assert.equal(ready.state, 'ready');
+    assert.match(ready.checksum, /^[a-f0-9]{64}$/);
+    assert.equal(await repository.getRecord('learned', 'late-checksum-write'), null);
+  } finally {
+    database.close();
+    await new Promise((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation checksum test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation normalization preserves already-qualified legacy pack IDs', () => {
+  const record = normalizeGenerationRecord({
+    id: 'starter:legacy-3',
+    packId: 'starter',
+    question: 'Pack question',
+    answer: 'Pack answer',
+  }, 'pack');
+  assert.equal(record.id, 'starter:legacy-3');
+});
+
+test('legacy v13 knowledge migration resumes from a durable batch checkpoint', async () => {
+  const databaseName = `demi-legacy-generation-migration-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => {
+    const database = request.result;
+    const knowledge = database.createObjectStore('knowledge', {
+      keyPath: ['source', 'id'],
+    });
+    knowledge.createIndex('source', 'source', { unique: false });
+    database.createObjectStore('knowledgeVersions', {
+      keyPath: ['source', 'recordId', 'versionId'],
+    });
+    database.createObjectStore('knowledgeReviews', {
+      keyPath: 'proposalId',
+    });
+    database.createObjectStore('metadata', { keyPath: 'key' });
+    createGenerationStores({ database, transaction: request.transaction });
+  };
+  const database = await requestResult(request);
+  const lifecycle = new GenerationLifecycleManager(database, { batchSize: 1 });
+  const generationId = 'legacy-v13-checkpoint';
+  const legacyRecords = [
+    { source: 'learned', id: 'legacy-1', question: 'Legacy question one', answer: 'Legacy answer one', status: 'approved' },
+    { source: 'custom', id: 'legacy-2', question: 'Legacy question two', answer: 'Legacy answer two', status: 'approved' },
+    { source: 'pack', id: 'starter:legacy-3', packId: 'starter', question: 'Legacy question three', answer: 'Legacy answer three', status: 'approved' },
+  ];
+  const legacyVersions = [
+    { source: 'learned', recordId: 'legacy-1', versionId: 'legacy-v1', content: { question: 'Legacy question one' }, status: 'active', createdAt: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-01T00:00:00.000Z' },
+    { source: 'custom', recordId: 'legacy-2', versionId: 'legacy-v2', content: { question: 'Legacy question two' }, status: 'active', createdAt: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-01T00:00:00.000Z' },
+  ];
+  const legacyReviews = [
+    { proposalId: 'legacy-review-1', source: 'learned', recordId: 'legacy-1', status: 'pending_review', originalRecord: legacyRecords[0], proposedRecord: { ...legacyRecords[0], answer: 'Proposed answer' }, basedOnVersionId: 'legacy-v1', createdAt: '2026-01-02T00:00:00.000Z' },
+  ];
+
+  try {
+    const seed = database.transaction(
+      ['knowledge', 'knowledgeVersions', 'knowledgeReviews'],
+      'readwrite',
+    );
+    const seedDone = transactionResult(seed);
+    for (const record of legacyRecords) seed.objectStore('knowledge').put(record);
+    for (const version of legacyVersions) seed.objectStore('knowledgeVersions').put(version);
+    for (const review of legacyReviews) seed.objectStore('knowledgeReviews').put(review);
+    await seedDone;
+
+    let interrupted = false;
+    await assert.rejects(
+      lifecycle.migrateLegacyKnowledgeSnapshot({
+        generationId,
+        onProgress: async (progress) => {
+          if (!interrupted && progress.phase === 'records' && progress.copied === 1) {
+            interrupted = true;
+            const blockedWrite = createLegacyKnowledgeWriteTransaction(database, ['knowledge']);
+            await assert.rejects(transactionResult(blockedWrite), /writes are paused/i);
+            throw new Error('Simulated tab close after durable migration checkpoint.');
+          }
+        },
+      }),
+      /simulated tab close/i,
+    );
+    assert.equal(interrupted, true);
+    assert.equal((await lifecycle.getManifest(generationId)).state, 'building');
+
+    const changedSource = createLegacyKnowledgeWriteTransaction(database, ['knowledge']);
+    const changedSourceDone = transactionResult(changedSource);
+    changedSource.objectStore('knowledge').put({
+      ...legacyRecords[0],
+      answer: 'Updated after migration interruption',
+    });
+    await changedSourceDone;
+    const migrated = await lifecycle.migrateLegacyKnowledgeSnapshot({ generationId });
+    assert.equal(migrated.state, 'ready');
+    assert.equal(migrated.recordCount, 3);
+    assert.equal(migrated.versionCount, 2);
+    assert.equal(migrated.reviewCount, 1);
+
+    const repository = new GenerationKnowledgeRepository(database, generationId);
+    assert.equal(await repository.countRecords('learned'), 1);
+    assert.equal((await repository.getRecord('learned', 'legacy-1')).answer, 'Updated after migration interruption');
+    assert.equal((await repository.getRecord('learned', 'legacy-1')).answer, 'Updated after migration interruption');
+    assert.equal(await repository.countRecords('custom'), 1);
+    assert.equal(await repository.countRecords('pack'), 1);
+    assert.equal((await repository.getRecord('pack', 'starter:legacy-3')).question, 'Legacy question three');
+    assert.equal((await repository.getVersions('learned', 'legacy-1')).length, 1);
+    assert.equal((await repository.getReviewProposals({ status: 'pending_review' })).length, 1);
+
+    const pointerBeforeActivation = await lifecycle.getActiveGenerationId();
+    assert.equal(pointerBeforeActivation, null);
+    await lifecycle.activateGeneration(generationId);
+    assert.equal(await lifecycle.getActiveGenerationId(), generationId);
+  } finally {
+    database.close();
+    await new Promise((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = resolve;
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Legacy migration test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation repository atomically replaces and deletes generation-scoped postings', async () => {
+  const databaseName = `demi-generation-repository-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => {
+    createGenerationStores({
+      database: request.result,
+      transaction: request.transaction,
+    });
+  };
+  const database = await requestResult(request);
+
+  try {
+    const first = new GenerationKnowledgeRepository(database, 'generation-1');
+    const second = new GenerationKnowledgeRepository(database, 'generation-2');
+    await first.putRecords([{
+      id: 'same-id',
+      source: 'learned',
+      question: 'hello stale token',
+      answer: 'first version',
+      aliases: ['greeting'],
+      pretrainedVectorKeys: ['pretrained-old'],
+      status: 'approved',
+    }]);
+
+    await first.putRecords([{
+      id: 'same-id',
+      source: 'learned',
+      question: 'hello fresh token',
+      answer: 'updated version',
+      aliases: ['salutation'],
+      pretrainedVectorKeys: ['pretrained-new'],
+      status: 'approved',
+    }]);
+    await second.putRecords([{
+      id: 'same-id',
+      source: 'learned',
+      question: 'hello other generation other token',
+      answer: 'isolated',
+      status: 'approved',
+    }]);
+
+    assert.equal((await first.getRecord('learned', 'same-id')).answer, 'updated version');
+    assert.equal((await first.searchByToken('stale')).length, 0);
+    assert.equal((await first.searchByToken('fresh')).length, 1);
+    const queryPage = await first.getPage({ source: 'learned', query: 'fresh token', limit: 1 });
+    assert.deepEqual(queryPage.records.map((record: Record<string, any>) => record.id), ['same-id']);
+    const compatibilityRecords = await first.getKnowledgeRecordsByIds(['same-id'], { source: 'learned' });
+    assert.deepEqual(compatibilityRecords.map((record: Record<string, any>) => record.id), ['same-id']);
+    assert.equal(await first.countKnowledgeRecords('learned'), 1);
+    const compatibilitySearch = await first.searchKnowledgeCandidates('fresh token', { source: 'learned' });
+    assert.deepEqual(compatibilitySearch.map((record: Record<string, any>) => record.id), ['same-id']);
+    const compatibilityPage = await first.getKnowledgePage({ source: 'learned', query: 'fresh token', limit: 1 });
+    assert.deepEqual(compatibilityPage.records.map((record: Record<string, any>) => record.id), ['same-id']);
+    const compatibilityList = await first.listKnowledgeRecords({ source: 'learned', query: 'fresh token', limit: 10 });
+    assert.deepEqual(compatibilityList.records.map((record: Record<string, any>) => record.id), ['same-id']);
+
+    assert.equal((await second.searchByToken('other')).length, 1);
+    assert.equal((await second.searchByToken('fresh')).length, 0);
+    assert.equal((await first.searchByToken('hello', { source: 'learned' })).length, 1);
+    assert.equal((await first.searchByAlias('greeting')).length, 0);
+    assert.equal((await first.searchByAlias('salutation')).length, 1);
+    const oldVectorKeys = getOfflineVectorKeys('hello stale token first version greeting');
+    const newVectorKeys = getOfflineVectorKeys('hello fresh token updated version salutation');
+    const removedVectorKey = oldVectorKeys.find((key) => !newVectorKeys.includes(key));
+    assert.ok(removedVectorKey, 'the replaced record must have at least one old-only vector key');
+    assert.equal((await first.searchByVectorKey(removedVectorKey)).length, 0);
+    assert.equal((await first.searchByVectorKey(newVectorKeys[0])).length, 1);
+    assert.equal((await first.searchByPretrainedVectorKey('pretrained-old')).length, 0);
+    assert.equal((await first.searchByPretrainedVectorKey('pretrained-new')).length, 1);
+    assert.equal((await second.searchByAlias('salutation')).length, 0);
+    assert.equal((await second.searchByVectorKey('vector-new')).length, 0);
+    assert.equal((await second.searchByPretrainedVectorKey('pretrained-new')).length, 0);
+
+    await first.putRecords([
+      { id: 'a-pending', source: 'learned', question: 'approval filter pending a', answer: 'pending', status: 'pending_review' },
+      { id: 'b-pending', source: 'learned', question: 'approval filter pending b', answer: 'pending', status: 'rejected' },
+      { id: 'c-approved', source: 'learned', question: 'approval filter approved c', answer: 'approved', status: 'approved' },
+      { id: 'd-approved', source: 'learned', question: 'approval filter approved d', answer: 'approved', status: 'approved' },
+    ]);
+    assert.deepEqual(
+      (await first.searchByToken('approval', { approvedOnly: true, limit: 1 }))
+        .map((record: Record<string, any>) => record.id),
+      ['c-approved'],
+      'approvedOnly must apply before the result limit, not after truncating postings',
+    );
+
+    await first.putVersions([{
+      source: 'learned',
+      recordId: 'same-id',
+      versionId: 'delete-active-v1',
+      content: { id: 'same-id', answer: 'updated version' },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      recordedAt: '2026-01-01T00:00:00.000Z',
+      status: 'active',
+    }]);
+    await first.deleteRecord('learned', 'same-id');
+    assert.equal(await first.getRecord('learned', 'same-id'), null);
+    assert.equal(
+      (await first.getVersions('learned', 'same-id'))
+        .find((version: { versionId?: string }) => version.versionId === 'delete-active-v1')?.status,
+      'superseded',
+      'deleting a record must close its active version just like the v13 repository',
+    );
+    assert.equal((await first.searchByToken('hello')).length, 0);
+    assert.equal((await second.searchByToken('hello')).length, 1);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation repository test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation hybrid search merges lexical and vector candidates without duplicates', async () => {
+  const databaseName = `demi-generation-hybrid-search-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => {
+    request.result.createObjectStore('metadata', { keyPath: 'key' });
+    createGenerationStores({
+      database: request.result,
+      transaction: request.transaction,
+    });
+  };
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'hybrid-search-g1');
+    await repository.setKnowledgeMetadata('pretrained-embedding-v1', { ready: false });
+    assert.equal(await repository.searchPretrainedKnowledgeVectors('hello world'), null);
+    await repository.putRecords([
+      {
+        id: 'hybrid-one',
+        source: 'learned',
+        question: 'hello world',
+        answer: 'hello world',
+        status: 'approved',
+      },
+    ]);
+    const vectorCandidates = await repository.searchKnowledgeVectors('hello world');
+    assert.deepEqual(
+      vectorCandidates.map((item: { record: Record<string, any> }) => item.record.id),
+      ['hybrid-one'],
+    );
+    const candidates = await repository.searchHybridCandidates('hello world');
+    assert.deepEqual(candidates.map((record: Record<string, any>) => record.id), ['hybrid-one']);
+    assert.deepEqual(
+      (await repository.searchHybridCandidates('hello world', { maxCandidates: 1 }))
+        .map((record: Record<string, any>) => record.id),
+      ['hybrid-one'],
+    );
+    assert.deepEqual(
+      await repository.searchHybridCandidates('hello world', { source: 'custom' }),
+      [],
+    );
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation hybrid search test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation pretrained vector search ranks quantized embeddings by source and score', async () => {
+  const databaseName = `demi-generation-pretrained-search-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'pretrained-search-g1');
+    const queryVector = new Float32Array(PRETRAINED_EMBEDDING_DIMENSIONS);
+    queryVector[0] = 1;
+    const unrelatedVector = new Float32Array(PRETRAINED_EMBEDDING_DIMENSIONS);
+    unrelatedVector[1] = 1;
+    const queryKeys = pretrainedEmbeddingKeys(queryVector);
+    await repository.putRecords([
+      {
+        id: 'pretrained-learned',
+        source: 'learned',
+        question: 'matching learned',
+        answer: 'same semantic vector',
+        pretrainedEmbedding: quantizePretrainedEmbedding(queryVector),
+        pretrainedVectorKeys: queryKeys,
+        status: 'approved',
+      },
+      {
+        id: 'pretrained-custom',
+        source: 'custom',
+        question: 'matching custom',
+        answer: 'same semantic vector',
+        pretrainedEmbedding: quantizePretrainedEmbedding(queryVector),
+        pretrainedVectorKeys: queryKeys,
+        status: 'approved',
+      },
+      {
+        id: 'pretrained-pending',
+        source: 'learned',
+        question: 'pending match',
+        answer: 'not approved',
+        pretrainedEmbedding: quantizePretrainedEmbedding(queryVector),
+        pretrainedVectorKeys: queryKeys,
+        status: 'pending_review',
+      },
+      {
+        id: 'pretrained-low-score',
+        source: 'learned',
+        question: 'unrelated',
+        answer: 'orthogonal embedding',
+        pretrainedEmbedding: quantizePretrainedEmbedding(unrelatedVector),
+        pretrainedVectorKeys: queryKeys,
+        status: 'approved',
+      },
+    ]);
+
+    const results = await repository.searchPretrainedVectors(queryVector, {
+      limit: 10,
+      candidateLimit: 20,
+      minScore: 0.99,
+    });
+    assert.deepEqual(results.map((item: { record: Record<string, any> }) => item.record.id), [
+      'pretrained-custom',
+      'pretrained-learned',
+    ]);
+    assert.ok(results.every((item: { score: number }) => item.score >= 0.99));
+
+    const learnedOnly = await repository.searchPretrainedVectors(queryVector, {
+      source: 'learned',
+      limit: 10,
+      minScore: 0.99,
+    });
+    assert.deepEqual(learnedOnly.map((item: { record: Record<string, any> }) => item.record.id), [
+      'pretrained-learned',
+    ]);
+    await assert.rejects(
+      repository.searchPretrainedVectors(new Float32Array(32)),
+      /vector/i,
+    );
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation pretrained search test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation offline vector search ranks indexed candidates and applies source and score filters', async () => {
+  const databaseName = `demi-generation-vector-search-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'vector-search-g1');
+    const vectorKeys = getOfflineVectorKeys('hello world', 12);
+    await repository.putRecords([
+      {
+        id: 'vector-learned',
+        source: 'learned',
+        question: 'hello world',
+        answer: 'hello world',
+        vectorKeys,
+        status: 'approved',
+      },
+      {
+        id: 'vector-custom',
+        source: 'custom',
+        question: 'hello world',
+        answer: 'hello world',
+        vectorKeys,
+        status: 'approved',
+      },
+      {
+        id: 'vector-pending',
+        source: 'learned',
+        question: 'hello world',
+        answer: 'hello world',
+        vectorKeys,
+        status: 'pending_review',
+      },
+      {
+        id: 'vector-low-score',
+        source: 'learned',
+        question: 'goodbye moon',
+        answer: 'different topic',
+        vectorKeys,
+        status: 'approved',
+      },
+    ]);
+
+    const results = await repository.searchVectors('hello world', {
+      limit: 10,
+      candidateLimit: 20,
+      minScore: 0.99,
+    });
+    assert.deepEqual(results.map((item: { record: Record<string, any> }) => item.record.id), [
+      'vector-custom',
+      'vector-learned',
+    ]);
+    assert.ok(results.every((item: { score: number }) => item.score >= 0.99));
+
+    const learnedOnly = await repository.searchVectors('hello world', {
+      source: 'learned',
+      limit: 10,
+      minScore: 0.99,
+    });
+    assert.deepEqual(learnedOnly.map((item: { record: Record<string, any> }) => item.record.id), [
+      'vector-learned',
+    ]);
+    await assert.rejects(
+      repository.searchVectors('hello world', { minScore: 1.01 }),
+      /parameters/i,
+    );
+    assert.deepEqual(await repository.searchVectors('   '), []);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation vector search test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation lexical candidate search preserves exact, alias, token, source, and approval ranking', async () => {
+  const databaseName = `demi-generation-search-candidates-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'candidate-search-g1');
+    await repository.putRecords([
+      {
+        id: 'same-id',
+        source: 'custom',
+        question: 'hello world',
+        answer: 'custom response',
+        aliases: ['custom greeting'],
+        status: 'approved',
+      },
+      {
+        id: 'same-id',
+        source: 'learned',
+        question: 'hello world',
+        answer: 'learned response',
+        aliases: ['learned greeting'],
+        status: 'approved',
+      },
+      {
+        id: 'alias-match',
+        source: 'learned',
+        question: 'greeting topic',
+        answer: 'alias response',
+        aliases: ['hello world'],
+        status: 'approved',
+      },
+      {
+        id: 'token-match',
+        source: 'learned',
+        question: 'unrelated topic',
+        answer: 'hello world response',
+        status: 'approved',
+      },
+      {
+        id: 'pending-exact',
+        source: 'learned',
+        question: 'hello world',
+        answer: 'pending response',
+        status: 'pending_review',
+      },
+    ]);
+
+    const candidates = await repository.searchCandidates('HELLO WORLD');
+    assert.deepEqual(candidates.map((record: Record<string, any>) =>
+      `${record.source}:${record.id}`
+    ), [
+      'learned:same-id',
+      'learned:alias-match',
+      'learned:token-match',
+    ]);
+    assert.deepEqual(
+      (await repository.searchCandidates('hello world', { source: 'custom' }))
+        .map((record: Record<string, any>) => `${record.source}:${record.id}`),
+      ['custom:same-id'],
+    );
+    assert.deepEqual(
+      (await repository.searchCandidates('hello world', { maxCandidates: 1 }))
+        .map((record: Record<string, any>) => record.id),
+      ['same-id'],
+    );
+    assert.deepEqual(await repository.searchCandidates('   '), []);
+    await assert.rejects(
+      repository.searchCandidates('hello', { maxIndexedTerms: 13 }),
+      /limits/i,
+    );
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation candidate search test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation single-record writes atomically maintain version history and all postings', async () => {
+  const databaseName = `demi-generation-single-write-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'single-write-g1');
+    const first = await repository.putRecord({
+      id: 'single-entry',
+      source: 'learned',
+      question: 'First token question',
+      answer: 'First answer',
+      aliases: ['first alias'],
+      pretrainedVectorKeys: ['first-pretrained'],
+      status: 'approved',
+    });
+    assert.equal(first.generationId, 'single-write-g1');
+    assert.equal((await repository.getVersions('learned', 'single-entry'))
+      .filter((version: { status?: string }) => version.status === 'active').length, 1);
+
+    await repository.putRecord({
+      ...first,
+      question: 'Second token question',
+      answer: 'Second answer',
+      aliases: ['second alias'],
+      keywords: ['second alias'],
+      pretrainedVectorKeys: ['second-pretrained'],
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    });
+    assert.equal((await repository.searchByToken('first')).length, 0);
+    assert.equal((await repository.searchByToken('second')).length, 1);
+    assert.equal((await repository.searchByAlias('first alias')).length, 0);
+    assert.equal((await repository.searchByAlias('second alias')).length, 1);
+    const firstVectorKey = getOfflineVectorKeys('First token question First answer first alias')[0];
+    const secondVectorKey = getOfflineVectorKeys('Second token question Second answer second alias')[0];
+    assert.equal((await repository.searchByVectorKey(firstVectorKey)).length, 0);
+    assert.equal((await repository.searchByVectorKey(secondVectorKey)).length, 1);
+    assert.equal((await repository.searchByPretrainedVectorKey('first-pretrained')).length, 0);
+    assert.equal((await repository.searchByPretrainedVectorKey('second-pretrained')).length, 1);
+    const versionsAfterUpdate = await repository.getVersions('learned', 'single-entry');
+    assert.equal(versionsAfterUpdate.filter((version: { status?: string }) => version.status === 'active').length, 1);
+    assert.equal(versionsAfterUpdate.filter((version: { status?: string }) => version.status === 'superseded').length, 1);
+
+    await repository.putRecord({
+      ...(await repository.getRecord('learned', 'single-entry')),
+      updatedAt: '2026-01-03T00:00:00.000Z',
+    });
+    assert.equal((await repository.getVersions('learned', 'single-entry')).length, 2);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation single-write test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation repository pins counts and paginated reads to one generation snapshot', async () => {
+  const databaseName = `demi-generation-pages-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const first = new GenerationKnowledgeRepository(database, 'page-g1');
+    const second = new GenerationKnowledgeRepository(database, 'page-g2');
+    await first.putRecords([
+      { id: 'a', source: 'learned', question: 'Question A', answer: 'A', status: 'approved' },
+      { id: 'b', source: 'learned', question: 'Question B', answer: 'B', status: 'pending_review' },
+      { id: 'c', source: 'learned', question: 'Question C', answer: 'C', status: 'approved' },
+      { id: 'd', source: 'custom', question: 'Question D', answer: 'D', status: 'approved' },
+    ]);
+    await second.putRecords([
+      { id: 'a', source: 'learned', question: 'Other generation', answer: 'other generation', status: 'approved' },
+    ]);
+
+    assert.equal(await first.countRecords(), 4);
+    assert.equal(await first.countRecords('learned'), 3);
+    assert.equal(await first.countRecords('custom'), 1);
+    assert.equal(await second.countRecords(), 1);
+    assert.deepEqual(
+      (await first.getRecordsByIds(['a'])).map((record: { id: string }) => record.id),
+      ['a'],
+      'generation ID lookup defaults to the legacy learned source',
+    );
+
+    const page1 = await first.getPage({ source: 'learned', limit: 1 });
+    assert.deepEqual(page1.records.map((record: { id: string }) => record.id), ['a']);
+    assert.equal(page1.nextCursor, 'a');
+    assert.equal(page1.hasMore, true);
+    assert.equal(page1.generationId, 'page-g1');
+
+    const page2 = await first.getPage({
+      source: 'learned',
+      afterId: page1.nextCursor,
+      limit: 1,
+    });
+    assert.deepEqual(page2.records.map((record: { id: string }) => record.id), ['c']);
+    assert.equal(page2.hasMore, false);
+    assert.equal(page2.nextCursor, null);
+
+    const allStatuses = await first.getPage({
+      source: 'learned',
+      limit: 3,
+      approvedOnly: false,
+    });
+    assert.deepEqual(allStatuses.records.map((record: { id: string }) => record.id), ['a', 'b', 'c']);
+
+    const listed = await first.listRecords({ source: 'learned', offset: 1, limit: 1 });
+    assert.deepEqual(listed.records.map((record: { id: string }) => record.id), ['c']);
+    assert.equal(listed.total, 2);
+    assert.equal(listed.hasMore, false);
+    assert.equal(listed.generationId, 'page-g1');
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation paging test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation repository replaces sources and packs with atomic postings and version transitions', async () => {
+  const databaseName = `demi-generation-replacement-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'replacement-g1');
+    await repository.putRecords([
+      { id: 'source-a', source: 'learned', question: 'oldalpha source', answer: 'old A', status: 'approved' },
+      { id: 'source-b', source: 'learned', question: 'oldbeta source', answer: 'old B', status: 'approved' },
+      { id: 'pack-a', source: 'pack', packId: 'starter-pack', question: 'oldpackalpha', answer: 'old pack A', status: 'approved' },
+      { id: 'pack-b', source: 'pack', packId: 'starter-pack', question: 'oldpackbeta', answer: 'old pack B', status: 'approved' },
+      { id: 'pack-other', source: 'pack', packId: 'other-pack', question: 'otherpack', answer: 'other pack', status: 'approved' },
+    ]);
+    await repository.putVersions([
+      ...['source-a', 'source-b', 'starter-pack:pack-a', 'starter-pack:pack-b'].map((recordId) => ({
+        source: recordId.startsWith('starter-pack:') ? 'pack' : 'learned',
+        recordId,
+        versionId: `active-${recordId}`,
+        content: { id: recordId, answer: 'old' },
+        createdAt: '2026-01-01T00:00:00.000Z',
+        recordedAt: '2026-01-01T00:00:00.000Z',
+        status: 'active',
+      })),
+    ]);
+
+    const sourceResult = await repository.replaceSource('learned', [
+      { id: 'source-a', question: 'Source A updated', answer: 'new A', status: 'approved' },
+      { id: 'source-c', question: 'Source C new', answer: 'new C', status: 'approved' },
+    ]);
+    assert.deepEqual(sourceResult, { written: 2 });
+    assert.equal(await repository.getRecord('learned', 'source-b'), null);
+    assert.equal((await repository.getRecord('learned', 'source-a')).answer, 'new A');
+    assert.equal((await repository.searchByToken('oldalpha')).length, 0);
+    assert.equal((await repository.searchByToken('updated', { source: 'learned' }))
+      .some((record: Record<string, any>) => record.id === 'source-a'), true);
+    assert.equal((await repository.getVersions('learned', 'source-a'))
+      .filter((version: { status?: string }) => version.status === 'active').length, 1);
+    assert.equal((await repository.getVersions('learned', 'source-b'))
+      .find((version: { versionId?: string }) => version.versionId === 'active-source-b')?.status, 'superseded');
+
+    const packResult = await repository.replacePack('starter-pack', [
+      { id: 'pack-a', question: 'Pack A updated', answer: 'new pack A', status: 'approved' },
+      { id: 'pack-c', question: 'Pack C new', answer: 'new pack C', status: 'approved' },
+    ]);
+    assert.deepEqual(packResult, { packId: 'starter-pack', written: 2 });
+    assert.equal(await repository.getRecord('pack', 'starter-pack:pack-b'), null);
+    assert.equal(await repository.getRecord('pack', 'starter-pack:pack-a') !== null, true);
+    assert.equal((await repository.searchByToken('oldpackalpha')).length, 0);
+    assert.equal((await repository.searchByToken('updated', { source: 'pack' }))
+      .some((record: Record<string, any>) => record.id === 'starter-pack:pack-a'), true);
+    assert.equal((await repository.searchByToken('otherpack')).length, 1);
+    assert.equal((await repository.getVersions('pack', 'starter-pack:pack-b'))
+      .find((version: { versionId?: string }) => version.versionId === 'active-starter-pack:pack-b')?.status, 'superseded');
+
+    await repository.putRecords([{
+      id: 'pack-unversioned',
+      source: 'pack',
+      packId: 'starter-pack',
+      question: 'unversioned pack entry',
+      answer: 'No history yet',
+      status: 'approved',
+    }]);
+    assert.equal(await repository.removePack('starter-pack'), true);
+    assert.equal(await repository.getRecord('pack', 'starter-pack:pack-a'), null);
+    assert.equal(await repository.getRecord('pack', 'starter-pack:pack-c'), null);
+    assert.equal((await repository.searchByToken('updated', { source: 'pack' }))
+      .some((record: Record<string, any>) => record.id === 'starter-pack:pack-a'), false);
+    assert.equal((await repository.getVersions('pack', 'starter-pack:pack-a'))
+      .filter((version: { status?: string }) => version.status === 'active').length, 0);
+    assert.equal((await repository.getVersions('pack', 'starter-pack:pack-unversioned')).length, 0);
+    assert.equal((await repository.searchByToken('otherpack')).length, 1);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation replacement test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation repository isolates version history and review proposals by generation', async () => {
+  const databaseName = `demi-generation-history-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const first = new GenerationKnowledgeRepository(database, 'history-g1');
+    const second = new GenerationKnowledgeRepository(database, 'history-g2');
+    const version = {
+      source: 'learned', recordId: 'entry-1', versionId: 'v1',
+      content: { id: 'entry-1', answer: 'old' }, recordedAt: '2026-01-01T00:00:00.000Z',
+      status: 'superseded',
+    };
+    const proposal = {
+      proposalId: 'review-1', source: 'learned', recordId: 'entry-1',
+      originalRecord: { id: 'entry-1', answer: 'old' },
+      proposedRecord: { id: 'entry-1', answer: 'new' },
+      basedOnVersionId: 'v1', status: 'pending_review',
+      createdAt: '2026-01-02T00:00:00.000Z',
+    };
+    await first.putVersions([version]);
+    await first.putReviewProposals([proposal]);
+    assert.deepEqual(await first.getVersions('learned', 'entry-1'), [
+      { ...version, generationId: 'history-g1' },
+    ]);
+    assert.equal((await first.getReviewProposals({ status: 'pending_review' })).length, 1);
+    assert.equal((await first.getReviewProposals()).length, 1);
+    assert.equal((await second.getVersions('learned', 'entry-1')).length, 0);
+    assert.equal((await second.getReviewProposals()).length, 0);
+
+    await first.updateReviewStatus('review-1', 'rejected', {
+      reviewedAt: '2026-01-03T00:00:00.000Z',
+    });
+    assert.equal((await first.getReviewProposals({ status: 'rejected' }))[0].status, 'rejected');
+    assert.equal((await first.getReviewProposals({ status: 'pending_review' })).length, 0);
+    assert.equal((await first.getReviewProposals({ status: 'rejected' })).length, 1);
+    assert.equal((await first.getReviewProposals()).length, 1);
+    await assert.rejects(first.updateReviewStatus('review-1', 'accepted'), /aborted|abort/i);
+    await assert.rejects(first.putVersions([{ ...version, content: { answer: 'conflict' } }]));
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation history test database deletion was blocked.'));
+    });
+  }
+});
+
+
+
+test('generation repository pages and merges history without crossing generation boundaries', async () => {
+  const databaseName = `demi-generation-history-pages-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const first = new GenerationKnowledgeRepository(database, 'history-page-g1');
+    const second = new GenerationKnowledgeRepository(database, 'history-page-g2');
+    const versions = [
+      { source: 'learned', recordId: 'a', versionId: 'v1', content: { id: 'a' }, recordedAt: '2026-01-01T00:00:00.000Z', status: 'active' },
+      { source: 'learned', recordId: 'b', versionId: 'v2', content: { id: 'b' }, recordedAt: '2026-01-02T00:00:00.000Z', status: 'active' },
+    ];
+    const reviews = [
+      { proposalId: 'r1', source: 'learned', recordId: 'a', status: 'pending_review', createdAt: '2026-01-01T00:00:00.000Z' },
+      { proposalId: 'r2', source: 'learned', recordId: 'b', status: 'rejected', createdAt: '2026-01-02T00:00:00.000Z' },
+    ];
+    await first.mergeHistory({ versions, reviews });
+    await first.mergeHistory({ versions, reviews });
+    assert.equal((await first.getVersions('learned', 'a')).length, 1);
+    assert.equal((await first.getReviewProposals()).length, 2);
+    assert.equal((await second.getVersionPage()).records.length, 0);
+    assert.equal((await second.getReviewPage()).records.length, 0);
+
+    const versionPage1 = await first.getVersionPage({ limit: 1 });
+    assert.equal(versionPage1.records[0].versionId, 'v1');
+    assert.equal(versionPage1.hasMore, true);
+    const versionPage2 = await first.getVersionPage({
+      afterKey: versionPage1.nextCursor,
+      limit: 1,
+    });
+    assert.equal(versionPage2.records[0].versionId, 'v2');
+    assert.equal(versionPage2.hasMore, false);
+
+    const reviewPage1 = await first.getReviewPage({ limit: 1 });
+    assert.equal(reviewPage1.records[0].proposalId, 'r1');
+    assert.equal(reviewPage1.hasMore, true);
+    const reviewPage2 = await first.getReviewPage({
+      afterId: reviewPage1.nextCursor,
+      limit: 1,
+    });
+    assert.equal(reviewPage2.records[0].proposalId, 'r2');
+    assert.equal(reviewPage2.hasMore, false);
+
+    await assert.rejects(first.mergeHistory({
+      versions: [{ ...versions[0], content: { id: 'conflict' } }],
+    }));
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation history paging test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation repository creates review proposals against the current record version', async () => {
+  const databaseName = `demi-generation-review-create-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'review-create-g1');
+    const current = {
+      id: 'review-source',
+      source: 'learned',
+      question: 'Current question',
+      answer: 'Current answer',
+      tokens: ['current-token'],
+      status: 'approved',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    await repository.putRecords([current]);
+    const proposal = await repository.createReviewProposal({
+      recordId: current.id,
+      proposedRecord: {
+        question: 'Suggested question',
+        answer: 'Suggested answer',
+        tokens: ['suggested-token'],
+      },
+      similarity: Number.NaN,
+    });
+    assert.equal(proposal.source, 'learned');
+    assert.equal(proposal.recordId, current.id);
+    assert.equal(proposal.originalRecord.answer, current.answer);
+    assert.equal(proposal.proposedRecord.id, current.id);
+    assert.equal(proposal.proposedRecord.source, 'learned');
+    assert.equal(proposal.proposedRecord.normalizedQuestion, 'suggested question');
+    assert.equal(proposal.proposedRecord.tokens.includes('suggested'), true);
+    assert.equal(proposal.similarity, null);
+    assert.equal(proposal.status, 'pending_review');
+    assert.ok(proposal.basedOnVersionId);
+    assert.equal((await repository.getVersions('learned', current.id)).length, 1);
+    assert.equal((await repository.getReviewProposals({ status: 'pending_review' })).length, 1);
+
+    await assert.rejects(repository.createReviewProposal({
+      recordId: 'missing-record',
+      proposedRecord: { question: 'x', answer: 'y' },
+    }));
+    assert.equal((await repository.getReviewProposals()).length, 1);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation review creation test database deletion was blocked.'));
+    });
+  }
+});
+
+test('accepts a generation review proposal atomically across records, postings, versions, and review status', async () => {
+  const databaseName = `demi-generation-review-accept-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'review-accept-g1');
+    const original = {
+      id: 'reviewed-entry',
+      source: 'learned',
+      question: 'Old token question',
+      answer: 'Old answer',
+      aliases: ['old-alias'],
+      vectorKeys: ['old-vector'],
+      pretrainedVectorKeys: ['old-pretrained'],
+      status: 'approved',
+    };
+    await repository.putRecords([original]);
+    const storedOriginal = await repository.getRecord('learned', original.id);
+    assert.equal((await repository.searchByToken('old')).length, 1);
+    await repository.putVersions([{
+      source: 'learned',
+      recordId: original.id,
+      versionId: 'review-base-v1',
+      content: {
+        id: original.id,
+        source: 'learned',
+        question: original.question,
+        answer: original.answer,
+        status: 'approved',
+      },
+      recordedAt: '2026-01-01T00:00:00.000Z',
+      status: 'active',
+    }]);
+    await repository.putReviewProposals([{
+      proposalId: 'review-accept-1',
+      source: 'learned',
+      recordId: original.id,
+      originalRecord: storedOriginal,
+      proposedRecord: {
+        id: original.id,
+        source: 'learned',
+        question: 'New question',
+        answer: 'New answer',
+        aliases: ['new-alias'],
+        pretrainedVectorKeys: ['new-pretrained'],
+      },
+      basedOnVersionId: 'review-base-v1',
+      status: 'pending_review',
+      createdAt: '2026-01-02T00:00:00.000Z',
+    }]);
+
+    await repository.acceptReviewProposal('review-accept-1', {
+      reviewedAt: '2026-01-03T00:00:00.000Z',
+    });
+    assert.equal((await repository.getRecord('learned', original.id)).answer, 'New answer');
+    assert.equal((await repository.searchByToken('old')).length, 0);
+    assert.equal((await repository.searchByToken('new')).length, 1);
+    assert.equal((await repository.searchByAlias('new alias')).length, 1);
+    const newVectorKey = getOfflineVectorKeys('New question New answer new-alias')[0];
+    assert.equal((await repository.searchByVectorKey(newVectorKey)).length, 1);
+    assert.equal((await repository.searchByPretrainedVectorKey('new-pretrained')).length, 1);
+    assert.equal((await repository.getReviewProposals({ status: 'accepted' })).length, 1);
+    const versions = await repository.getVersions('learned', original.id);
+    assert.equal(versions.some((version: { versionId?: string; status?: string }) => version.versionId === 'review-base-v1' && version.status === 'superseded'), true);
+    assert.equal(versions.some((version: { status?: string; content?: { answer?: string } }) => version.status === 'active' && version.content?.answer === 'New answer'), true);
+
+    const accepted = await repository.getRecord('learned', original.id);
+    const activeVersion = versions.find((version: { status?: string }) => version.status === 'active');
+    await repository.putReviewProposals([{
+      proposalId: 'review-accept-unchanged',
+      source: 'learned',
+      recordId: original.id,
+      originalRecord: accepted,
+      proposedRecord: accepted,
+      basedOnVersionId: activeVersion.versionId,
+      status: 'pending_review',
+      createdAt: '2026-01-04T00:00:00.000Z',
+    }]);
+    await repository.acceptReviewProposal('review-accept-unchanged', {
+      reviewedAt: '2026-01-05T00:00:00.000Z',
+    });
+    const unchangedVersions = await repository.getVersions('learned', original.id);
+    assert.equal(unchangedVersions.filter((version: { status?: string }) => version.status === 'active').length, 1);
+    assert.equal(
+      unchangedVersions.find((version: { status?: string }) => version.status === 'active').versionId,
+      activeVersion.versionId,
+    );
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation review acceptance test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation review acceptance rolls back record, postings, versions, and proposal on transaction abort', async () => {
+  const databaseName = `demi-generation-review-rollback-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  const cryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'review-rollback-g1');
+    const original = {
+      id: 'rollback-entry',
+      source: 'learned',
+      question: 'Before token question',
+      answer: 'Before answer',
+      status: 'approved',
+    };
+    await repository.putRecords([original]);
+    const storedOriginal = await repository.getRecord('learned', original.id);
+    await repository.putVersions([{
+      source: 'learned',
+      recordId: original.id,
+      versionId: 'collision-version',
+      content: {
+        id: original.id,
+        source: 'learned',
+        question: original.question,
+        answer: original.answer,
+        status: 'approved',
+      },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      recordedAt: '2026-01-01T00:00:00.000Z',
+      status: 'active',
+    }]);
+    await repository.putReviewProposals([{
+      proposalId: 'rollback-review',
+      source: 'learned',
+      recordId: original.id,
+      originalRecord: storedOriginal,
+      proposedRecord: { ...storedOriginal, answer: 'After answer', tokens: ['after-token'] },
+      basedOnVersionId: 'collision-version',
+      status: 'pending_review',
+      createdAt: '2026-01-02T00:00:00.000Z',
+    }]);
+
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: { randomUUID: () => 'collision-version' },
+    });
+    await assert.rejects(repository.acceptReviewProposal('rollback-review', {
+      reviewedAt: '2026-01-03T00:00:00.000Z',
+    }));
+
+    assert.equal((await repository.getRecord('learned', original.id)).answer, 'Before answer');
+    assert.equal((await repository.searchByToken('before')).length, 1);
+    assert.equal((await repository.searchByToken('after')).length, 0);
+    const versions = await repository.getVersions('learned', original.id);
+    assert.equal(versions.length, 1);
+    assert.equal(versions[0].versionId, 'collision-version');
+    assert.equal(versions[0].status, 'active');
+    assert.equal((await repository.getReviewProposals({ status: 'pending_review' })).length, 1);
+    assert.equal((await repository.getReviewProposals({ status: 'accepted' })).length, 0);
+  } finally {
+    if (cryptoDescriptor) Object.defineProperty(globalThis, 'crypto', cryptoDescriptor);
+    else Reflect.deleteProperty(globalThis, 'crypto');
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation review rollback test database deletion was blocked.'));
+    });
+  }
+});
+
+test('marks a changed generation review proposal stale without mutating its record or postings', async () => {
+  const databaseName = `demi-generation-review-stale-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => createGenerationStores({
+    database: request.result,
+    transaction: request.transaction,
+  });
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'review-stale-g1');
+    const original = {
+      id: 'stale-entry',
+      source: 'learned',
+      question: 'Original question',
+      answer: 'Original answer',
+      tokens: ['original-token'],
+      status: 'approved',
+    };
+    await repository.putRecords([original]);
+    const storedOriginal = await repository.getRecord('learned', original.id);
+    await repository.putRecords([{
+      ...original,
+      answer: 'Concurrent update',
+      tokens: ['concurrent-token'],
+    }]);
+    await repository.putReviewProposals([{
+      proposalId: 'review-stale-1',
+      source: 'learned',
+      recordId: original.id,
+      originalRecord: storedOriginal,
+      proposedRecord: { ...original, answer: 'Proposed answer', tokens: ['proposed-token'] },
+      status: 'pending_review',
+    }]);
+
+    const result = await repository.acceptReviewProposal('review-stale-1', {
+      reviewedAt: '2026-01-03T00:00:00.000Z',
+    });
+    assert.deepEqual(result, { status: 'stale' });
+    assert.equal((await repository.getRecord('learned', original.id)).answer, 'Concurrent update');
+    assert.equal((await repository.searchByToken('concurrent')).length, 1);
+    assert.equal((await repository.searchByToken('proposed')).length, 0);
+    assert.equal((await repository.getReviewProposals({ status: 'stale' })).length, 1);
+    assert.equal((await repository.getVersions('learned', original.id)).length, 0);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation stale review test database deletion was blocked.'));
+    });
+  }
+});
+
+test('generation repository rejects duplicate identities within one write batch', async () => {
+  const databaseName = `demi-generation-duplicates-${Date.now()}-${Math.random()}`;
+  const request = indexedDB.open(databaseName, 1);
+  request.onupgradeneeded = () => {
+    createGenerationStores({
+      database: request.result,
+      transaction: request.transaction,
+    });
+  };
+  const database = await requestResult(request);
+  try {
+    const repository = new GenerationKnowledgeRepository(database, 'generation-1');
+    await assert.rejects(repository.putRecords([
+      { id: 'duplicate', source: 'learned', question: 'Duplicate one', answer: 'one' },
+      { id: 'duplicate', source: 'learned', question: 'Duplicate two', answer: 'two' },
+    ]), /Duplicate record identity/);
+    assert.equal(await repository.getRecord('learned', 'duplicate'), null);
+  } finally {
+    database.close();
+    await new Promise<void>((resolve, reject) => {
+      const deletion = indexedDB.deleteDatabase(databaseName);
+      deletion.onsuccess = () => resolve();
+      deletion.onerror = () => reject(deletion.error);
+      deletion.onblocked = () => reject(new Error('Generation duplicate test database deletion was blocked.'));
+    });
+  }
+});
+
+
+// Lazy-loading checks share the main Node test suite to keep repository files lean.
+const modules = [
+  './infrastructure/workers/llm.worker.js',
+  './engines/retrieval/pretrainedEmbedding.js',
+];
+
+for (const path of modules) {
+  test(`${path} defers Transformers until runtime initialization`, async () => {
+    const source = await readFile(new URL(path, import.meta.url), 'utf8');
+
+    assert.doesNotMatch(
+      source,
+      /^\s*import\s+(?:\{[^}]*\}|[\w$]+)\s+from\s+['"]@huggingface\/transformers['"]/m,
+      'Transformers must not be part of the module eager dependency graph'
+    );
+    assert.match(
+      source,
+      /import\(['"]@huggingface\/transformers['"]\)/,
+      'Transformers must be loaded with a dynamic import when the feature is requested'
+    );
+    assert.match(
+      source,
+      /transformersPromise\s*\?\?=/,
+      'Concurrent callers must share one in-flight runtime initialization'
+    );
+    assert.match(
+      source,
+      /transformersPromise\s*=\s*null/,
+      'A rejected initialization must be retryable'
+    );
+  });
+}
+
+
+test('uses the pinned Qwen2.5 Instruct model and clears the retired Qwen3 cache', async () => {
+  const catalog = await readFile(new URL('./engines/llm/modelCatalog.js', import.meta.url), 'utf8');
+  const worker = await readFile(new URL('./infrastructure/workers/llm.worker.js', import.meta.url), 'utf8');
+  const learningFeature = await readFile(new URL('./features/learning/learningFeature.jsx', import.meta.url), 'utf8');
+
+  assert.match(catalog, /onnx-community\/Qwen2\.5-0\.5B-Instruct/);
+  assert.doesNotMatch(catalog, /DEFAULT_MODEL_ID = ['"]onnx-community\/Qwen3-0\.6B-ONNX/);
+  assert.match(catalog, /LEGACY_LLM_MODELS/);
+  assert.match(catalog, /onnx-community\/Qwen3-0\.6B-ONNX/);
+  assert.match(worker, /\.\.\.LEGACY_LLM_MODELS/);
+  assert.match(worker, /clear_pipeline_cache/);
+  assert.equal(learningFeature.includes('Gỡ cache Qwen3-0.6B cũ cùng mô hình hội thoại hiện tại'), true);
+  assert.match(learningFeature, /Gỡ model \+ cache Qwen3 cũ/);
 });

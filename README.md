@@ -24,7 +24,7 @@ Demi là ứng dụng trợ lý AI chạy trực tiếp trong trình duyệt. �
 - Hội thoại đa ngôn ngữ; dữ liệu mẫu hướng đến các tác vụ tổng quát.
 - Chuẩn hóa Unicode, tìm kiếm không phân biệt dấu Latin, token Unicode, n-gram và xếp hạng ứng viên.
 - Tìm kiếm lai bằng chỉ mục văn bản và embedding pretrained tùy chọn; có đường dự phòng khi mô hình ngữ nghĩa không sẵn sàng.
-- Mô hình Qwen3 0.6B ONNX tùy chọn thông qua Transformers.js, chạy trong Web Worker riêng.
+- Mô hình Qwen2.5 0.5B Instruct ONNX tùy chọn thông qua Transformers.js, chạy trong Web Worker riêng.
 - Ưu tiên WebGPU khi thiết bị hỗ trợ; có thể dùng WASM làm phương án thay thế.
 - Phản hồi dạng streaming, dừng sinh văn bản, giới hạn lịch sử hội thoại và giải phóng mô hình khi không hoạt động.
 - Dạy kiến thức bằng lệnh `/learn`, quản lý phiên bản và rà soát nội dung xung đột.
@@ -158,10 +158,16 @@ Chạy benchmark kho kiến thức trong Chromium:
 npm run benchmark:knowledge:browser
 ```
 
-Chạy benchmark cục bộ:
+Chạy benchmark cục bộ trong Chromium thật (IndexedDB gốc, không dùng fake-indexeddb để đo hiệu năng):
 
 ```bash
 npm run benchmark:knowledge
+```
+
+Chạy chuỗi một lần warm-up và ba lần đo, có lưu median/p95:
+
+```bash
+npm run benchmark:knowledge:series
 ```
 
 Benchmark một triệu bản ghi và bài stress backup/restore có thể cần nhiều RAM, dung lượng đĩa và thời gian. Không chạy đồng thời nhiều bản benchmark lớn trên cùng máy nếu tài nguyên hạn chế. Kết quả benchmark không thay thế kiểm thử trên thiết bị người dùng thực tế.
@@ -213,7 +219,7 @@ IndexedDB là kho dữ liệu chính cho kiến thức đóng gói, tùy chỉnh
 
 Demi tách riêng mô hình sinh văn bản và mô hình embedding:
 
-- **Mô hình hội thoại:** Qwen3 0.6B ONNX, tải khi người dùng yêu cầu và chạy trong worker.
+- **Mô hình hội thoại:** `onnx-community/Qwen2.5-0.5B-Instruct`, tải khi người dùng yêu cầu và chạy trong worker.
 - **Mô hình tìm kiếm:** embedding đa ngôn ngữ pretrained, dùng để lập chỉ mục và truy xuất ngữ nghĩa.
 - Gỡ mô hình hội thoại không đồng nghĩa gỡ embedding hoặc xóa kiến thức.
 - Lần đầu tải tài nguyên có thể cần kết nối mạng; trình duyệt có thể tái sử dụng cache ở những lần sau.
@@ -269,3 +275,387 @@ GitHub Actions được cấu hình trong `.github/workflows/`.
 5. Chạy `npm run check` và các bài kiểm thử trình duyệt liên quan.
 6. Đính kèm kết quả benchmark khi thay đổi ảnh hưởng hiệu năng.
 7. Không đánh dấu phát hành sẵn sàng nếu CI trên commit mới nhất chưa hoàn tất.
+
+
+---
+
+## Generation-based atomic knowledge restore
+
+- Status: Proposed; not enabled in production
+- Date: 2026-12-04
+- Applies to: IndexedDB knowledge storage and streaming backup restore
+
+## Context
+
+The current `commitStagedKnowledgeRestore` clears active knowledge and replays staged
+records in one read-write transaction. This preserves atomic visibility and rollback,
+but a restore of one million records has been reported at approximately 14m45s.
+The transaction also performs per-record cursor deletes and writes, so it is not safe
+to claim that a smaller batch size alone solves the bottleneck.
+
+The production database is currently schema version 13. Existing readers and writers
+use the `knowledge` object store and its source/search indexes.
+
+## Decision
+
+Do not replace the current commit path until a generation implementation passes
+side-by-side browser benchmarks and recovery tests. The target design is:
+
+1. Add a generation-record store with compound key
+   `[generationId, source, id]` and indexes that preserve the existing query shapes:
+   `[generationId, source]`, `[generationId, normalizedQuestion]`, category,
+   pack, and status. Existing multi-entry token/alias/vector lookup families must
+   use generation-scoped inverted stores or another IndexedDB-valid design; see
+   "IndexedDB index constraint" below.
+2. Store a single active-generation pointer in metadata. Every read obtains the
+   pointer and scopes its query to that generation. Every write targets the active
+   generation; migration must prevent writes from being lost while copying v13 data.
+3. Stream backup records into a new, inactive generation in bounded transactions.
+   Keep the current generation readable throughout staging.
+4. Validate record counts, unique keys, source counts, history references, and
+   checksums before activation.
+5. Activate by updating only the active-generation pointer in a short IndexedDB
+   read-write transaction. The pointer update is the linearization point.
+6. Retain the previous generation until post-switch health checks pass and all
+   supported tabs have observed the new pointer. Rollback is another pointer update.
+7. Delete old generations asynchronously in bounded cursor batches, never in the
+   activation transaction.
+
+## Migration and concurrency requirements
+
+- Introduce a schema migration that keeps v13 data available until the new generation
+  is fully copied and verified. Do not make the versionchange transaction perform a
+  million-record copy.
+- During migration, serialize or dual-write all mutations so the copied generation
+  cannot silently become stale.
+- Broadcast active-generation changes across tabs and invalidate cached pointers.
+- Reads must use one generation snapshot for the entire operation; never mix pages
+  from two generations.
+- History stores (versions and reviews) must be generation-scoped or carry an explicit
+  generation reference so restore and rollback remain consistent.
+- Quota failures must leave the old active generation untouched. Report required and
+  available storage when estimates are available; estimates are advisory only.
+
+### Implemented legacy write fence (database epoch 15)
+
+The v13 stores remain authoritative, but snapshot migration now has an enforceable
+cross-tab write fence instead of relying on a caller-supplied quiescence flag:
+
+- The database version is advanced to 15. Existing v14 connections receive a
+  versionchange event and close; old v14 code cannot reopen the newer database.
+- Every legacy record/history/review/embedding mutation transaction includes the
+  metadata store, checks the durable migration lease, and increments a monotonic
+  source revision in the same transaction.
+- Barrier acquisition is serialized by IndexedDB against those writer transactions.
+  The migration renews its lease between bounded copy batches and checksum pages.
+- If a crashed migration is resumed after the lease expires, the checkpoint's
+  source revision is compared with the current revision. Any intervening legacy
+  mutation invalidates and deletes the partial generation before a full recopy.
+- Atomic restore commit uses the same write fence. Receiving and staging a backup
+  remain available; only the final transaction that changes authoritative records
+  is blocked during snapshot migration.
+
+This closes the snapshot-writer race for the audited application APIs. It does not
+implement dual-write, generation-aware production reads, or active-generation
+cutover. The v13 stores remain the source of truth until those steps and their
+recovery tests are complete.
+
+## Benchmark protocol
+
+Run the current atomic implementation and the candidate implementation in the same
+Chromium version, browser profile, storage quota, machine, and synthetic dataset.
+Use one million records and repeat each run at least three times after one warm-up.
+Record median and p95 for:
+
+- staging duration and commit/switch duration;
+- total restore wall time and records per second;
+- peak JS heap and browser storage usage;
+- transaction count and maximum transaction duration;
+- time to first successful read after activation;
+- rollback duration and data-integrity result.
+
+The current browser benchmark can measure the existing implementation with
+`DEMI_BENCHMARK_BACKUP=1`. Preserve its JSON artifact as the baseline before
+implementing the candidate. Compare candidate and baseline from the same browser
+environment; do not compare Node/fake-indexeddb numbers with Chromium results.
+
+## Required acceptance tests
+
+- Existing generation remains readable while a new generation is staged.
+- Corrupt checksum, duplicate keys, invalid history, or incomplete manifest never
+  changes the active pointer.
+- Quota error, transaction abort, browser close during staging, and tab termination
+  leave the previous generation active.
+- Failure immediately before and after pointer activation is recoverable.
+- Explicit rollback restores the exact prior record and history counts.
+- Two tabs writing while restore is staged cannot lose acknowledged writes.
+- Cleanup never deletes the active generation or the retained rollback generation.
+- A million-record restore has identical logical output to the current implementation.
+
+## Rollout
+
+Ship the schema and dual-read/dual-write migration behind an internal feature flag.
+Collect baseline and candidate reports first. Enable generation activation only after
+all acceptance tests pass. Keep the existing atomic restore path as a fallback for
+at least one release cycle. No performance claim is valid until the report is attached
+to the exact commit under test.
+## Verified implementation inventory (2026-12-04)
+
+The branch inventory confirms that this is a storage-wide migration, not a
+restore-only optimization:
+
+- `knowledge` is schema-v13 with key path `[source, id]`. The current indexes
+  include `source`, `normalizedQuestionSource`, `normalizedAliases`, `tokens`,
+  `sourceTokenIds`, `vectorKeys`, `pretrainedVectorKeys`, `categoryId`,
+  `packId`, and `status`. A generation store must recreate every index used
+  by search, pagination, filtering, and pack operations.
+- `knowledgeDatabase.js` owns the direct record access paths:
+  `putKnowledgeRecords`, `putKnowledgeRecord`, `getKnowledgeRecordsByIds`,
+  `replaceKnowledgeSource`, `replaceKnowledgePack`, `removeKnowledgePack`,
+  `deleteKnowledgeRecord`, review acceptance, pretrained-vector rebuild/clear,
+  hybrid/vector search, candidate search, page/list/count APIs, and database
+  deletion. All must share one generation-aware transaction helper; changing
+  only backup restore would leave reads and writes inconsistent.
+- Search and UI paths use indexed `getAll`, `count`, and cursors. In particular,
+  source-token pagination and source/pack cursors must bind the generation in
+  their key ranges. A page cursor must carry or be scoped to the generation
+  snapshot so a page sequence cannot cross an activation.
+- `repositories.js` exposes paged reads and writes but also materializes complete
+  custom/learned lists through `getAllCustomKnowledge` and
+  `getAllLearnedKnowledge`. Those consumers must be checked before claiming
+  end-to-end streaming behavior.
+- Restore currently commits across `knowledge`, `knowledgeVersions`,
+  `knowledgeReviews`, `restoreStaging`, and `metadata` in one transaction.
+  It verifies the staged count, merges history/review records, clears selected
+  sources, writes replacement records, and removes staging rows. Generation
+  activation must preserve the current replaceSources semantics and history
+  merge/retention behavior; moving only knowledge rows would be incorrect.
+- Version records use key path `[source, recordId, versionId]`; review records
+  use `proposalId`. They are currently global rather than generation-scoped.
+  Their relationship to a generation must be explicitly designed before a
+  pointer swap can safely represent a complete knowledge snapshot.
+- Legacy migration currently writes directly to the active v13 `knowledge`
+  store through repository APIs. A new migration must coordinate this import
+  and every mutation path with the generation copy (serialized writes or
+  verified dual-write), rather than copying a moving target.
+
+### Implementation gate
+
+Additive generation store definitions and a separate `GenerationKnowledgeRepository`
+now exist in `generationIndexing.js`, and the native Chromium smoke harness exercises
+part of that adapter. The adapter is still not wired into `knowledgeDatabase.js`:
+production remains on schema v13, there is no production active-generation pointer,
+no v13-to-v14 data migration, and the existing atomic restore path is unchanged.
+The next implementation unit is a table-driven parity suite for every API group
+below, while keeping v13 authoritative. Only after that parity suite passes should
+a migration coordinator copy data into an inactive generation.
+
+### Generation parity matrix (source audit)
+
+The following matrix is the required adapter boundary. It is based on the exported
+functions and IndexedDB transaction sites in the current v13 implementation.
+A future generation layer is not complete until every row has a parity test.
+
+| API group | Current entry points | Required generation behavior |
+| --- | --- | --- |
+| Record writes | `putKnowledgeRecords`, `putKnowledgeRecord` | Resolve the active generation and write records plus version history in the same transaction where they are currently coupled. Batched writes must pin one generation for the full call or detect activation and restart safely. |
+| Record reads | `getKnowledgeRecordsByIds`, `getKnowledgePage`, `listKnowledgeRecords`, `countKnowledgeRecords` | Read one active-generation snapshot; include generation in every primary-key or index range. Return the generation with page cursors and reject/restart a continuation if its snapshot is no longer valid. |
+| Record mutations | `deleteKnowledgeRecord`, `replaceKnowledgeSource`, `replaceKnowledgePack`, `removeKnowledgePack` | Scope deletes, replacement scans, version lookups, and writes to the same generation. Preserve source/pack replacement semantics and version status transitions. |
+| Search | `searchKnowledgeCandidates`, `searchPretrainedKnowledgeVectors`, `searchKnowledgeVectors`, `searchKnowledgeHybridCandidates` | Bind every exact, alias, token, vector-key, and pretrained-vector-key query to the same generation. Candidate de-duplication must use the generation-scoped record identity. |
+| Embedding maintenance | `rebuildPretrainedEmbeddingIndex`, `clearPretrainedEmbeddingIndex` | Pin the generation across read batches and write batches; an activation during rebuild must not write stale records into the new active generation. Keep model metadata separate from generation data unless it describes generation-specific index state. |
+| Version history | `getKnowledgeVersions`, `getKnowledgeVersionPage`, `mergeKnowledgeHistory` | Define whether history is generation-owned or immutable and referenced by generation. Restore and rollback must reproduce the same visible version timeline as v13. |
+| Review workflow | `getKnowledgeReviewProposals`, `getKnowledgeReviewPage`, `createKnowledgeReviewProposal`, `resolveKnowledgeReviewProposal` | Proposal reads and writes must reference the generation of their original record. Acceptance must update the same generation snapshot and preserve stale-proposal detection. |
+| Metadata and lifecycle | `getKnowledgeMetadata`, `setKnowledgeMetadata`, `deleteKnowledgeDatabase` | Keep global application metadata separate from active-generation metadata. Database deletion must remove generation data and pointers without leaving an apparently valid active pointer. |
+
+#### Transaction and snapshot rules
+
+- Do not cache an active generation across independent operations. Resolve it inside
+  the transaction that reads or mutates generation-owned data.
+- For multi-transaction operations (large writes, vector rebuilds, paged reads), carry
+  an explicit `generationId` snapshot. Before committing a later batch, verify that
+  the snapshot is still valid; otherwise abort/restart or finish against the retained
+  generation according to a documented lease policy.
+- A compound generation key must preserve the current source and record identity:
+  `[generationId, source, id]`. Scalar indexes can use compound generation-prefixed
+  key paths. Multi-entry indexes cannot use compound key paths and must be replaced
+  with IndexedDB-valid generation-scoped lookup structures.
+- History and review stores cannot remain implicitly global if rollback is expected to
+  restore a complete logical snapshot. The schema design must specify retention,
+  uniqueness, and lookup behavior for both stores before implementation.
+- Keep metadata keys such as pretrained-model readiness global unless their value is
+  explicitly tied to a particular generation. Do not duplicate unrelated settings
+  during generation copy.
+- The first implementation PR must include a parity table-driven test covering each
+  entry point above against the v13 implementation, including empty results,
+  pagination boundaries, duplicate IDs, source replacement, pack replacement,
+  pending/stale review transitions, and history merge behavior.
+
+#### Scope boundary
+
+This implementation adds generation-owned IndexedDB stores through an additive schema-v14 upgrade. Existing v13 canonical records, version history, reviews, and restore staging remain intact. Production application reads and writes still use the legacy stores: the generation repository and lifecycle manager are not yet wired into application callers, and no v13 data-copy/dual-write cutover is performed. Do not interpret the schema bump or lifecycle tests as a completed production migration.
+
+### IndexedDB index constraint discovered during implementation planning
+
+A compound key path cannot be combined with `multiEntry: true` in IndexedDB.
+Therefore the shorthand proposal to prepend `generationId` to the existing
+multi-entry indexes (`normalizedAliases`, `tokens`, `sourceTokenIds`,
+`vectorKeys`, and `pretrainedVectorKeys`) is not directly implementable as written.
+Do not attempt to create indexes such as
+`createIndex(name, ['generationId', 'tokens'], { multiEntry: true })`; browsers
+reject that schema.
+
+Use one of these explicit designs for each multi-entry query family, and benchmark
+the selected one before finalizing schema v14:
+
+1. **Dedicated inverted stores (preferred for large datasets):** create generation-
+   scoped rows with scalar compound keys such as
+   `[generationId, token, source, recordId]`,
+   `[generationId, alias, source, recordId]`,
+   `[generationId, vectorKey, source, recordId]`, and
+   `[generationId, pretrainedVectorKey, source, recordId]`.
+   Populate/delete these rows in the same read-write transaction as their parent
+   knowledge record. Add indexes only where a different access order is measured
+   to be necessary. This avoids scanning every record in a generation for token
+   matching, at the cost of additional write amplification and storage.
+2. **Generation-prefixed scalar values:** store scalar encoded lookup keys in
+   separate arrays/fields and use multiEntry indexes on those scalar values. This
+   must use an unambiguous, versioned encoding and prove correct range/prefix
+   behavior for arbitrary Unicode and delimiter characters. Do not concatenate
+   unescaped user text into compound-key strings.
+3. **Generation scan fallback:** use a generation-scoped source/category/pack index
+   and filter token/alias/vector candidates in memory only as a measured fallback.
+   This is not acceptable for million-record search unless browser benchmarks show
+   bounded latency and memory.
+
+The schema review must enumerate every query currently backed by each multi-entry
+index and map it to its replacement. Acceptance tests must include duplicate tokens,
+multiple aliases, overlapping vector keys, generation isolation, and record update
+cleanup (old inverted rows removed, new rows inserted atomically). The baseline and
+candidate benchmark must include index build time, additional storage, write
+throughput, and search p95 so the index design is evaluated end-to-end.
+
+
+
+### Additive schema-v14 physical layout (created by the production versionchange migration)
+
+`generationIndexing.js` creates these stores inside the production v13-to-v14 versionchange transaction. The legacy v13 stores are kept in place and remain authoritative for application behavior. Chromium tests exercise an isolated schema and recovery flows; the generation repository has not yet been connected to application reads/writes. The one-million-record benchmark and full adapter parity review are still required before cutover.
+
+#### Generation-owned stores
+
+| Store | Primary key | Required indexes / purpose |
+| --- | --- | --- |
+| `knowledgeGenerations` | `generationId` | Manifest: state (`building`, `ready`, `active`, `retained`, `deleting`), schema/data format, creation time, record/source counts, history counts, checksum, and parent generation. |
+| `knowledgeByGeneration` | `[generationId, source, id]` | `[generationId, source]`; `[generationId, normalizedQuestion, source]`; `[generationId, categoryId, source]`; `[generationId, packId, source]`; `[generationId, status, source]`. This is the canonical record store. |
+| `knowledgeTokenLookup` | `[generationId, token, source, recordId]` | Primary-key range supports generation + token + optional source lookup. Rows are derived from the canonical record's unique normalized token set. |
+| `knowledgeAliasLookup` | `[generationId, alias, source, recordId]` | Generation-scoped exact/alias lookup; one row per unique normalized alias. |
+| `knowledgeVectorLookup` | `[generationId, vectorKey, source, recordId]` | Offline lexical/subword vector candidate lookup; one row per unique vector key. |
+| `knowledgePretrainedVectorLookup` | `[generationId, vectorKey, source, recordId]` | Pretrained embedding candidate lookup; one row per unique pretrained vector key. |
+| `knowledgeVersionsByGeneration` | `[generationId, source, recordId, versionId]` | `[generationId, source, recordId]`; preserves the current per-record version timeline within a generation. |
+| `knowledgeReviewsByGeneration` | `[generationId, proposalId]` | `[generationId, status]`; `[generationId, source, recordId]`; proposal decisions belong to the snapshot they were made against. |
+
+Each inverted store also requires a non-unique secondary index named
+`record` with key path `recordKey`. Every posting row stores
+`recordKey: [generationId, source, recordId]`. The primary key is ordered for
+term-to-record lookup, while this secondary index is ordered for efficient
+record-to-postings cleanup. Without it, deleting an old record's postings would
+require scanning all terms in the generation and defeat the purpose of the
+inverted stores.
+
+`src/infrastructure/database/generationIndexing.js` defines the physical stores, deterministic posting-row shape, `GenerationKnowledgeRepository`, and lifecycle manager for ready/active/retained generations. The repository remains separate from application callers, so v13 behavior is still authoritative. Native Chromium smoke coverage includes IndexedDB schema upgrade, posting replacement, generation isolation, lifecycle activation/rollback, selected history/review operations, source/pack replacement, pack removal, and page continuation. This is not complete v13 API parity, a data-copy migration, or a production read/write cutover.
+
+The lifecycle manager stores the active pointer as one metadata row under `knowledge:active-generation`, containing the active `generationId` and pointer revision. It atomically updates the pointer and manifest state, retains the previous generation, and supports rollback to a retained generation. Repository write transactions now read the manifest in the same transaction and abort unless the generation is `building`; ready, active, and retained generations are immutable snapshots. The compatibility metadata setter rejects the reserved active-pointer key so it cannot corrupt lifecycle state. This lifecycle API is currently exercised by tests but is not yet used by production readers/writers.
+
+#### Existing API-to-index mapping
+
+The adapter must preserve these current v13 behaviors; this table is the
+minimum query audit for the generation implementation.
+
+| Current API / operation | Current v13 access pattern | Generation adapter access |
+| --- | --- | --- |
+| `getKnowledgeRecordsByIds`, `putKnowledgeRecord`, `deleteKnowledgeRecord` | Canonical primary key `[source, id]` | Canonical primary key `[generationId, source, id]` |
+| Exact question search | `normalizedQuestionSource` | Canonical index `[generationId, normalizedQuestion, source]` |
+| Alias candidate search | `normalizedAliases` multiEntry | Alias posting store, keyed by generation + alias |
+| Token candidate search | `tokens` / `sourceTokenIds` multiEntry | Token posting store, keyed by generation + token; apply source filter within the key range |
+| `getKnowledgePage` query mode | Count and page through rarest `sourceTokenIds` prefix, then verify full normalized text | Token posting lookup for the selected rarest token, then fetch canonical records by compound primary key and preserve the existing full-text verification and cursor semantics |
+| `listKnowledgeRecords` query mode | Repeatedly pages through `getKnowledgePage` candidates | Same candidate stream and offset/limit behavior; do not replace it with a full canonical-store scan |
+| Source listing/replacement/count | `source` index | Canonical `[generationId, source]` index |
+| Pack replace/remove | `packId` index plus source/record history lookup | Canonical `[generationId, packId, source]` index plus generation-scoped version lookup |
+| Offline vector candidate search | Count and fetch by `vectorKeys` | Vector posting store; fetch canonical records by compound primary key |
+| Pretrained vector candidate search | Count and fetch by `pretrainedVectorKeys` | Pretrained-vector posting store; fetch canonical records by compound primary key |
+| Embedding rebuild/clear | Ordered canonical-store batches by `[source, id]` | Generation-pinned ordered batches by `[generationId, source, id]`; write derived rows with the record in the same transaction |
+| Version history | `sourceRecord` index; global primary-key cursor for history page | `[generationId, source, recordId]` lookup; generation-pinned cursor for history page |
+| Review queue | `status`, `sourceRecord`, and proposal-ID cursor | `[generationId, status]`, `[generationId, source, recordId]`, and generation-pinned proposal-ID cursor |
+| Metadata | Global `metadata` key/value store | Keep operational metadata global; generation identity and integrity belong in the generation manifest and active pointer |
+
+The search adapter must preserve candidate identity de-duplication, approved-status
+filtering, source filtering, tie-breaking, candidate limits, and final ranking.
+A new index is not parity merely because it returns some matching records.
+
+#### Index row invariants
+
+- Every canonical record mutation and its derived lookup-row mutations commit in
+  the same transaction. A failed write must not leave stale token/alias/vector rows.
+- Normalize and de-duplicate each token, alias, and vector key before inserting
+  rows. The compound primary key prevents duplicate rows for the same
+  generation/key/source/record tuple.
+- Updating a record first removes all old derived rows for its exact
+  `generationId + source + recordId`, then inserts the new derived rows and
+  replaces the canonical record in the same transaction.
+- Deleting or replacing a source/pack removes canonical records and all their
+  lookup rows in one transaction. No global cursor scan across unrelated
+  generations is permitted.
+- `sourceTokenIds` should not be copied as an opaque generation-prefixed string
+  index. Its current identity is derivable from the token lookup tuple; confirm
+  every caller during the query audit before removing the legacy field.
+- Keep the existing multi-entry indexes out of the generation canonical store.
+  IndexedDB rejects compound key paths with `multiEntry: true`; the lookup stores
+  deliberately use scalar compound primary keys instead.
+
+#### Version, review, and pointer semantics
+
+A generation is a complete logical snapshot: canonical knowledge, version
+history, and review proposals are copied and validated together. Version IDs and
+proposal IDs remain unchanged when copied, but their primary keys include the
+generation. This allows the same immutable history item to exist in both the
+active and retained generations without cross-generation collisions.
+
+A review proposal is valid only for the generation containing its original
+record/version. Accepting a proposal must update the canonical record, its
+derived lookup rows, and the proposal status in one transaction against the same
+generation snapshot. If that generation is no longer active, reject as stale
+rather than applying it to the newly activated generation.
+
+The migration must not copy a moving v13 source. The initial v13 copy should run
+while writes are serialized through a migration gate, or use a journaled
+dual-write protocol with a replayable high-water mark. A vague promise to
+"dual-write" is insufficient: the implementation must prove that each
+acknowledged mutation is represented exactly once in the candidate generation
+before marking its manifest `ready`.
+
+#### Required adapter contract before production schema bump
+
+The separate `GenerationKnowledgeRepository` adapter has broad CRUD, indexed search, source/pack, version/review, and embedding-maintenance operations, but complete v13 API parity is not established. Its constructor pins an explicit generation ID and paged results return that ID. The remaining parity suite must compare normalized records, ordering, counts, candidate identities/ranking, version timelines, review states, embedding maintenance, metadata semantics, and all source/pack mutations against v13 fixtures.
+
+The schema-v14 stores are now registered additively while the v13 source stores are left untouched. The production data-copy migration, serialized/journaled dual-write, read switch, and guarded activation are still pending. Any future cutover must verify record/history/review counts and checksum before activation; rollback must restore the previous pointer, and cleanup must never delete the v13 source or active generation. The Chromium one-million-record benchmark artifact is still required.
+
+
+
+## Project handover and acceptance status
+
+The repository is constrained to **44 tracked project files** and **one Markdown document (`README.md`)**. Keep future documentation in this file unless the owner changes that constraint.
+
+| Delivery item | Current state | Acceptance evidence still required |
+| --- | --- | --- |
+| Repository shape | 44 tracked files; README.md is the only Markdown file | Re-check the recursive Git tree before handover |
+| Dark/Light UI refresh | Theme tokens, light-mode sidebar contrast, and streaming stop-action contrast fixes are committed; responsive Chromium smoke passed on HEAD `0d02524` | Manual visual inspection on physical desktop/mobile devices remains useful |
+| Production schema | Additive IndexedDB schema v14 creates generation stores and preserves legacy v13 stores | Test upgrade from real v13 fixtures, blocked upgrade, interrupted upgrade, quota and corruption recovery |
+| Generation repository | CRUD/postings, source/pack, version/review, embedding and metadata compatibility helpers exist; only `building` generations accept writes; ready/active/retained snapshots are immutable; active-pointer metadata key is reserved | Table-driven parity against every public v13 API, including ordering, counts, ranking, pagination and edge cases |
+| Generation migration | Lifecycle supports building/ready/active/retained and atomic pointer activation/rollback | Implement a restartable v13 snapshot copy with checksum, counts, history/reviews and safe cleanup |
+| Dual-write consistency | Not integrated into production mutation paths | Add a replayable mutation journal or write gate; prove acknowledged writes appear exactly once before activation |
+| Generation read cutover | Not enabled; v13 remains authoritative | Shadow-read parity, consistency checks, guarded flag, rollback test, and only then enable production reads |
+| Qwen2.5 inference | Real Chromium worker inference passed on HEAD `0d02524` using `onnx-community/Qwen2.5-0.5B-Instruct` revision `22942cb`; WASM `q4` fallback completed 141 generated characters in 29.87 s. Artifact `qwen25-browser-inference.json` is attached to benchmark run `47358439396` | WebGPU was not selected in this CI environment; verify WebGPU separately on supported hardware if it is a release requirement |
+| Pretrained embeddings | Real Chromium online and offline validation passed on HEAD `0d02524` using `onnx-community/granite-embedding-97m-multilingual-r2-ONNX` (384 dimensions); offline validation blocked external network and loaded the cached model successfully. Artifact is included in run `47358439396` | Repeat through the integrated production migration/read path; current evidence validates embedding retrieval, not the production cutover |
+| Chromium 1M benchmark | Real Chromium completed one 100k warm-up plus three measured runs of exactly 1,000,000 synthetic Q&A records on HEAD `0d02524`; backup/restore included in all measured runs. Median: write 136.86 s (7,307 records/s), count 49.4 ms, first page 4.2 ms, random read-100 5.8 ms, lexical 52.8 ms, offline vector 228.9 ms, hybrid 275.8 ms, backup export 52.05 s, full restore 294.26 s. All three restored 1,000,000 records; root checksum `36f1b98c...01cd4a5` matched in all runs and sample integrity passed. Artifact: run `47358439396` | Repeat on a final post-migration build with production-shaped data; current fixture is explicitly synthetic and used a 16 GiB Chromium quota override |
+| Merge to main | PR #22 remains open and unmerged | Merge only after all blocking acceptance evidence above is green and review findings are resolved |
+
+**Handover rule:** a green unit test or additive schema upgrade is not proof of a complete production cutover. Do not delete v13 stores, turn on generation reads, or claim completion until the migration, dual-write, parity, recovery, inference, and one-million-record browser benchmark evidence is attached to PR #22.

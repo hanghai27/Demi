@@ -1,6 +1,9 @@
 name: Browser knowledge benchmark
 
 on:
+  push:
+    branches:
+      - perf/generation-swap-lazy-model-loading
   workflow_dispatch:
     inputs:
       records:
@@ -11,7 +14,7 @@ on:
       backup_restore:
         description: Include the slower streaming backup and restore stress test
         required: true
-        default: false
+        default: true
         type: boolean
 
 permissions:
@@ -24,7 +27,7 @@ concurrency:
 jobs:
   chromium-indexeddb-benchmark:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
@@ -58,11 +61,18 @@ jobs:
       - name: Verify pretrained multilingual embeddings with and without network access in Chromium
         run: npm run test:embedding:browser
 
+      - name: Download Qwen2.5 and verify real browser inference
+        timeout-minutes: 60
+        env:
+          DEMI_LLM_TEST_TIMEOUT_MS: '3600000'
+        run: npm run test:llm:browser
+
       - name: Run real-browser IndexedDB benchmark
         env:
           DEMI_BENCHMARK_RECORDS: ${{ inputs.records || '1000000' }}
-          DEMI_BENCHMARK_BACKUP: ${{ inputs.backup_restore && '1' || '0' }}
-        run: npm run benchmark:knowledge:browser
+          DEMI_BENCHMARK_BACKUP: ${{ github.event_name == 'workflow_dispatch' && inputs.backup_restore == false && '0' || '1' }}
+          DEMI_BENCHMARK_REPETITIONS: '3'
+        run: node scripts/run-browser-benchmark-series.mjs
 
       - name: Upload benchmark report
         if: always()
@@ -71,5 +81,8 @@ jobs:
           name: demi-browser-knowledge-benchmark
           path: |
             browser-knowledge-benchmark.json
+            browser-knowledge-benchmark-*.json
+            browser-knowledge-benchmark-series.json
             pretrained-embedding-browser-test.json
+            qwen25-browser-inference.json
           if-no-files-found: ignore

@@ -1,8 +1,15 @@
 import { normalizeSearchText, normalizeText } from '../../utils/textNormalization.js';
 import { cosineSimilarity, embedTextOffline, getOfflineVectorKeys } from '../../engines/retrieval/offlineEmbedding.js';
+import { createGenerationStores, GENERATION_ACTIVE_POINTER_KEY } from './generationIndexing.js';
+import {
+  createLegacyKnowledgeWriteTransaction,
+  LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY,
+  LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
+} from './legacyKnowledgeWriteBarrier.js';
 
 export const KNOWLEDGE_DB_NAME = 'demi-knowledge';
-const KNOWLEDGE_DB_VERSION = 13;
+// Bump the IndexedDB epoch so pre-barrier tabs close and cannot reopen with v14 writers.
+const KNOWLEDGE_DB_VERSION = 15;
 export const KNOWLEDGE_METADATA_STORE = 'metadata';
 export const KNOWLEDGE_RESTORE_STAGING_STORE = 'restoreStaging';
 export const KNOWLEDGE_STORE = 'knowledge';
@@ -24,9 +31,20 @@ export function requestResult(request) {
 export function transactionResult(transaction) {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error || new Error('IndexedDB transaction aborted.'));
-    transaction.onerror = () => reject(transaction.error || new Error('IndexedDB transaction failed.'));
+    transaction.onabort = () => reject(transaction.__legacyWriteBarrierError || transaction.error || new Error('IndexedDB transaction aborted.'));
+    transaction.onerror = () => reject(transaction.__legacyWriteBarrierError || transaction.error || new Error('IndexedDB transaction failed.'));
   });
+}
+
+function abortTransactionSafely(transaction) {
+  try {
+    transaction.abort();
+  } catch (error) {
+    // An earlier request (for example, the migration barrier) may already
+    // have aborted or completed this transaction. Do not surface a second
+    // abort attempt as an unrelated browser page error.
+    if (error?.name !== 'InvalidStateError') throw error;
+  }
 }
 
 export function upgradeKnowledgeDatabase({
@@ -120,6 +138,10 @@ export function upgradeKnowledgeDatabase({
   }
   if (!store.indexNames.contains('status')) {
     store.createIndex('status', 'status', { unique: false });
+  }
+
+  if (oldVersion < 14) {
+    createGenerationStores({ database, transaction });
   }
 
   if (oldVersion < 13) {
@@ -410,6 +432,28 @@ export function normalizeKnowledgeRecord(record, source = 'pack') {
   };
 }
 
+function getPretrainedEmbeddingInput(record) {
+  return [
+    record.question,
+    record.answer,
+    ...(Array.isArray(record.aliases) ? record.aliases : []),
+    ...(Array.isArray(record.keywords) ? record.keywords : []),
+  ].join(' ');
+}
+
+/**
+ * Merge derived embedding fields into the latest stored record only when the
+ * text used to calculate the vector is still current. Never write a stale
+ * snapshot over user-authored fields.
+ */
+export function mergePretrainedEmbeddingIntoCurrentRecord(current, indexedSnapshot, embeddingFields) {
+  if (!current || !indexedSnapshot ||
+    getPretrainedEmbeddingInput(current) !== getPretrainedEmbeddingInput(indexedSnapshot)) {
+    return null;
+  }
+  return { ...current, ...embeddingFields };
+}
+
 async function addCachedPretrainedEmbeddings(records, knownMetadata = null) {
   try {
     const metadata = knownMetadata || await getPretrainedEmbeddingMetadata();
@@ -442,15 +486,40 @@ async function addCachedPretrainedEmbeddingsInBatches(records, batchSize = 16) {
   }
 }
 
+/**
+ * Writes records in bounded transactions. Use conflictPolicy="skip" when
+ * retrying imports so committed batches and concurrent user records survive.
+ * @param {Array<Record<string, unknown>>} records
+ * @param {{
+ *   source?: string,
+ *   batchSize?: number,
+ *   conflictPolicy?: 'replace' | 'skip',
+ *   onProgress?: (progress: {
+ *     written: number,
+ *     skipped: number,
+ *     total: number,
+ *     batchesCompleted: number,
+ *     nextOffset: number,
+ *   }) => void | Promise<void>,
+ * }} [options]
+ */
 export async function putKnowledgeRecords(records, {
   source = 'pack',
   batchSize = KNOWLEDGE_BATCH_SIZE,
+  conflictPolicy = 'replace',
+  onProgress,
 } = {}) {
   if (!Array.isArray(records)) {
     throw new TypeError('Danh sách kiến thức phải là một mảng.');
   }
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2000) {
     throw new RangeError('batchSize phải nằm trong khoảng 1–2.000.');
+  }
+  if (!['replace', 'skip'].includes(conflictPolicy)) {
+    throw new Error('conflictPolicy phải là "replace" hoặc "skip".');
+  }
+  if (onProgress !== undefined && typeof onProgress !== 'function') {
+    throw new TypeError('onProgress phải là một hàm.');
   }
 
   const normalized = records.map((record) => normalizeKnowledgeRecord(record, source));
@@ -465,19 +534,56 @@ export async function putKnowledgeRecords(records, {
   const database = await openKnowledgeDatabase();
   const pretrainedMetadata = await getPretrainedEmbeddingMetadata();
   let written = 0;
+  let skipped = 0;
+  let batches = 0;
 
   for (let offset = 0; offset < normalized.length; offset += batchSize) {
     const batch = normalized.slice(offset, offset + batchSize);
     if (pretrainedMetadata?.ready) await addCachedPretrainedEmbeddings(batch, pretrainedMetadata);
-    const transaction = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+    const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
     const completed = transactionResult(transaction);
     const store = transaction.objectStore(KNOWLEDGE_STORE);
-    for (const record of batch) store.put(record);
+    let batchWritten = 0;
+    let batchSkipped = 0;
+
+    if (conflictPolicy === 'replace') {
+      for (const record of batch) {
+        const request = store.put(record);
+        request.onsuccess = () => { batchWritten += 1; };
+        request.onerror = () => abortTransactionSafely(transaction);
+      }
+    } else {
+      for (const record of batch) {
+        const lookup = store.get([record.source, record.id]);
+        lookup.onsuccess = () => {
+          if (lookup.result) {
+            batchSkipped += 1;
+            return;
+          }
+          const write = store.add(record);
+          write.onsuccess = () => { batchWritten += 1; };
+          write.onerror = () => abortTransactionSafely(transaction);
+        };
+        lookup.onerror = () => abortTransactionSafely(transaction);
+      }
+    }
+
     await completed;
-    written += batch.length;
+    written += batchWritten;
+    skipped += batchSkipped;
+    batches += 1;
+    if (typeof onProgress === 'function') {
+      await onProgress({
+        written,
+        skipped,
+        total: normalized.length,
+        batchesCompleted: batches,
+        nextOffset: offset + batch.length,
+      });
+    }
   }
 
-  return { written, batches: Math.ceil(written / batchSize) };
+  return { written, skipped, batches };
 }
 
 export async function getKnowledgeRecordsByIds(ids, { source = 'learned' } = {}) {
@@ -518,9 +624,18 @@ async function getPretrainedEmbeddingMetadata() {
   return pretrainedEmbeddingMetadataPromise;
 }
 
+const RESERVED_KNOWLEDGE_METADATA_KEYS = new Set([
+  LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY,
+  LEGACY_KNOWLEDGE_WRITE_REVISION_KEY,
+  GENERATION_ACTIVE_POINTER_KEY,
+]);
+
 export async function setKnowledgeMetadata(key, value) {
   if (typeof key !== 'string' || !key.trim()) {
     throw new TypeError('Khóa metadata không hợp lệ.');
+  }
+  if (RESERVED_KNOWLEDGE_METADATA_KEYS.has(key)) {
+    throw new Error(`Metadata key "${key}" is reserved for database lifecycle management.`);
   }
   const database = await openKnowledgeDatabase();
   const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
@@ -539,10 +654,7 @@ export async function putKnowledgeRecord(record, { source = 'learned' } = {}) {
   const normalized = normalizeKnowledgeRecord(record, source);
   await addCachedPretrainedEmbeddings([normalized]);
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -554,9 +666,9 @@ export async function putKnowledgeRecord(record, { source = 'learned' } = {}) {
       queueVersionChange(versions, versionsRequest.result, current, normalized, source);
       store.put(normalized);
     };
-    versionsRequest.onerror = () => transaction.abort();
+    versionsRequest.onerror = () => abortTransactionSafely(transaction);
   };
-  currentRequest.onerror = () => transaction.abort();
+  currentRequest.onerror = () => abortTransactionSafely(transaction);
   await completed;
   return normalized;
 }
@@ -672,10 +784,7 @@ export async function mergeKnowledgeHistory({ versions = [], reviews = [] } = {}
     throw new TypeError('Lịch sử kiến thức trong backup không hợp lệ.');
   }
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE]);
   const completed = transactionResult(transaction);
   const versionStore = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
   const reviewStore = transaction.objectStore(KNOWLEDGE_REVIEWS_STORE);
@@ -685,7 +794,7 @@ export async function mergeKnowledgeHistory({ versions = [], reviews = [] } = {}
     request.onsuccess = () => {
       const existing = request.result;
       if (!existing) versionStore.add(version);
-      else if (JSON.stringify(existing) !== JSON.stringify(version)) transaction.abort();
+      else if (JSON.stringify(existing) !== JSON.stringify(version)) abortTransactionSafely(transaction);
     };
   }
   for (const proposal of reviews) {
@@ -724,10 +833,7 @@ export async function createKnowledgeReviewProposal({
   }
   const proposed = normalizeKnowledgeRecord({ ...proposedRecord, id: recordId }, source);
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE]);
   const completed = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -738,7 +844,7 @@ export async function createKnowledgeReviewProposal({
   currentRequest.onsuccess = () => {
     const current = currentRequest.result;
     if (!current) {
-      transaction.abort();
+      abortTransactionSafely(transaction);
       return;
     }
     const versionsRequest = versions.index('sourceRecord').getAll([source, recordId]);
@@ -764,9 +870,9 @@ export async function createKnowledgeReviewProposal({
       reviews.add(proposal);
       createdProposal = proposal;
     };
-    versionsRequest.onerror = () => transaction.abort();
+    versionsRequest.onerror = () => abortTransactionSafely(transaction);
   };
-  currentRequest.onerror = () => transaction.abort();
+  currentRequest.onerror = () => abortTransactionSafely(transaction);
   await completed;
   return createdProposal;
 }
@@ -805,10 +911,7 @@ export async function resolveKnowledgeReviewProposal(proposalId, decision) {
   }
 
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE, KNOWLEDGE_REVIEWS_STORE]);
   const completed = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -819,7 +922,7 @@ export async function resolveKnowledgeReviewProposal(proposalId, decision) {
   proposalRequest.onsuccess = () => {
     const proposal = proposalRequest.result;
     if (!proposal || proposal.status !== 'pending_review') {
-      transaction.abort();
+      abortTransactionSafely(transaction);
       return;
     }
     if (decision === 'reject') {
@@ -854,11 +957,11 @@ export async function resolveKnowledgeReviewProposal(proposalId, decision) {
         reviews.put({ ...proposal, status: 'accepted', reviewedAt: new Date().toISOString() });
         resolution = { status: 'accepted', record: acceptedRecord };
       };
-      versionsRequest.onerror = () => transaction.abort();
+      versionsRequest.onerror = () => abortTransactionSafely(transaction);
     };
-    currentRequest.onerror = () => transaction.abort();
+    currentRequest.onerror = () => abortTransactionSafely(transaction);
   };
-  proposalRequest.onerror = () => transaction.abort();
+  proposalRequest.onerror = () => abortTransactionSafely(transaction);
   await completed;
   return resolution;
 }
@@ -872,10 +975,7 @@ export async function deleteKnowledgeRecord(id, { source = 'learned' } = {}) {
   }
 
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
   const completed = transactionResult(transaction);
   const knowledge = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -890,9 +990,9 @@ export async function deleteKnowledgeRecord(id, { source = 'learned' } = {}) {
         }
       }
     };
-    versionsRequest.onerror = () => transaction.abort();
+    versionsRequest.onerror = () => abortTransactionSafely(transaction);
   };
-  currentRequest.onerror = () => transaction.abort();
+  currentRequest.onerror = () => abortTransactionSafely(transaction);
   await completed;
   return true;
 }
@@ -913,10 +1013,7 @@ export async function replaceKnowledgeSource(source, records) {
   }
   await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -944,10 +1041,10 @@ export async function replaceKnowledgeSource(source, records) {
           }
         }
       };
-      versionRequest.onerror = () => transaction.abort();
+      versionRequest.onerror = () => abortTransactionSafely(transaction);
     }
   };
-  recordsRequest.onerror = () => transaction.abort();
+  recordsRequest.onerror = () => abortTransactionSafely(transaction);
 
   await completed;
   return { written: normalized.length };
@@ -972,10 +1069,7 @@ export async function replaceKnowledgePack(packId, records) {
 
   await addCachedPretrainedEmbeddingsInBatches(normalized);
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -1004,12 +1098,12 @@ export async function replaceKnowledgePack(packId, records) {
             }
           }
         };
-        versionRequest.onerror = () => transaction.abort();
+        versionRequest.onerror = () => abortTransactionSafely(transaction);
       }
     };
-    currentRequest.onerror = () => transaction.abort();
+    currentRequest.onerror = () => abortTransactionSafely(transaction);
   };
-  keysRequest.onerror = () => transaction.abort();
+  keysRequest.onerror = () => abortTransactionSafely(transaction);
 
   await completed;
   return { packId, written: normalized.length };
@@ -1018,10 +1112,7 @@ export async function replaceKnowledgePack(packId, records) {
 export async function removeKnowledgePack(packId) {
   if (typeof packId !== 'string' || !packId.trim()) return false;
   const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(
-    [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE],
-    'readwrite'
-  );
+  const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE, KNOWLEDGE_VERSIONS_STORE]);
   const completed = transactionResult(transaction);
   const store = transaction.objectStore(KNOWLEDGE_STORE);
   const versions = transaction.objectStore(KNOWLEDGE_VERSIONS_STORE);
@@ -1037,10 +1128,10 @@ export async function removeKnowledgePack(packId) {
           }
         }
       };
-      versionsRequest.onerror = () => transaction.abort();
+      versionsRequest.onerror = () => abortTransactionSafely(transaction);
     }
   };
-  recordsRequest.onerror = () => transaction.abort();
+  recordsRequest.onerror = () => abortTransactionSafely(transaction);
 
   await completed;
   return true;
@@ -1308,6 +1399,7 @@ export async function rebuildPretrainedEmbeddingIndex({
   const database = await openKnowledgeDatabase();
   const total = await countKnowledgeRecords();
   let processed = 0;
+  let skipped = 0;
   let afterKey = null;
 
   while (true) {
@@ -1320,30 +1412,41 @@ export async function rebuildPretrainedEmbeddingIndex({
     await completed;
     if (!records.length) break;
 
-    const vectors = await embedding.embedTextsPretrained(records.map((record) => [
-      record.question,
-      record.answer,
-      ...(record.aliases || []),
-      ...(record.keywords || []),
-    ].join(' ')));
+    const vectors = await embedding.embedTextsPretrained(records.map(getPretrainedEmbeddingInput));
     if (!vectors) throw new Error('Mô hình embedding chưa được cài đặt trong bộ nhớ cache của trình duyệt.');
 
-    const write = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+    const write = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
     const writeDone = transactionResult(write);
     const store = write.objectStore(KNOWLEDGE_STORE);
     for (let index = 0; index < records.length; index += 1) {
-      records[index].pretrainedEmbedding = embedding.quantizePretrainedEmbedding(vectors[index]);
-      records[index].pretrainedVectorKeys = embedding.pretrainedEmbeddingKeys(vectors[index]);
-      records[index].pretrainedEmbeddingVersion = embedding.PRETRAINED_EMBEDDING_VERSION;
-      store.put(records[index]);
+      const snapshot = records[index];
+      const embeddingFields = {
+        pretrainedEmbedding: embedding.quantizePretrainedEmbedding(vectors[index]),
+        pretrainedVectorKeys: embedding.pretrainedEmbeddingKeys(vectors[index]),
+        pretrainedEmbeddingVersion: embedding.PRETRAINED_EMBEDDING_VERSION,
+      };
+      const currentRequest = store.get([snapshot.source, snapshot.id]);
+      currentRequest.onsuccess = () => {
+        const updated = mergePretrainedEmbeddingIntoCurrentRecord(
+          currentRequest.result,
+          snapshot,
+          embeddingFields,
+        );
+        if (!updated) {
+          skipped += 1;
+          return;
+        }
+        store.put(updated);
+        processed += 1;
+      };
+      currentRequest.onerror = () => abortTransactionSafely(write);
     }
     await writeDone;
-    processed += records.length;
     afterKey = [records[records.length - 1].source, records[records.length - 1].id];
-    if (typeof onProgress === 'function') onProgress({ processed, total });
+    if (typeof onProgress === 'function') onProgress({ processed, total, skipped });
   }
 
-  return { processed, total };
+  return { processed, total, skipped };
 }
 
 export async function clearPretrainedEmbeddingIndex({
@@ -1370,14 +1473,20 @@ export async function clearPretrainedEmbeddingIndex({
     await completed;
     if (!records.length) break;
 
-    const write = database.transaction(KNOWLEDGE_STORE, 'readwrite');
+    const write = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
     const writeDone = transactionResult(write);
     const store = write.objectStore(KNOWLEDGE_STORE);
-    for (const record of records) {
-      delete record.pretrainedEmbedding;
-      delete record.pretrainedVectorKeys;
-      delete record.pretrainedEmbeddingVersion;
-      store.put(record);
+    for (const snapshot of records) {
+      const currentRequest = store.get([snapshot.source, snapshot.id]);
+      currentRequest.onsuccess = () => {
+        const current = currentRequest.result;
+        if (!current) return;
+        delete current.pretrainedEmbedding;
+        delete current.pretrainedVectorKeys;
+        delete current.pretrainedEmbeddingVersion;
+        store.put(current);
+      };
+      currentRequest.onerror = () => abortTransactionSafely(write);
     }
     await writeDone;
 

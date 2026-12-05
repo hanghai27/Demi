@@ -1,18 +1,28 @@
 import {
-  InterruptableStoppingCriteria,
-  ModelRegistry,
-  StoppingCriteriaList,
-  TextStreamer,
-  env,
-  pipeline,
-} from '@huggingface/transformers';
-import {
   DEFAULT_LLM_MODEL,
+  LEGACY_LLM_MODELS,
   LLM_MODEL_CATALOG,
   LLM_CONTEXT_MESSAGE_LIMIT,
   LLM_SYSTEM_PROMPT,
 } from '../../engines/llm/modelCatalog.js';
 
+let transformersPromise = null;
+let transformersModule = null;
+
+async function getTransformers() {
+  transformersPromise ??= import('@huggingface/transformers').then((transformers) => {
+    transformers.env.useBrowserCache = true;
+    transformers.env.useWasmCache = true;
+    transformers.env.cacheKey = 'demi-transformers-cache';
+    transformersModule = transformers;
+    return transformers;
+  }).catch((error) => {
+    transformersPromise = null;
+    transformersModule = null;
+    throw error;
+  });
+  return transformersPromise;
+}
 let generator = null;
 let activeModelId = null;
 let activeModelRevision = null;
@@ -23,9 +33,6 @@ let generating = false;
 let stopRequested = false;
 let activeGenerationId = null;
 
-env.useBrowserCache = true;
-env.useWasmCache = true;
-env.cacheKey = 'demi-transformers-cache';
 
 function send(requestId, payload) {
   self.postMessage({ requestId, ...payload });
@@ -85,6 +92,7 @@ function resolveModelDescriptor(candidate) {
 }
 
 async function getAvailableDtypes(modelId, options = {}) {
+  const { ModelRegistry } = await getTransformers();
   const cached = await ModelRegistry.get_available_dtypes(modelId, {
     ...options,
     local_files_only: true,
@@ -191,6 +199,7 @@ async function checkStorage(modelId, options, cached = false) {
       return { supported: true, known: false, sufficient: true };
     }
 
+    const { ModelRegistry } = await getTransformers();
     const files = await ModelRegistry.get_pipeline_files(
       'text-generation', modelId, options
     );
@@ -248,6 +257,7 @@ function progressCallback(requestId) {
 }
 
 async function createPipeline(model, options, requestId) {
+  const { pipeline } = await getTransformers();
   return pipeline('text-generation', model.id, {
     ...options,
     revision: model.revision,
@@ -271,6 +281,7 @@ async function load(requestId, candidate) {
     return;
   }
 
+  const { ModelRegistry } = await getTransformers();
   await unload();
   send(requestId, { type: 'progress', progress: { status: 'checking', progress: 0 } });
 
@@ -344,7 +355,7 @@ async function load(requestId, candidate) {
   });
 }
 
-function buildGenerationOptions(payload, streamer, criteria) {
+function buildGenerationOptions(payload, streamer, criteria, StoppingCriteriaList) {
   return {
     max_new_tokens: Math.max(
       32,
@@ -378,9 +389,18 @@ async function generate(requestId, payload) {
   generating = true;
   activeGenerationId = requestId;
   stopRequested = false;
-  interruptCriteria = new InterruptableStoppingCriteria();
 
   try {
+    // A model can only be generated after load(), which initializes this module.
+    // The synchronous fast path keeps the existing generation protocol immediate.
+    const transformers = transformersModule || await getTransformers();
+    const {
+      InterruptableStoppingCriteria,
+      ModelRegistry,
+      StoppingCriteriaList,
+      TextStreamer,
+    } = transformers;
+    interruptCriteria = new InterruptableStoppingCriteria();
     const messages = getMessages(payload);
     const run = async () => {
       let generatedText = '';
@@ -391,7 +411,10 @@ async function generate(requestId, payload) {
           if (!stopRequested) generatedText += chunk;
         },
       });
-      await generator(messages, buildGenerationOptions(payload, streamer, interruptCriteria));
+      await generator(
+        messages,
+        buildGenerationOptions(payload, streamer, interruptCriteria, StoppingCriteriaList)
+      );
       return generatedText;
     };
 
@@ -543,31 +566,45 @@ self.addEventListener('message', async (event) => {
       await unload();
       send(requestId, { type: 'unloaded' });
     } else if (type === 'remove-cache') {
+      const { ModelRegistry } = await getTransformers();
       const model = resolveModelDescriptor(payload.model || DEFAULT_LLM_MODEL);
       const modelId = model.id;
       if (activeModelId === modelId && activeModelRevision === model.revision) {
         await unload();
       }
 
-      const dtypes = await getAvailableDtypes(modelId, {
-        revision: model.revision,
-      }).catch(() => ['q4f16', 'q4', 'q8', 'int8']);
-      const variants = dtypes.length ? dtypes : [null];
+      const cleanupTargets = [
+        {
+          id: modelId,
+          revision: model.revision,
+          dtypes: await getAvailableDtypes(modelId, {
+            revision: model.revision,
+          }).catch(() => ['q4f16', 'q4', 'q8', 'int8']),
+        },
+        ...LEGACY_LLM_MODELS,
+      ];
       const results = [];
-      for (const dtype of variants) {
-        results.push(await ModelRegistry.clear_pipeline_cache(
-          'text-generation',
-          modelId,
-          { ...(dtype ? { dtype } : {}), revision: model.revision }
-        ));
+      for (const target of cleanupTargets) {
+        const variants = target.dtypes?.length ? target.dtypes : [null];
+        for (const dtype of variants) {
+          results.push({
+            modelId: target.id,
+            result: await ModelRegistry.clear_pipeline_cache(
+              'text-generation',
+              target.id,
+              { ...(dtype ? { dtype } : {}), revision: target.revision }
+            ),
+          });
+        }
       }
 
       send(requestId, {
         type: 'cache-removed',
         result: {
+          modelsProcessed: cleanupTargets.length,
           variants: results.length,
           filesDeleted: results.reduce(
-            (sum, item) => sum + (item.filesDeleted || 0),
+            (sum, item) => sum + (item.result.filesDeleted || 0),
             0
           ),
           details: results,
