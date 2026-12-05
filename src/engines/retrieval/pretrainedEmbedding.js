@@ -17,10 +17,7 @@ async function getTransformers() {
 const PRETRAINED_EMBEDDING_MODEL =
   'onnx-community/granite-embedding-97m-multilingual-r2-ONNX';
 const PRETRAINED_EMBEDDING_DTYPE = 'q8';
-import {
-  PRETRAINED_EMBEDDING_DIMENSIONS,
-  PRETRAINED_EMBEDDING_VERSION,
-} from './pretrainedEmbeddingMath.js';
+import { PRETRAINED_EMBEDDING_DIMENSIONS } from './pretrainedEmbeddingMath.js';
 export {
   PRETRAINED_EMBEDDING_DIMENSIONS,
   PRETRAINED_EMBEDDING_VERSION,
