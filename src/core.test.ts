@@ -20,7 +20,7 @@ import { installKnowledgePack, parseKnowledgePackJsonl, sha256Hex } from './feat
 import { createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, commitStagedKnowledgeRestore, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores } from './infrastructure/backup/knowledgeBackup.js';
 import { getAllCustomKnowledge, getCustomKnowledgeCount, getCustomKnowledgePage, initializeCustomKnowledgeRepository, replaceAllCustomKnowledge, createLearnedKnowledgeReviewProposal, getAllLearnedKnowledge, getLearnedKnowledgeCount, getLearnedKnowledgePage, getLearnedKnowledgeVersions, getPendingLearnedKnowledgeReviews, initializeLearnedKnowledgeRepository, removeLearnedKnowledgeRecord, replaceAllLearnedKnowledge, resolveLearnedKnowledgeReview, saveLearnedKnowledgeRecord } from './infrastructure/database/repositories.js';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.js';
-import { createLegacyKnowledgeWriteTransaction } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
+import { acquireLegacyKnowledgeWriteBarrier, createLegacyKnowledgeWriteTransaction, getLegacyKnowledgeWriteRevision, releaseLegacyKnowledgeWriteBarrier } from './infrastructure/database/legacyKnowledgeWriteBarrier.js';
 import { initializeDemi } from './app/bootstrap/useDemiBootstrap.js';
 
 test('stops bootstrap immediately when its AbortSignal is already cancelled', async () => {
@@ -1195,6 +1195,32 @@ test('upgrades an existing version-one index without losing knowledge', async ()
   assert.equal(versions.length, 1);
   assert.equal(versions[0].versionId, 'baseline-v11');
   assert.equal(versions[0].content.answer, 'Không bị mất sau khi nâng cấp.');
+});
+
+test('legacy mutation APIs respect the durable write barrier and advance the source revision', async () => {
+  const database = await openKnowledgeDatabase();
+  const barrier = await acquireLegacyKnowledgeWriteBarrier(database);
+  try {
+    await assert.rejects(
+      putKnowledgeRecord({
+        id: 'blocked-by-migration',
+        question: 'Không được ghi khi migration đang chạy',
+        answer: 'Ghi phải bị chặn.',
+      }, { source: 'learned' }),
+      /writes are paused/i,
+    );
+  } finally {
+    await releaseLegacyKnowledgeWriteBarrier(database, barrier);
+  }
+
+  const before = await getLegacyKnowledgeWriteRevision(database);
+  await putKnowledgeRecord({
+    id: 'revision-tracked-write',
+    question: 'Ghi legacy sau migration',
+    answer: 'Revision phải tăng cùng transaction.',
+  }, { source: 'learned' });
+  const after = await getLegacyKnowledgeWriteRevision(database);
+  assert.equal(after, before + 1);
 });
 
 test('keeps previous knowledge versions when a record is updated or deleted', async () => {
