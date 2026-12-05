@@ -10,7 +10,7 @@
     "clean": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\"",
     "lint": "eslint src scripts --ext .js,.jsx,.mjs",
     "typecheck": "node node_modules/typescript-7/bin/tsc --noEmit",
-    "test": "node scripts/run-tests.mjs",
+    "test": "node --input-type=module -e \"import { spawn } from 'node:child_process'; const tasks = [{ name: 'Node tests', args: ['--experimental-strip-types', '--test', 'src/**/*.test.ts', 'scripts/**/*.test.mjs'] }, { name: 'UI tests', args: ['node_modules/vitest/vitest.mjs', 'run', '--config', 'vite.config.ts'] }]; const results = await Promise.all(tasks.map(({ name, args }) => new Promise(resolve => { console.log('\\n▶ ' + name); const child = spawn(process.execPath, args, { stdio: 'inherit', env: process.env, windowsHide: true }); child.once('error', error => { console.error(name + ': ' + error.message); resolve(1); }); child.once('close', code => resolve(code ?? 1)); }))); process.exitCode = results.some(code => code !== 0) ? 1 : 0;\"",
     "check": "npm test && npm run lint && npm run typecheck && npm run clean && npm run build",
     "knowledge:pack": "node scripts/build-knowledge-pack.mjs",
     "benchmark:knowledge": "node scripts/benchmark-knowledge.mjs --browser",
