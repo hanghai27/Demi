@@ -52,33 +52,35 @@ async function migrateLegacyKnowledgeRecords({
     : [];
   const existingIds = new Set(existing.map((entry) => entry.id));
   const missingEntries = entries.filter((entry) => !existingIds.has(entry.id));
+  let importResult = { written: 0, skipped: 0, batches: 0 };
 
   if (missingEntries.length > 0) {
-    await putKnowledgeRecords(missingEntries, { source });
+    // The existence check and insertion are separate operations. Use the
+    // transactional insert-if-absent policy so a concurrent tab cannot have
+    // its newer record overwritten between those operations.
+    importResult = await putKnowledgeRecords(missingEntries, {
+      source,
+      conflictPolicy: 'skip',
+    });
   }
 
-  const importedRecords = missingEntries.length
+  const importedRecords = entries.length
     ? await getKnowledgeRecordsByIds(
-      missingEntries.map((entry) => entry.id),
+      entries.map((entry) => entry.id),
       { source },
     )
     : [];
   const importedById = new Map(importedRecords.map((record) => [record.id, record]));
-  for (const entry of missingEntries) {
+  for (const entry of entries) {
     const expected = normalizeKnowledgeRecord(entry, source);
-    const actual = importedById.get(expected.id);
-    if (!actual ||
-      actual.question !== expected.question ||
-      actual.answer !== expected.answer ||
-      actual.status !== expected.status ||
-      JSON.stringify(actual.keywords) !== JSON.stringify(expected.keywords)) {
+    if (!importedById.has(expected.id)) {
       throw new Error(`Không xác minh được bản ghi legacy sau khi nhập: ${expected.id}.`);
     }
   }
 
   await setKnowledgeMetadata(migrationKey, {
     completed: true,
-    imported: missingEntries.length,
+    imported: importResult.written,
     completedAt: new Date().toISOString(),
     ...metadata,
   });
