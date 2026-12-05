@@ -478,12 +478,20 @@ async function addCachedPretrainedEmbeddingsInBatches(records, batchSize = 16) {
 export async function putKnowledgeRecords(records, {
   source = 'pack',
   batchSize = KNOWLEDGE_BATCH_SIZE,
+  conflictPolicy = 'replace',
+  onProgress,
 } = {}) {
   if (!Array.isArray(records)) {
     throw new TypeError('Danh sách kiến thức phải là một mảng.');
   }
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2000) {
     throw new RangeError('batchSize phải nằm trong khoảng 1–2.000.');
+  }
+  if (!['replace', 'skip'].includes(conflictPolicy)) {
+    throw new Error('conflictPolicy phải là "replace" hoặc "skip".');
+  }
+  if (onProgress !== undefined && typeof onProgress !== 'function') {
+    throw new TypeError('onProgress phải là một hàm.');
   }
 
   const normalized = records.map((record) => normalizeKnowledgeRecord(record, source));
@@ -498,6 +506,8 @@ export async function putKnowledgeRecords(records, {
   const database = await openKnowledgeDatabase();
   const pretrainedMetadata = await getPretrainedEmbeddingMetadata();
   let written = 0;
+  let skipped = 0;
+  let batches = 0;
 
   for (let offset = 0; offset < normalized.length; offset += batchSize) {
     const batch = normalized.slice(offset, offset + batchSize);
@@ -505,12 +515,47 @@ export async function putKnowledgeRecords(records, {
     const transaction = createLegacyKnowledgeWriteTransaction(database, [KNOWLEDGE_STORE]);
     const completed = transactionResult(transaction);
     const store = transaction.objectStore(KNOWLEDGE_STORE);
-    for (const record of batch) store.put(record);
+    let batchWritten = 0;
+    let batchSkipped = 0;
+
+    if (conflictPolicy === 'replace') {
+      for (const record of batch) {
+        const request = store.put(record);
+        request.onsuccess = () => { batchWritten += 1; };
+        request.onerror = () => transaction.abort();
+      }
+    } else {
+      for (const record of batch) {
+        const lookup = store.get([record.source, record.id]);
+        lookup.onsuccess = () => {
+          if (lookup.result) {
+            batchSkipped += 1;
+            return;
+          }
+          const write = store.add(record);
+          write.onsuccess = () => { batchWritten += 1; };
+          write.onerror = () => transaction.abort();
+        };
+        lookup.onerror = () => transaction.abort();
+      }
+    }
+
     await completed;
-    written += batch.length;
+    written += batchWritten;
+    skipped += batchSkipped;
+    batches += 1;
+    if (typeof onProgress === 'function') {
+      await onProgress({
+        written,
+        skipped,
+        total: normalized.length,
+        batchesCompleted: batches,
+        nextOffset: offset + batch.length,
+      });
+    }
   }
 
-  return { written, batches: Math.ceil(written / batchSize) };
+  return { written, skipped, batches };
 }
 
 export async function getKnowledgeRecordsByIds(ids, { source = 'learned' } = {}) {
