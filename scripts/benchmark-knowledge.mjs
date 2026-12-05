@@ -1056,6 +1056,30 @@ try {
       corruptRejected = true;
     }
     if (!corruptRejected) throw new Error('Corrupted streaming backup was accepted.');
+
+    // Simulate quota exhaustion at the staging boundary. The partially received
+    // restore must be discarded and the active generation must remain unchanged.
+    const originalAdd = globalThis.IDBObjectStore.prototype.add;
+    let quotaInjected = false;
+    globalThis.IDBObjectStore.prototype.add = function (...args) {
+      if (this.name === databaseModule.KNOWLEDGE_RESTORE_STAGING_STORE && !quotaInjected) {
+        quotaInjected = true;
+        throw new DOMException('Synthetic IndexedDB quota exhaustion.', 'QuotaExceededError');
+      }
+      return originalAdd.apply(this, args);
+    };
+    let quotaRejected = false;
+    try {
+      await streamModule.stageKnowledgeRestore(backupBlob, { batchSize: 1 });
+    } catch (error) {
+      quotaRejected = error?.name === 'QuotaExceededError';
+    } finally {
+      globalThis.IDBObjectStore.prototype.add = originalAdd;
+    }
+    if (!quotaInjected || !quotaRejected) {
+      throw new Error('Quota exhaustion was not surfaced by streaming restore staging.');
+    }
+
     const afterCorruptTx = upgradedDatabase.transaction(databaseModule.KNOWLEDGE_RESTORE_STAGING_STORE, 'readonly');
     const afterCorruptDone = databaseModule.transactionResult(afterCorruptTx);
     const stagedAfterCorrupt = await databaseModule.requestResult(
@@ -1115,6 +1139,7 @@ try {
       fullRecordHistoryReviewParityBeforeAndAfterRestore: true,
       streamingGenerationRestoreCommitted: true,
       corruptedBackupRejectedAndStagingCleaned: true,
+      quotaFailureSurfaced: true,
       abandonedRestoreRecovered: true,
     };
   });
