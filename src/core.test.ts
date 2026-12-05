@@ -64,7 +64,6 @@ test('keeps generation routing active when startup recovery cannot roll back saf
       },
     });
     await transactionResult(transaction);
-    database.close();
 
     await assert.rejects(
       initializeDemi({
