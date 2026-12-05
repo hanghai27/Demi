@@ -1047,7 +1047,7 @@ try {
 
     // Corrupt chunk data must be rejected before activation and leave no staged rows.
     const backupText = await backupBlob.text();
-    const parsedChunk = backupText.split('\\n').find((line) => line.includes('"type":"chunk"'));
+    const parsedChunk = backupText.split('\n').find((line) => line.includes('"type":"chunk"'));
     if (!parsedChunk) throw new Error('Generated streaming backup did not contain a chunk.');
     const corruptText = backupText.replace(parsedChunk, parsedChunk.replace(/"checksum":"[a-f0-9]{64}"/, '"checksum":"' + '0'.repeat(64) + '"'));
     let corruptRejected = false;
