@@ -165,6 +165,7 @@ type GenerationIndexRows = Record<string, GenerationIndexPosting[]>;
 export interface KnowledgeSearchResult {
   record: GenerationKnowledgeRecord;
   score: number;
+  retrievalBackend?: 'usearch-hnsw' | 'sqlite-posting';
 }
 
 interface GenerationWriteProgress {
@@ -563,6 +564,18 @@ export const GENERATION_INDEX_STORES = INDEX_FIELDS;
 // readers, writers, and restore transactions remain authoritative until parity
 // and Chromium recovery tests pass.
 export const pretrainedUsearchIndexCache = new Map<string, PretrainedUsearchCacheEntry>();
+
+function disposePretrainedUsearchIndexCache(generationId?: string) {
+  for (const [key, cached] of pretrainedUsearchIndexCache) {
+    if (generationId && cached.generationId !== generationId) continue;
+    pretrainedUsearchIndexCache.delete(key);
+    try {
+      cached.index.dispose();
+    } catch {
+      // The database state is authoritative; stale native cache is discarded.
+    }
+  }
+}
 
 
 
@@ -1765,6 +1778,7 @@ function sqliteDeleteGeneration(db: SqliteDatabase, generationId: string): boole
     db.exec(`DELETE FROM knowledge_generations WHERE generationId = '${literal}'`);
     sqliteDeleteMetadataValue(db, `${GENERATION_CLEANUP_PREFIX}${generationId}`);
   });
+  disposePretrainedUsearchIndexCache(generationId);
   return true;
 }
 
@@ -2633,6 +2647,34 @@ export function sqliteSearchPretrainedVectors(
     typeof minScore !== 'number' || minScore < -1 || minScore > 1) {
     throw new RangeError('Invalid generation pretrained vector search parameters.');
   }
+  const cachedUsearch = pretrainedUsearchIndexCache.get(`sqlite:${generationId}`);
+  if (cachedUsearch?.generationId === generationId && cachedUsearch.indexed > 0) {
+    try {
+      const matches = cachedUsearch.index.search(queryVector, Math.min(candidateLimit, 1000));
+      const idsBySource = new Map<string, string[]>();
+      for (const match of matches) {
+        const identity = cachedUsearch.keyToRecord.get(match.key);
+        if (!identity || (source !== null && identity.source !== source)) continue;
+        const ids = idsBySource.get(identity.source) || [];
+        ids.push(identity.id);
+        idsBySource.set(identity.source, ids);
+      }
+      const candidates = [...idsBySource].flatMap(([candidateSource, ids]) =>
+        sqliteGetRecordsByIds(db, generationId, ids, { source: candidateSource })
+      ).filter((record) => record.pretrainedEmbedding instanceof Int8Array);
+      if (candidates.length) {
+        return rankVectorMatches(
+          candidates,
+          (record) => cosineQuantizedEmbedding(record.pretrainedEmbedding as Int8Array, queryVector),
+          { limit: Math.max(limit, candidateLimit), minScore },
+        ).slice(0, limit).map((result) => ({ ...result, retrievalBackend: 'usearch-hnsw' as const }));
+      }
+    } catch (error) {
+      console.warn('Demi: USearch HNSW query failed; falling back to SQLite vector postings.', error);
+      disposePretrainedUsearchIndexCache(generationId);
+    }
+  }
+
   const vectorKeys = pretrainedEmbeddingKeys(queryVector);
   if (!vectorKeys.length) return [];
   const candidates = sqliteQueryVectorPostingCandidates(db, generationId, {
@@ -2647,7 +2689,7 @@ export function sqliteSearchPretrainedVectors(
     candidates,
     (record) => cosineQuantizedEmbedding(record.pretrainedEmbedding as Int8Array, queryVector),
     { limit: Math.max(limit, candidateLimit), minScore },
-  ).slice(0, limit);
+  ).slice(0, limit).map((result) => ({ ...result, retrievalBackend: 'sqlite-posting' as const }));
 }
 
 /** [SQLITE] Pretrained vector search by text query — mirrors searchPretrainedKnowledgeVectors. */
@@ -2923,6 +2965,7 @@ function createSqliteRecordWriter(db: SqliteDatabase, generationId: string): Sql
 
   return {
     upsert(record) {
+      disposePretrainedUsearchIndexCache(generationId);
       const embedding = record.pretrainedEmbedding;
       insertRecord.bind([
         generationId,
@@ -2959,6 +3002,7 @@ function createSqliteRecordWriter(db: SqliteDatabase, generationId: string): Sql
       }
     },
     remove(source, recordId) {
+      disposePretrainedUsearchIndexCache(generationId);
       deleteRecordRow.bind([generationId, source, recordId]);
       deleteRecordRow.step();
       deleteRecordRow.reset();
@@ -3590,9 +3634,7 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
     throw new Error('Knowledge writes are paused for a generation migration.');
   }
   const usearchCacheKey = `sqlite:${generationId}`;
-  const previousUsearch = pretrainedUsearchIndexCache.get(usearchCacheKey);
-  previousUsearch?.index.dispose();
-  pretrainedUsearchIndexCache.delete(usearchCacheKey);
+  disposePretrainedUsearchIndexCache(generationId);
   let usearchIndex: UsearchVectorIndex | null = null;
   let usearchError: string | undefined;
   let usearchKey = 1;
@@ -3704,10 +3746,7 @@ export async function sqliteClearPretrainedEmbeddingIndex(
   if (isWriteBarrierActive(barrier)) {
     throw new Error('Knowledge writes are paused for a generation migration.');
   }
-  const usearchCacheKey = `sqlite:${generationId}`;
-  const cachedUsearch = pretrainedUsearchIndexCache.get(usearchCacheKey);
-  cachedUsearch?.index.dispose();
-  pretrainedUsearchIndexCache.delete(usearchCacheKey);
+  disposePretrainedUsearchIndexCache(generationId);
   const total = sqliteCountRecords(db, generationId);
   sqliteSetMetadataValue(db, 'pretrained-embedding-v1', { ready: false, indexed: 0 });
   let processed = 0;
@@ -3835,16 +3874,8 @@ export function sqlitePurgeAllData(db: SqliteDatabase) {
   });
 
   // The in-memory HNSW indexes are generation-scoped snapshots. Purging the
-  // SQLite rows must invalidate every snapshot as well, or a later generation
-  // reusing an ID could retrieve records that no longer exist.
-  for (const [key, cached] of pretrainedUsearchIndexCache) {
-    pretrainedUsearchIndexCache.delete(key);
-    try {
-      cached.index.dispose();
-    } catch {
-      // The database purge is authoritative; a stale native cache is discarded.
-    }
-  }
+  // SQLite rows must invalidate every snapshot as well.
+  disposePretrainedUsearchIndexCache();
 }
 
 // ============================ [SQLITE] Restore staging & building-generation lifecycle ============================
