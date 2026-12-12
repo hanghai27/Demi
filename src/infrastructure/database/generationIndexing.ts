@@ -2702,7 +2702,7 @@ export async function sqliteSearchPretrainedKnowledgeVectors(
   const metadata = sqliteGetMetadataValue(db, 'pretrained-embedding-v1') as PretrainedEmbeddingMetadata | null;
   if (!metadata?.ready) return null;
   const [queryVector] = (await embedTextsPretrained([query])) || [];
-  if (!queryVector) return null;
+  if (!queryVector) throw new Error('Pretrained embedding model returned no query vector.');
   return sqliteSearchPretrainedVectors(db, generationId, queryVector, options);
 }
 
