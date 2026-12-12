@@ -3578,6 +3578,7 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
     total: number;
     skipped: number;
     usearchIndexed: number;
+    usearchError?: string;
   }> {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 128) {
     throw new RangeError('batchSize must be between 1 and 128.');
@@ -3593,11 +3594,13 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
   previousUsearch?.index.dispose();
   pretrainedUsearchIndexCache.delete(usearchCacheKey);
   let usearchIndex: UsearchVectorIndex | null = null;
+  let usearchError: string | undefined;
   let usearchKey = 1;
   const usearchKeyToRecord = new Map<number, { id: string; source: string }>();
   try {
     usearchIndex = await UsearchVectorIndex.create(PRETRAINED_EMBEDDING_DIMENSIONS);
   } catch (error) {
+    usearchError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
     // USearch is an acceleration layer; the persisted posting index remains the fallback.
     console.warn('Demi: USearch WASM unavailable during embedding rebuild; keeping SQLite vector postings.', error);
   }
@@ -3606,6 +3609,7 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
     try {
       usearchIndex.reserve(total);
     } catch (error) {
+      usearchError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
       console.warn('Demi: USearch capacity reservation failed; keeping SQLite vector postings.', error);
       usearchIndex.dispose();
       usearchIndex = null;
@@ -3656,6 +3660,7 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
             usearchIndex.add(key, item.vector);
             usearchKeyToRecord.set(key, { id: item.snapshot.id, source: item.snapshot.source });
           } catch (error) {
+            usearchError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
             console.warn('Demi: USearch HNSW insertion failed; using SQLite vector postings.', error);
             usearchIndex.dispose();
             usearchIndex = null;
@@ -3679,7 +3684,7 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
   } else {
     usearchIndex?.dispose();
   }
-  return { processed, total, skipped, usearchIndexed: usearchIndex?.size || 0 };
+  return { processed, total, skipped, usearchIndexed: usearchIndex?.size || 0, ...(usearchError ? { usearchError } : {}) };
 }
 
 /** [SQLITE] Mirror of clearPretrainedEmbeddingIndex. */
