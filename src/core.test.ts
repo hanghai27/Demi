@@ -70,7 +70,7 @@ import { createFullBackup, LEARNED_KEY, parseFullBackup, CHAT_STORAGE_KEY, CUSTO
 import { createKnowledgeController, createVerifiedKnowledgeExport, installKnowledgePack, parseKnowledgePackJsonl, prepareVerifiedExportReport, resolveVerifiedExportReport, sha256Hex, verifyKnowledgeExportResolution } from './features/knowledge/knowledgePack.ts';
 import { commitStagedKnowledgeRestore, createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, exportFullBackup, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores, restoreFullBackupData, restoreKnowledgeStreamToGeneration } from './infrastructure/backup/knowledgeBackup.ts';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.ts';
-import { acquireLegacyKnowledgeWriteBarrier, GENERATION_CUTOVER_KEY, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, releaseLegacyKnowledgeWriteBarrier, renewLegacyKnowledgeWriteBarrier, initSqliteKnowledgeDb, sqliteActiveGenerationId, sqliteSetMetadataValue, sqliteGetMetadataValue, sqliteStageRestoreBatch, sqliteCountStagedRestore, sqliteCreateBuildingGeneration, sqliteMarkGenerationReady, sqliteGetGenerationManifest, sqliteDeleteGenerationById, putKnowledgeRecordsSqlite, type SqliteDatabase } from './infrastructure/database/generationIndexing.ts';
+import { acquireLegacyKnowledgeWriteBarrier, GENERATION_CUTOVER_KEY, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, releaseLegacyKnowledgeWriteBarrier, renewLegacyKnowledgeWriteBarrier, initSqliteKnowledgeDb, sqliteActiveGenerationId, sqliteSetMetadataValue, sqliteGetMetadataValue, sqliteStageRestoreBatch, sqliteCountStagedRestore, sqliteCreateBuildingGeneration, sqliteMarkGenerationReady, sqliteGetGenerationManifest, sqliteDeleteGenerationById, putKnowledgeRecordsSqlite, sqlitePutRecordsToGeneration, type SqliteDatabase } from './infrastructure/database/generationIndexing.ts';
 
 type StubSearchClient = Awaited<ReturnType<typeof createKnowledgeSearchClient>>;
 type ReviewStateRecord = { conflicts: Array<Record<string, unknown>>; verifiedData?: unknown; [key: string]: unknown };
@@ -3796,6 +3796,36 @@ test('generation normalization preserves v13 pack identity and trimmed aliases',
   assert.deepEqual(normalized.keywords, ['keyword']);
   assert.equal(normalized.status, 'approved');
   assert.equal(normalized.trustLevel, 'curated');
+});
+
+test('sqlite generation writes reject duplicate IDs even when records are prenormalized', async () => {
+  await deleteKnowledgeDatabase();
+  const db = await initSqliteKnowledgeDb();
+  const generationId = 'generation-prenormalized-duplicates';
+  try {
+    sqliteCreateBuildingGeneration(db, { generationId });
+    const record = {
+      id: 'duplicate-prenormalized',
+      source: 'learned',
+      question: 'Câu hỏi gốc',
+      answer: 'Câu trả lời gốc',
+      vectorKeys: ['cau', 'hoi'],
+      normalizedQuestion: 'cau hoi goc',
+      normalizedAliases: [],
+      tokens: ['cau', 'hoi'],
+      status: 'approved',
+    };
+    await assert.rejects(
+      sqlitePutRecordsToGeneration(db, generationId, [
+        record,
+        { ...record, answer: 'Câu trả lời khác' },
+      ], { prenormalized: true }),
+      /Duplicate record identity in generation batch/,
+    );
+    assert.equal(sqliteGetGenerationManifest(db, generationId)?.recordCount, 0);
+  } finally {
+    await deleteKnowledgeDatabase();
+  }
 });
 
 test('builds unique deterministic postings for every generation index', () => {
