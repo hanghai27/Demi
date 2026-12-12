@@ -3801,7 +3801,7 @@ test('generation normalization preserves v13 pack identity and trimmed aliases',
 test('sqlite generation writes reject duplicate IDs even when records are prenormalized', async () => {
   await deleteKnowledgeDatabase();
   const db = await initSqliteKnowledgeDb();
-  assert.ok(db, 'SQLite knowledge store must initialize for the duplicate-ID regression test');
+  if (!db) throw new Error('SQLite knowledge store must initialize for the duplicate-ID regression test.');
   const generationId = 'generation-prenormalized-duplicates';
   try {
     sqliteCreateBuildingGeneration(db, { generationId });
