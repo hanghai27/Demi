@@ -11,13 +11,32 @@ import demiKnowledgeData from './data/demi-knowledge.json' with {
 };
 import { calculateCharacterSimilarity, calculateLevenshtein, calculateSimilarity, extractCharacterNgrams, findBestAnswer, prepareComparableText, scorePreparedPair } from './engines/retrieval/chatbotEngine.ts';
 import { findNearDuplicateKnowledge, learnFromCommand, parseLearnCommandPayload } from './engines/learning/learningEngine.ts';
-import { buildMessageCitations, createChatController, createMessageId, createChatOrchestrator, formatMessageTime, getNextStreamIndex, HELP_COMMAND_MESSAGE, initializeDemi, parseSlashCommand, type ChatMessage } from './features/chat/chatRuntime.ts';
-import { areQuestionsEquivalent, canonicalizeValue, computeTextDiff, createKnowledgeSignature, extractKeywords, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, installWasmTextNormalizer, sliceTextHeadSafe, stampVerifiedRecord } from './utils/textNormalization.ts';
+import {
+  buildLLMContext,
+  buildMessageCitations,
+  createChatController,
+  createChatOrchestrator,
+  createMessageId,
+  evaluateAnswerTier,
+  evaluateDirectAnswerCoverage,
+  expandConversationalQuery,
+  formatMessageTime,
+  formatTier1DirectAnswer,
+  getNextStreamIndex,
+  HELP_COMMAND_MESSAGE,
+  initializeDemi,
+  parseSlashCommand,
+  TIER1_DIRECT_THRESHOLD,
+  TIER2_LLM_THRESHOLD,
+  TIER3_INSUFFICIENT_DATA_MESSAGE,
+  type ChatMessage,
+} from './features/chat/chatRuntime.ts';
+import { areQuestionsEquivalent, canonicalizeValue, computeQueryCoverage, computeTextDiff, createKnowledgeSignature, extractDocumentIdentifiers, extractKeywords, foldVietnameseText, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, installWasmTextNormalizer, sliceTextHeadSafe, stampVerifiedRecord, tokenizeDemfText } from './utils/textNormalization.ts';
 import { embedTextOffline, embedTextOfflineInto, cosineSimilarity, getOfflineVectorKeys, OFFLINE_EMBEDDING_DIMENSIONS } from './engines/retrieval/embeddingEngine.ts';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/embeddingEngine.ts';
 import { selectTopVectorKeys } from './engines/retrieval/embeddingEngine.ts';
 import { DEMF_MAGIC, DEMF_VERSION, FlatKnowledgeIndexBuffer } from './infrastructure/workers/knowledgeSearch.worker.ts';
-import { buildAlternatingChatMessages, normalizeConversationHistory } from './engines/llm/modelCatalog.ts';
+import { buildAlternatingChatMessages, LLM_SYSTEM_PROMPT, normalizeConversationHistory } from './engines/llm/modelCatalog.ts';
 import {
   clearPretrainedEmbeddingIndex,
   countKnowledgeRecords,
@@ -1073,23 +1092,56 @@ test('falls back from worker to lexical search and then to bundled knowledge', a
   assert.deepEqual(errors, ['worker failure', 'database failure']);
 });
 
-test('uses the LLM only for loaded models and eligible retrieval results', () => {
+test('uses the LLM strictly for Tier 2 (0.55 <= S < 0.85) or coverage-demoted entries and blocks Tier 3 hallucination', () => {
   const orchestrator = createChatOrchestrator({
     getSearchClient: () => null,
     isIndexReady: () => false,
     getBundledKnowledge: () => [],
   });
 
-  assert.equal(orchestrator.shouldUseLLM({ status: 'unknown', answer: '', question: '' }, 'loaded'), true);
+  // Tầng 3 (S < 0.55 / unknown): MUST NOT call LLM even when loaded
+  assert.equal(orchestrator.shouldUseLLM({ status: 'unknown', answer: '', question: '', score: 0.2 }, 'loaded'), false);
   assert.equal(orchestrator.shouldUseLLM({ status: 'unknown', answer: '', question: '' }, 'not-loaded'), false);
-  assert.equal(orchestrator.shouldUseLLM({ status: 'ambiguous', answer: '', question: '' }, 'loaded'), false);
+  assert.equal(orchestrator.shouldUseLLM({
+    status: 'ambiguous',
+    answer: 'Gần khớp',
+    question: 'abc',
+    score: 0.54,
+    entry: { question: 'abc', answer: 'Gần khớp', source: 'bundled' },
+  }, 'loaded', 'abc'), false);
+
+  // Tầng 2 (0.55 <= S < 0.85): MUST use LLM when loaded, NEVER when not-loaded
+  assert.equal(orchestrator.shouldUseLLM({
+    status: 'ambiguous',
+    answer: 'Trung bình',
+    question: 'Luật giao thông',
+    score: 0.68,
+    entry: { question: 'Luật giao thông', answer: 'Trung bình', source: 'bundled' },
+  }, 'loaded', 'Luật giao thông'), true);
   assert.equal(orchestrator.shouldUseLLM({
     status: 'matched',
-    answer: '',
-    question: '',
+    answer: 'Đáp án mẫu',
+    question: 'Đáp án mẫu',
     score: 0.8,
-    entry: { category: 'general' },
-  }, 'loaded'), true);
+    entry: { question: 'Đáp án mẫu', answer: 'Đáp án mẫu', category: 'general', source: 'bundled' },
+  }, 'loaded', 'Đáp án mẫu'), true);
+  assert.equal(orchestrator.shouldUseLLM({
+    status: 'ambiguous',
+    answer: 'Trung bình',
+    question: 'Luật giao thông',
+    score: 0.68,
+    entry: { question: 'Luật giao thông', answer: 'Trung bình', source: 'bundled' },
+  }, 'not-loaded', 'Luật giao thông'), false);
+
+  // Tầng 1 (S >= 0.85 with valid source and full coverage): MUST answer directly without LLM
+  assert.equal(orchestrator.shouldUseLLM({
+    status: 'matched',
+    answer: 'Đáp án chính xác',
+    question: 'DEMF v2 là gì?',
+    score: 0.92,
+    questionCoverage: 1,
+    entry: { question: 'DEMF v2 là gì?', answer: 'Đáp án chính xác', source: 'learned' },
+  }, 'loaded', 'DEMF v2 là gì?'), false);
 });
 
 test('createChatController executes /clear without ghost user messages and guards unknown commands', () => {
@@ -6695,4 +6747,397 @@ describe('FlatKnowledgeIndexBuffer (DEMF v2) RAM index', () => {
     assert.equal(index.utf8Blob.byteLength, 256);
   });
 });
+
+describe('Hybrid Search, Global BM25, 3-Tier Accuracy, and Conversational Expansion (Mốc 2-5)', () => {
+  test('1. preserves Vietnamese document identifiers in tokenizer and clamps vector scores safely in [0, 1]', () => {
+    assert.deepEqual(
+      tokenizeDemfText('Theo Điều 15 Nghị định 12/2024/NĐ-CP và mẫu ABC-123, thông tư 05.2023/TT-BTC.'),
+      ['theo', 'điều', '15', 'nghị', 'định', '12/2024/nđ-cp', 'và', 'mẫu', 'abc-123', 'thông', 'tư', '05.2023/tt-btc'],
+    );
+    const idents = extractDocumentIdentifiers('Nghị định 12/2024/NĐ-CP Điều 15 mẫu ABC-123');
+    assert.ok(idents.includes('12/2024/nđ-cp'));
+    assert.ok(idents.includes('12/2024/nd-cp'));
+    assert.ok(idents.includes('điều 15'));
+    assert.ok(idents.includes('dieu 15'));
+    assert.ok(idents.includes('abc-123'));
+    assert.equal(foldVietnameseText('Điều 15 NĐ-CP'), 'dieu 15 nd-cp');
+
+    const index = new FlatKnowledgeIndexBuffer();
+    index.upsertRecord({
+      id: 'vec-1',
+      source: 'learned',
+      question: 'Nghị định 12/2024/NĐ-CP',
+      answer: 'Quy định chi tiết mức phạt hành chính.',
+      status: 'approved',
+    });
+
+    const negVec = embedTextOffline('Nghị định 12/2024/NĐ-CP', OFFLINE_EMBEDDING_DIMENSIONS).map((x) => -x);
+    const negHits = index.searchTopK(negVec, { limit: 1, minScore: -1 });
+    assert.equal(negHits.length, 1);
+    assert.ok(Number.isFinite(negHits[0].score));
+    assert.ok(negHits[0].score >= 0 && negHits[0].score <= 1);
+  });
+
+  test('2. maintains global BM25 corpus stats (tokenCount, totalTokens, dfMap, avgDocLen) across upsert, delete, and compact', () => {
+    const index = new FlatKnowledgeIndexBuffer({ initialSlotCapacity: 16, initialBlobCapacity: 512 });
+    const s0 = index.upsertRecord({
+      id: 'bm-short',
+      source: 'learned',
+      question: 'Thuế đặc thù ZQX-900',
+      answer: 'Áp dụng mức thuế ZQX-900 ưu đãi.',
+      status: 'approved',
+    });
+    const s1 = index.upsertRecord({
+      id: 'bm-long',
+      source: 'learned',
+      question: 'Thuế phổ thông',
+      answer: 'Quy định chung về thuế '.repeat(25) + 'ZQX-900',
+      status: 'approved',
+    });
+    for (let i = 0; i < 8; i += 1) {
+      index.upsertRecord({
+        id: `bm-common-${i}`,
+        source: 'learned',
+        question: `Hướng dẫn thuế số ${i}`,
+        answer: 'Nội dung tham khảo về thuế trong kỳ.',
+        status: 'approved',
+      });
+    }
+
+    assert.equal(index.count, 10);
+    assert.equal(index.getTokenCountForSlot(s0), tokenizeDemfText('Thuế đặc thù ZQX-900 Áp dụng mức thuế ZQX-900 ưu đãi.').length);
+    assert.equal(index.dfMap.get('thuế'), 10);
+    assert.equal(index.dfMap.get('zqx-900'), 2);
+    assert.ok(index.totalTokens > 0);
+    assert.ok(Math.abs(index.avgDocLen - index.totalTokens / 10) < 1e-9);
+
+    // Rare term + shorter document length yields strictly higher BM25 / lexical score than bloated doc
+    const hits = index.searchTopK('thuế ZQX-900', { limit: 5, minScore: -1 });
+    const shortHit = hits.find((item) => item.record.id === 'bm-short')!;
+    const longHit = hits.find((item) => item.record.id === 'bm-long')!;
+    assert.ok(shortHit && longHit);
+    assert.ok((shortHit.bm25Raw ?? 0) > (longHit.bm25Raw ?? 0));
+    assert.ok((shortHit.lexicalScore ?? 0) > (longHit.lexicalScore ?? 0));
+    assert.ok((shortHit.lexicalScore ?? 0) < 1 && (shortHit.lexicalScore ?? 0) > 0);
+    assert.ok(Math.abs((shortHit.lexicalScore ?? 0) - (shortHit.bm25Raw ?? 0) / ((shortHit.bm25Raw ?? 0) + 1.5)) < 1e-9);
+
+    // Verify exact S = 0.7 * V + 0.3 * K
+    const expectedS = 0.7 * (shortHit.vectorScore ?? 0) + 0.3 * (shortHit.lexicalScore ?? 0);
+    assert.ok(Math.abs(shortHit.score - expectedS) < 1e-9);
+
+    // Edit existing record updates totalTokens & dfMap without leaks
+    const prevTokens = index.totalTokens;
+    index.upsertRecord({
+      id: 'bm-short',
+      source: 'learned',
+      question: 'Mã mới KLM-777',
+      answer: 'Chỉ chứa KLM-777.',
+      status: 'approved',
+    });
+    assert.equal(index.dfMap.get('zqx-900'), 1);
+    assert.equal(index.dfMap.get('klm-777'), 1);
+    assert.ok(index.totalTokens < prevTokens);
+
+    // Delete + compact keeps identifierIndex and global stats accurate
+    assert.equal(index.deleteRecord('learned', `bm-common-0`), true);
+    assert.equal(index.deleteRecord('learned', 'bm-long'), true);
+    assert.equal(index.dfMap.get('zqx-900'), undefined);
+    assert.equal(index.count, 8);
+    index.compact();
+    assert.equal(index.slotCount, 8);
+    assert.equal(index.getTokenCountForSlot(0) > 0, true);
+    const afterCompactHit = index.searchTopK('KLM-777', { limit: 1, minScore: -1 });
+    assert.equal(afterCompactHit[0]?.record.id, 'bm-short');
+    assert.equal(s1 >= 0, true);
+  });
+
+  test('3. Stage 1 identifierIndex rescues exact document codes outside Top-30 vector cosine winners', () => {
+    const index = new FlatKnowledgeIndexBuffer({ initialSlotCapacity: 64, initialBlobCapacity: 4096 });
+    const targetSlot = index.upsertRecord({
+      id: 'target-nd12',
+      source: 'custom',
+      question: 'Nghị định 12/2024/NĐ-CP Điều 15',
+      answer: 'Mức phạt hành chính lưu trữ hồ sơ ngân sách.',
+      status: 'approved',
+    });
+
+    // Insert 35 distractors aligned with the query's prose ("quy định xử phạt hành chính")
+    // so target-nd12 falls outside the pure-vector Stage 1 Top-30 pool.
+    for (let i = 0; i < 35; i += 1) {
+      index.upsertRecord({
+        id: `distractor-${100 + i}`,
+        source: 'bundled',
+        question: `Quy định xử phạt hành chính mục ${100 + i}`,
+        answer: `Quy định xử phạt hành chính mục ${100 + i}.`,
+        status: 'approved',
+      });
+    }
+
+    const query = 'Quy định xử phạt hành chính 12/2024/NĐ-CP Điều 15';
+    // Verify pure-vector Top-30 (Float32Array only) misses target-nd12!
+    const queryVec = embedTextOffline(query, OFFLINE_EMBEDDING_DIMENSIONS);
+    const pureVectorTop30 = index.searchTopK(queryVec, { limit: 30, minScore: -1 });
+    assert.equal(pureVectorTop30.some((item) => item.slot === targetSlot), false);
+
+    // Hybrid string query MUST rescue target-nd12 via identifierIndex into Stage 1 and rank it #1 in Stage 2!
+    const rescued = index.searchTopK(query, { limit: 5, minScore: -1 });
+    assert.ok(rescued.some((item) => item.record.id === 'target-nd12'));
+    assert.equal(rescued[0]?.record.id, 'target-nd12');
+    assert.ok((rescued[0]?.matchedIdentifiers?.length ?? 0) >= 1);
+
+    // Also verify ABC-123 rescue
+    index.upsertRecord({
+      id: 'target-abc',
+      source: 'learned',
+      question: 'Quy định xử phạt hành chính ABC-123',
+      answer: 'Biểu mẫu ABC-123 dùng cho kiểm kê cuối năm.',
+      status: 'approved',
+    });
+    const abcRescued = index.searchTopK('Quy định xử phạt hành chính ABC-123', {
+      limit: 3,
+      minScore: -1,
+    });
+    assert.equal(abcRescued[0]?.record.id, 'target-abc');
+  });
+
+  test('4. enforces 3-tier accuracy thresholds including coverage/source validation on Tier 1 and anti-hallucination Tier 3', () => {
+    assert.equal(TIER1_DIRECT_THRESHOLD, 0.85);
+    assert.equal(TIER2_LLM_THRESHOLD, 0.55);
+
+    const validEntry = {
+      id: 'k-1',
+      question: 'Nghị định 12/2024/NĐ-CP quy định điều gì?',
+      answer: 'Quy định xử phạt hành chính trong lĩnh vực thương mại.',
+      source: 'custom',
+      status: 'approved',
+    };
+
+    // Tier 1: S >= 0.85, valid source, sufficient coverage -> verbatim + source, NO LLM
+    const t1 = evaluateAnswerTier(
+      { status: 'matched', answer: validEntry.answer, question: 'Nghị định 12/2024/NĐ-CP quy định điều gì?', score: 0.89, questionCoverage: 1, entry: validEntry },
+      'Nghị định 12/2024/NĐ-CP quy định điều gì?',
+    );
+    assert.equal(t1.tier, 1);
+    assert.equal(t1.directAnswerEligible, true);
+    assert.equal(t1.useLLM, false);
+    assert.equal(
+      formatTier1DirectAnswer(validEntry),
+      'Quy định xử phạt hành chính trong lĩnh vực thương mại.\n\nNguồn: Kho tùy chỉnh',
+    );
+
+    // Tier 1 blocked when long query only matches a small code -> demoted to Tier 2
+    const smallCodeEntry = {
+      id: 'k-code',
+      question: 'ABC-123',
+      answer: 'Mã ABC-123 là ký hiệu lưu trữ.',
+      source: 'learned',
+      status: 'approved',
+    };
+    const longQuery = 'Hãy giải thích toàn bộ quy trình kiểm toán nội bộ giải ngân vốn đầu tư công và quyết toán thuế theo mã ABC-123';
+    assert.equal(evaluateDirectAnswerCoverage(longQuery, smallCodeEntry, undefined, ['abc-123']), false);
+    const demoted = evaluateAnswerTier(
+      { status: 'matched', answer: smallCodeEntry.answer, question: longQuery, score: 0.90, matchedIdentifiers: ['abc-123'], entry: smallCodeEntry },
+      longQuery,
+    );
+    assert.equal(demoted.tier, 2);
+    assert.equal(demoted.directAnswerEligible, false);
+    assert.equal(demoted.useLLM, true);
+    assert.equal(demoted.reason, 'insufficient_coverage');
+
+    // Tier 1 blocked when source is missing/invalid -> demoted to Tier 2
+    const noSourceEval = evaluateAnswerTier(
+      { status: 'matched', answer: 'Nội dung', question: 'abc', score: 0.91, questionCoverage: 1, entry: { id: 'x', question: 'abc', answer: 'Nội dung' } },
+      'abc',
+    );
+    assert.equal(noSourceEval.tier, 2);
+    assert.equal(noSourceEval.reason, 'invalid_source');
+
+    // Tier 2: 0.55 <= S < 0.85 -> LLM synthesis
+    const t2 = evaluateAnswerTier(
+      { status: 'ambiguous', answer: validEntry.answer, question: 'Nghị định 12/2024/NĐ-CP', score: 0.72, entry: validEntry },
+      'Nghị định 12/2024/NĐ-CP',
+    );
+    assert.equal(t2.tier, 2);
+    assert.equal(t2.useLLM, true);
+
+    // Tier 3: S < 0.55 -> NEVER call LLM
+    const t3 = evaluateAnswerTier(
+      { status: 'ambiguous', answer: validEntry.answer, question: 'Không liên quan', score: 0.54, entry: validEntry },
+      'Không liên quan',
+    );
+    assert.equal(t3.tier, 3);
+    assert.equal(t3.useLLM, false);
+    assert.ok(TIER3_INSUFFICIENT_DATA_MESSAGE.includes('/learn'));
+  });
+
+  test('5. Gemma 3 buildAlternatingChatMessages enforces user/assistant alternation, grounded prompt, and Top-3 source labels', () => {
+    const context = buildLLMContext(
+      {
+        status: 'ambiguous',
+        answer: 'Mức phạt tối đa là 10 triệu.',
+        question: 'Mức phạt Điều 15',
+        score: 0.71,
+        entry: { id: 'e1', question: 'Mức phạt Điều 15', answer: 'Mức phạt tối đa là 10 triệu.', source: 'custom' },
+      },
+      [
+        { id: 'e1', generationId: 'g1', question: 'Mức phạt Điều 15', answer: 'Mức phạt tối đa là 10 triệu.', source: 'custom', vectorKeys: [], status: 'approved', score: 0.71 },
+        { id: 'e2', generationId: 'g1', question: 'Thời hạn nộp phạt Điều 15', answer: 'Nộp trong 10 ngày.', source: 'learned', vectorKeys: [], status: 'approved', score: 0.65 },
+        { id: 'e3', generationId: 'g1', question: 'Thẩm quyền xử phạt Điều 15', answer: 'Chủ tịch UBND cấp huyện.', source: 'pack', vectorKeys: [], status: 'approved', score: 0.60 },
+        { id: 'e4', generationId: 'g1', question: 'Bản ghi thứ 4 không lấy', answer: 'Bỏ qua bản ghi thứ 4.', source: 'bundled', vectorKeys: [], status: 'approved', score: 0.50 },
+      ],
+      'Mức phạt Điều 15',
+      { includeSource: true },
+    );
+    assert.equal(context.length, 3);
+    assert.deepEqual(context.map((item) => item.source), ['custom', 'learned', 'pack']);
+
+    const messages = buildAlternatingChatMessages({
+      prompt: 'Tổng hợp mức phạt và thời hạn theo Điều 15',
+      history: [
+        { role: 'user', content: 'Hỏi về Nghị định 12/2024/NĐ-CP' },
+        { role: 'assistant', content: 'Bạn muốn hỏi điều khoản nào?' },
+      ],
+      context,
+    });
+    assert.deepEqual(messages.map((m) => m.role), ['user', 'assistant', 'user']);
+    assert.equal(messages.some((m) => m.role === 'system'), false);
+    assert.ok(messages[0].content.includes(LLM_SYSTEM_PROMPT));
+    assert.ok(messages[0].content.includes('<reference_data>'));
+    assert.ok(messages[0].content.includes('Nguồn dữ liệu: Kho tùy chỉnh'));
+    assert.ok(messages[0].content.includes('Nguồn dữ liệu: Người dùng dạy'));
+    assert.ok(messages[0].content.includes('Nguồn dữ liệu: Gói kiến thức'));
+  });
+
+  test('6. conversational query expansion resolves multi-turn follow-ups while filtering /learn, /help, and greetings without mutating original query', () => {
+    const history: ChatMessage[] = [
+      { id: 'u1', sender: 'user', text: 'Nghị định 12/2024/NĐ-CP xử phạt gì?' },
+      { id: 'b1', sender: 'bot', text: 'Quy định xử phạt hành chính...' },
+      { id: 'u2', sender: 'user', text: '/learn quy trình | bước 1' },
+      { id: 'b2', sender: 'bot', text: 'Đã học xong.' },
+      { id: 'u3', sender: 'user', text: '/help' },
+      { id: 'b3', sender: 'bot', text: HELP_COMMAND_MESSAGE },
+      { id: 'u4', sender: 'user', text: 'Xin chào' },
+      { id: 'b4', sender: 'bot', text: 'Chào bạn!' },
+      { id: 'u5', sender: 'user', text: 'Cảm ơn bạn' },
+      { id: 'b5', sender: 'bot', text: 'Không có gì.' },
+    ];
+
+    const expanded = expandConversationalQuery('vậy mức phạt thế nào?', history);
+    assert.equal(expanded.wasExpanded, true);
+    assert.deepEqual(expanded.contextQuestions, ['Nghị định 12/2024/NĐ-CP xử phạt gì?']);
+    assert.ok(expanded.expandedQuery.includes('Nghị định 12/2024/NĐ-CP xử phạt gì?'));
+    assert.ok(expanded.expandedQuery.includes('vậy mức phạt thế nào?'));
+    assert.equal(expanded.expandedQuery.includes('/learn'), false);
+    assert.equal(expanded.expandedQuery.includes('/help'), false);
+    assert.equal(expanded.expandedQuery.includes('Xin chào'), false);
+    assert.equal(expanded.expandedQuery.includes('Cảm ơn'), false);
+
+    // Multi-hop follow-up: previous turn was itself a follow-up, preserves root subject too
+    const multiHopHistory: ChatMessage[] = [
+      ...history,
+      { id: 'u6', sender: 'user', text: 'vậy mức phạt thế nào?' },
+      { id: 'b6', sender: 'bot', text: 'Mức phạt từ 2 đến 5 triệu.' },
+    ];
+    const multiHop = expandConversationalQuery('còn trường hợp kia?', multiHopHistory);
+    assert.equal(multiHop.wasExpanded, true);
+    assert.deepEqual(multiHop.contextQuestions, [
+      'Nghị định 12/2024/NĐ-CP xử phạt gì?',
+      'vậy mức phạt thế nào?',
+    ]);
+
+    // When no valid prior questions exist, keep original query unchanged
+    const onlyNoise: ChatMessage[] = [
+      { id: 'n1', sender: 'user', text: 'Xin chào Demi' },
+      { id: 'n2', sender: 'user', text: '/help' },
+      { id: 'n3', sender: 'user', text: 'ok' },
+    ];
+    const noContext = expandConversationalQuery('chi tiết hơn đi', onlyNoise);
+    assert.equal(noContext.wasExpanded, false);
+    assert.equal(noContext.expandedQuery, 'chi tiết hơn đi');
+  });
+
+  test('7. controller keeps Tier 3 unknownQuestion unmutated and supports WASM/JS fallback parity', async () => {
+    const retrievedQueries: string[] = [];
+    let messages: ChatMessage[] = [
+      { id: 'u1', sender: 'user', text: 'Chủ đề lượng tử ABC-999' },
+      { id: 'b1', sender: 'bot', text: 'Đã ghi nhận.' },
+    ];
+    const replies: Array<{ text: string; meta: Record<string, unknown> }> = [];
+    let llmCalled = 0;
+
+    const controller = createChatController({
+      setMessages: (updater) => {
+        messages = typeof updater === 'function' ? updater(messages) : updater;
+      },
+      getMessages: () => messages,
+      knowledgeData: { qaData: [] },
+      searchClientRef: {
+        current: {
+          searchDetailed: async (query: string) => {
+            retrievedQueries.push(query);
+            return {
+              result: { status: 'unknown', answer: 'Không rõ', score: 0.25, question: query },
+              candidates: [],
+            };
+          },
+        } as unknown as StubSearchClient,
+      },
+      indexReadyRef: { current: true },
+      clearAllTimers: () => {},
+      setIsTyping: () => {},
+      setIsStreaming: () => {},
+      appendBotReply: () => {},
+      handleLearnCommand: () => {},
+      handleImportButtonClick: () => {},
+      handleExportButtonClick: () => {},
+      clearLLMIdleUnload: () => {},
+      thinkingTimerRef: { current: null },
+      llmState: { status: 'loaded', progress: null, error: '', modelId: '', device: 'wasm', dtype: 'int8', cached: true },
+      llmClientRef: {
+        current: {
+          generate: async () => {
+            llmCalled += 1;
+            return {};
+          },
+        } as unknown as Parameters<typeof createChatController>[0]['llmClientRef']['current'],
+      },
+      setUnknownQuestions: () => {},
+      startTypewriterReply: (text, metadata = {}) => {
+        replies.push({ text, meta: metadata });
+      },
+      scheduleLLMIdleUnload: () => {},
+      beginLLMGeneration: () => 1,
+      activeBotIdRef: { current: null },
+      setLLMState: () => {},
+      isCurrentLLMGeneration: () => true,
+      stopStreamingCleanly: () => {},
+      clearConversation: () => {},
+    });
+
+    controller.handleSendMessage('chi tiết hơn đi');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.equal(llmCalled, 0);
+    assert.equal(retrievedQueries.length, 1);
+    assert.ok(retrievedQueries[0].includes('Chủ đề lượng tử ABC-999'));
+    assert.ok(retrievedQueries[0].includes('chi tiết hơn đi'));
+    // Original user message & unknownQuestion must NOT be overwritten by expandedQuery
+    const appendedUser = messages.find((m) => m.sender === 'user' && m.id !== 'u1');
+    assert.equal(appendedUser?.text, 'chi tiết hơn đi');
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].meta.unknownQuestion, 'chi tiết hơn đi');
+    assert.equal(replies[0].text, TIER3_INSUFFICIENT_DATA_MESSAGE);
+
+    // JS fallback parity check for chatbotEngine & textNormalization when WASM normalizer is null
+    installWasmTextNormalizer(null);
+    assert.equal(normalizeText('Điều 15: 12/2024/NĐ-CP!'), 'điều 15 12 2024 nđ cp');
+    const jsOnlyMatch = findBestAnswer('Điều 15 là gì?', [
+      { id: 'js-1', question: 'Điều 15 là gì?', answer: 'Quy định về hợp đồng.', source: 'learned', status: 'approved' },
+    ]);
+    assert.equal(jsOnlyMatch.status, 'matched');
+    assert.equal(jsOnlyMatch.score, 1);
+    assert.equal(computeQueryCoverage('Điều 15 12/2024/NĐ-CP', 'Điều 15', 'Áp dụng 12/2024/NĐ-CP'), 1);
+  });
+});
+
 

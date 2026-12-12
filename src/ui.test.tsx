@@ -1243,7 +1243,7 @@ describe('WASM thread resolution and chat streaming optimization', () => {
     ]);
   });
 
-  it('batches streamed tokens per animation frame and flushes cleanly upon completion', async () => {
+  it('blocks Tier 3 LLM hallucination and batches Tier 2 streamed tokens per animation frame', async () => {
     const rafQueue: FrameRequestCallback[] = [];
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
       rafQueue.push(cb);
@@ -1263,6 +1263,38 @@ describe('WASM thread resolution and chat streaming optimization', () => {
     const generateMock = vi.fn((_payload, callbacks) => new Promise((resolve) => {
       resolveGenerate = { resolve: resolve as (value?: unknown) => void, callbacks };
     }));
+    const startTypewriterReply = vi.fn();
+    const kbEntry = {
+      id: 'kb-1',
+      question: 'Bảng chữ cái tiếng Anh gồm những chữ nào?',
+      keywords: ['bảng chữ cái', 'tiếng anh'],
+      answer: 'Bảng chữ cái tiếng Anh gồm 26 chữ cái.',
+      source: 'bundled',
+      status: 'approved',
+    };
+    const searchDetailedMock = vi.fn(async (query: string) => {
+      if (query.includes('bảng chữ cái')) {
+        return {
+          result: {
+            status: 'ambiguous',
+            answer: kbEntry.answer,
+            entry: kbEntry,
+            score: 0.72,
+            question: query,
+          },
+          candidates: [kbEntry],
+        };
+      }
+      return {
+        result: {
+          status: 'unknown',
+          answer: '',
+          score: 0.2,
+          question: query,
+        },
+        candidates: [],
+      };
+    });
 
     const controller = createChatController({
       isTyping: false,
@@ -1270,11 +1302,9 @@ describe('WASM thread resolution and chat streaming optimization', () => {
       isDataLoading: false,
       setMessages,
       getMessages: () => messages,
-      knowledgeData: {
-        qaData: [{ id: 'kb-1', question: 'Bảng chữ cái tiếng Anh?', answer: '26 chữ cái', status: 'approved' }],
-      },
-      searchClientRef: { current: null },
-      indexReadyRef: { current: false },
+      knowledgeData: { qaData: [kbEntry] },
+      searchClientRef: { current: { searchDetailed: searchDetailedMock } as unknown as StubSearchClient },
+      indexReadyRef: { current: true },
       clearAllTimers: vi.fn(),
       setIsTyping: vi.fn(),
       setIsStreaming: vi.fn(),
@@ -1284,10 +1314,10 @@ describe('WASM thread resolution and chat streaming optimization', () => {
       handleExportButtonClick: vi.fn(),
       clearLLMIdleUnload: vi.fn(),
       thinkingTimerRef: { current: null },
-      llmState: { status: 'loaded', progress: null, error: '', modelId: '', device: 'wasm', dtype: 'q4', cached: null },
+      llmState: { status: 'loaded', progress: null, error: '', modelId: '', device: 'wasm', dtype: 'int8', cached: null },
       llmClientRef: { current: { generate: generateMock } as unknown as StubLLMClient },
       setUnknownQuestions: vi.fn(),
-      startTypewriterReply: vi.fn(),
+      startTypewriterReply,
       scheduleLLMIdleUnload: vi.fn(),
       beginLLMGeneration: () => 1,
       activeBotIdRef: { current: null },
@@ -1297,12 +1327,30 @@ describe('WASM thread resolution and chat streaming optimization', () => {
       clearConversation: vi.fn(),
     });
 
+    // Tier 3 unrelated query: MUST NOT invoke Gemma 3
     controller.handleSendMessage('bạn thấy thế nào');
+    await vi.waitFor(() => {
+      expect(startTypewriterReply).toHaveBeenCalledTimes(1);
+    });
+    expect(generateMock).not.toHaveBeenCalled();
+    expect(startTypewriterReply.mock.calls[0][1]).toEqual({
+      aiMode: 'knowledge',
+      unknownQuestion: 'bạn thấy thế nào',
+    });
+
+    // Tier 2 partial match (0.55 <= S < 0.85): invokes Gemma 3 with grounded context & streams via RAF
+    controller.handleSendMessage('bảng chữ cái tiếng anh gồm những chữ');
     await vi.waitFor(() => {
       expect(generateMock).toHaveBeenCalledTimes(1);
     });
 
-    expect(generateMock.mock.calls[0][0].context).toEqual([]);
+    expect(generateMock.mock.calls[0][0].context).toEqual([
+      {
+        title: 'Bảng chữ cái tiếng Anh gồm những chữ nào?',
+        content: 'Bảng chữ cái tiếng Anh gồm 26 chữ cái.',
+        source: 'bundled',
+      },
+    ]);
 
     const setMessagesCallsBeforeTokens = setMessages.mock.calls.length;
     resolveGenerate.callbacks.onToken('Xin ');
@@ -1319,7 +1367,7 @@ describe('WASM thread resolution and chat streaming optimization', () => {
 
     // Trailing token before completion is flushed synchronously when complete arrives
     resolveGenerate.callbacks.onToken('!');
-    resolveGenerate.resolve({ type: 'complete', device: 'wasm', dtype: 'q4' });
+    resolveGenerate.resolve({ type: 'complete', device: 'wasm', dtype: 'int8' });
     await vi.waitFor(() => {
       expect(messages[messages.length - 1].isStreaming).toBe(false);
     });

@@ -1321,4 +1321,149 @@ export function normalizeKnowledgeRecordBase(
   };
 }
 
+export const KNOWLEDGE_SOURCE_LABELS = {
+  origin: {
+    learned: 'Người dùng dạy',
+    user_learning: 'Người dùng dạy',
+    custom: 'Kho tùy chỉnh',
+    pack: 'Gói kiến thức',
+    bundled: 'Kho đóng gói',
+    fallback: 'Kho tri thức',
+  },
+  short: {
+    learned: 'Đã học',
+    user_learning: 'Đã học',
+    custom: 'Tùy chỉnh',
+    pack: 'Gói mở rộng',
+    bundled: 'Đóng gói',
+    fallback: 'Đã học',
+  },
+} as const;
+
+export function formatKnowledgeSourceLabel(
+  source: unknown,
+  variant: 'origin' | 'short' = 'origin',
+): string {
+  const table = KNOWLEDGE_SOURCE_LABELS[variant];
+  const key = typeof source === 'string' ? source.trim() : '';
+  return (table as Record<string, string>)[key] || table.fallback;
+}
+
+const DEMF_QUERY_FILLER_TOKENS = new Set([
+  'là', 'gì', 'nào', 'sao', 'vậy', 'thế', 'có', 'không', 'được', 'cho', 'tôi',
+  'mình', 'bạn', 'em', 'anh', 'chị', 'của', 'và', 'hay', 'hoặc', 'với', 'trong',
+  'ngoài', 'trên', 'dưới', 'về', 'đến', 'từ', 'khi', 'nếu', 'thì', 'mà', 'để',
+  'như', 'cần', 'muốn', 'hỏi', 'biết', 'xin', 'vui', 'lòng', 'nhé', 'nha', 'ạ',
+  'ơi', 'này', 'kia', 'đó', 'ấy', 'các', 'những', 'một', 'bị', 'bởi', 'theo',
+  'is', 'are', 'am', 'the', 'a', 'an', 'of', 'in', 'on', 'for', 'with', 'to',
+  'what', 'how', 'why', 'when', 'where', 'who', 'please', 'about', 'can', 'you',
+]);
+
+const DEMF_TOKEN_REGEX = /[\p{L}\p{M}\p{N}]+(?:[\/.-][\p{L}\p{M}\p{N}]+)*/gu;
+const DEMF_CLAUSE_REGEX =
+  /(?:điều|khoản|mục|chương|điểm|phụ\s+lục|dieu|khoan|muc|chuong|diem|phu\s+luc)\s+\d+(?:[a-z\p{L}\/.-]*[\da-z\p{L}])?/giu;
+
+export function foldVietnameseText(value: unknown): string {
+  if (typeof value !== 'string' || !value) return '';
+  return value
+    .normalize('NFC')
+    .replace(/[đĐ]/g, 'd')
+    .normalize('NFD')
+    .replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
+    .normalize('NFC')
+    .toLowerCase();
+}
+
+export function tokenizeDemfText(value: unknown): string[] {
+  if (typeof value !== 'string') return [];
+  const normalized = value.normalize('NFC').toLowerCase().trim();
+  if (!normalized) return [];
+  return normalized.match(DEMF_TOKEN_REGEX) ?? [];
+}
+
+export function extractDocumentIdentifiers(value: unknown): string[] {
+  if (typeof value !== 'string' || !value.trim()) return [];
+  const normalized = value.normalize('NFC').toLowerCase();
+  const seen = new Set<string>();
+  const addVariant = (raw: string) => {
+    const cleaned = raw.replace(/\s+/g, ' ').trim();
+    if (!cleaned) return;
+    seen.add(cleaned);
+    const folded = foldVietnameseText(cleaned);
+    if (folded) seen.add(folded);
+  };
+
+  const tokens = tokenizeDemfText(normalized);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    const hasDigit = /\d/.test(token);
+    const hasDelimiter = /[\/.-]/.test(token);
+    const hasLetter = /\p{L}/u.test(token);
+    const isLongNumber = /^\d{3,}$/.test(token);
+    const isCodeToken = (hasDelimiter && (hasDigit || token.length >= 4)) || (hasLetter && hasDigit) || isLongNumber;
+    if (isCodeToken) {
+      addVariant(token);
+    }
+  }
+
+  const clauseMatches = normalized.match(DEMF_CLAUSE_REGEX);
+  if (clauseMatches) {
+    for (let i = 0; i < clauseMatches.length; i += 1) {
+      addVariant(clauseMatches[i]);
+    }
+  }
+
+  return [...seen];
+}
+
+export function computeQueryCoverage(
+  query: string,
+  question: string,
+  answer: string,
+  keywords: unknown = [],
+): number {
+  const queryTokens = tokenizeDemfText(query);
+  if (queryTokens.length === 0) return 0;
+
+  const meaningful: string[] = [];
+  const seenQuery = new Set<string>();
+  for (let i = 0; i < queryTokens.length; i += 1) {
+    const token = queryTokens[i];
+    const folded = foldVietnameseText(token);
+    if (DEMF_QUERY_FILLER_TOKENS.has(token) || DEMF_QUERY_FILLER_TOKENS.has(folded)) {
+      continue;
+    }
+    if (!/\d/.test(token) && token.length < 2) continue;
+    if (!seenQuery.has(folded)) {
+      seenQuery.add(folded);
+      meaningful.push(folded);
+    }
+  }
+
+  const targetTokens = meaningful.length > 0
+    ? meaningful
+    : [...new Set(queryTokens.map(foldVietnameseText).filter(Boolean))];
+  if (targetTokens.length === 0) return 0;
+
+  const docText = [
+    question,
+    answer,
+    ...(Array.isArray(keywords) ? keywords.filter((item): item is string => typeof item === 'string') : []),
+  ].join(' ');
+  const docTokens = tokenizeDemfText(docText);
+  const docSet = new Set<string>();
+  for (let i = 0; i < docTokens.length; i += 1) {
+    docSet.add(docTokens[i]);
+    docSet.add(foldVietnameseText(docTokens[i]));
+  }
+
+  let matched = 0;
+  for (let i = 0; i < targetTokens.length; i += 1) {
+    if (docSet.has(targetTokens[i])) matched += 1;
+  }
+  return matched / targetTokens.length;
+}
+
+
+
 

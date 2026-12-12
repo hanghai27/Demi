@@ -33,12 +33,18 @@ import {
   normalizeConversationHistory,
 } from './../../engines/llm/modelCatalog.ts';
 import {
+  computeQueryCoverage,
   createAbortError,
+  extractDocumentIdentifiers,
   extractKeywords,
+  foldVietnameseText,
   formatErrorMessage,
+  formatKnowledgeSourceLabel,
   getSurrogateSafeSliceIndex,
   normalizeSearchText,
   sliceTextHeadSafe,
+  tokenizeDemfText,
+  KNOWLEDGE_SOURCES,
 } from './../../utils/textNormalization.ts';
 import { createKnowledgeSearchClient, createLLMClient, recycleKnowledgeWorker } from './../../infrastructure/workers/workerClients.ts';
 import { cleanupIncompleteKnowledgeRestores } from './../../infrastructure/backup/knowledgeBackup.ts';
@@ -48,7 +54,18 @@ import type { KnowledgeEntry } from './../../engines/retrieval/chatbotEngine.ts'
 
 let messageIdSequence = 0;
 
-type ChatAnswerResult = ReturnType<typeof findBestAnswer>;
+export const TIER1_DIRECT_THRESHOLD = 0.85;
+export const TIER2_LLM_THRESHOLD = 0.55;
+export const TIER3_INSUFFICIENT_DATA_MESSAGE =
+  'Chưa tìm thấy dữ liệu chính xác cho câu hỏi này trong kho tri thức. Bạn có thể bấm "Dạy bot câu này" hoặc dùng lệnh /learn [câu hỏi] | [câu trả lời] để bổ sung kiến thức mới.';
+
+export type ChatAnswerResult = ReturnType<typeof findBestAnswer> & {
+  questionCoverage?: number;
+  vectorScore?: number;
+  lexicalScore?: number;
+  bm25Raw?: number;
+  matchedIdentifiers?: string[];
+};
 type ChatContextEntry = GenerationKnowledgeRecord;
 export type ChatCitation = {
   id?: string;
@@ -251,12 +268,279 @@ function extractSignificantTokens(text: string) {
   );
 }
 
+const GREETING_OR_ACK_PHRASES = new Set([
+  'xin chao', 'xin chao demi', 'xin chao ban', 'chao', 'chao ban', 'chao demi',
+  'chao em', 'chao anh', 'chao chi', 'hello', 'hi', 'hey', 'hi demi', 'hello demi',
+  'chao buoi sang', 'chao buoi chieu', 'chao buoi toi', 'cam on', 'cam on ban',
+  'cam on demi', 'cam on nhe', 'cam on nha', 'cam on nhieu', 'thanks', 'thank you',
+  'ok', 'oke', 'okay', 'ok ban', 'ok nhe', 'vang', 'vang a', 'da', 'da vang',
+  'u', 'um', 'uh', 'tam biet', 'bye', 'goodbye', 'ban khoe khong', 'khoe khong',
+  'rat vui duoc gap ban', 'tot lam', 'hay qua', 'duoc roi', 'hieu roi',
+]);
+
+const FOLLOW_UP_START_PATTERN =
+  /^(?:vay|the|con|the con|vay thi|ngoai ra|them nua|chi tiet|cu the|giai thich them|noi them|ro hon|vi du|tai sao vay|vi sao the|nhu the nao|ra sao|bao nhieu|la sao|nghia la gi)\b/i;
+
+const FOLLOW_UP_DEICTIC_PATTERN =
+  /\b(?:kia|ay|no|cai do|viec do|truong hop do|truong hop kia|van de do|quy dinh do|dieu do|chu de do|muc do|khoan do|truong hop nay|van de nay|quy dinh nay|dieu nay|cai nay|viec nay|chi tiet hon|cu the hon|the nao)\b/i;
+
+function normalizeForGreetingCheck(text: string): string {
+  return foldVietnameseText(text)
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isSocialGreetingOrFiller(text: unknown): boolean {
+  if (typeof text !== 'string') return true;
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  const normalized = normalizeForGreetingCheck(trimmed);
+  if (!normalized) return true;
+  if (GREETING_OR_ACK_PHRASES.has(normalized)) return true;
+
+  const strippedGreetingPrefix = normalized
+    .replace(/^(?:xin chao|chao|hello|hi|hey|cam on|thanks|thank you|ok|oke|okay|vang|da)\b\s*/i, '')
+    .replace(/\b(?:demi|ban|em|anh|chi|nhe|nha|a|oi|nhieu|rat nhieu)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!strippedGreetingPrefix || GREETING_OR_ACK_PHRASES.has(strippedGreetingPrefix)) {
+    return true;
+  }
+  return false;
+}
+
+function isValidExpansionCandidateMessage(message: ChatMessage | null | undefined): string | null {
+  if (!message || message.isError || message.isStreaming) return null;
+  const isUser = message.sender === 'user' || message.role === 'user';
+  if (!isUser) return null;
+  const rawText = typeof message.text === 'string'
+    ? message.text
+    : (typeof message.content === 'string' ? message.content : '');
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/') || parseSlashCommand(trimmed) !== null) return null;
+  if (isSocialGreetingOrFiller(trimmed)) return null;
+  return trimmed;
+}
+
+function needsConversationalExpansion(query: string): boolean {
+  const trimmed = query.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') || parseSlashCommand(trimmed) !== null) return false;
+  if (isSocialGreetingOrFiller(trimmed)) return false;
+
+  const folded = normalizeForGreetingCheck(trimmed);
+  if (FOLLOW_UP_START_PATTERN.test(folded) || FOLLOW_UP_DEICTIC_PATTERN.test(folded)) {
+    return true;
+  }
+
+  const tokens = tokenizeDemfText(trimmed);
+  const identifiers = extractDocumentIdentifiers(trimmed);
+  if (tokens.length <= 4 && identifiers.length === 0) {
+    const meaningful = extractSignificantTokens(trimmed);
+    return meaningful.length <= 2;
+  }
+  return false;
+}
+
+export function expandConversationalQuery(
+  currentQuery: string,
+  rawMessages: ChatMessage[] = [],
+  excludeIds: string[] = [],
+): { expandedQuery: string; contextQuestions: string[]; wasExpanded: boolean } {
+  const cleanQuery = typeof currentQuery === 'string' ? currentQuery.trim() : '';
+  if (!cleanQuery || !needsConversationalExpansion(cleanQuery)) {
+    return {
+      expandedQuery: cleanQuery,
+      contextQuestions: [],
+      wasExpanded: false,
+    };
+  }
+
+  const excluded = new Set(excludeIds.filter(Boolean));
+  const history = Array.isArray(rawMessages) ? rawMessages : [];
+  const validPriorQuestions: string[] = [];
+
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const item = history[i];
+    if (item?.id && excluded.has(item.id)) continue;
+    const candidateText = isValidExpansionCandidateMessage(item);
+    if (!candidateText) continue;
+    validPriorQuestions.push(candidateText);
+    if (validPriorQuestions.length === 1 && !needsConversationalExpansion(candidateText)) {
+      break;
+    }
+    if (validPriorQuestions.length >= 2) {
+      break;
+    }
+  }
+
+  if (validPriorQuestions.length === 0) {
+    return {
+      expandedQuery: cleanQuery,
+      contextQuestions: [],
+      wasExpanded: false,
+    };
+  }
+
+  const contextQuestions = validPriorQuestions.reverse();
+  const expandedQuery = sliceTextHeadSafe(`${contextQuestions.join(' ')} ${cleanQuery}`, 600);
+  return {
+    expandedQuery,
+    contextQuestions,
+    wasExpanded: true,
+  };
+}
+
+export function isValidKnowledgeSourceLabel(source: unknown): boolean {
+  if (typeof source !== 'string') return false;
+  const trimmed = source.trim();
+  if (!trimmed) return false;
+  return (KNOWLEDGE_SOURCES as readonly string[]).includes(trimmed) || trimmed === 'user_learning';
+}
+
+function getCoverageMeaningfulTokenCount(query: string): number {
+  const tokens = tokenizeDemfText(query);
+  const seen = new Set<string>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const folded = foldVietnameseText(tok);
+    if (CONVERSATIONAL_FILLER_TOKENS.has(folded)) continue;
+    if (!/\d/.test(tok) && tok.length < 2) continue;
+    seen.add(folded);
+  }
+  return seen.size;
+}
+
+export function evaluateDirectAnswerCoverage(
+  query: string,
+  entry: KnowledgeEntry | ChatContextEntry | null | undefined,
+  precomputedCoverage?: number,
+  matchedIdentifiers?: string[],
+): boolean {
+  if (!entry || typeof entry.answer !== 'string' || !entry.answer.trim()) return false;
+  const cleanQuery = typeof query === 'string' ? query.trim() : '';
+  if (!cleanQuery) return false;
+
+  const normalizedQuery = normalizeSearchText(cleanQuery);
+  const normalizedEntryQuestion = typeof entry.question === 'string'
+    ? normalizeSearchText(entry.question)
+    : '';
+  if (normalizedQuery && normalizedEntryQuestion && normalizedQuery === normalizedEntryQuestion) {
+    return true;
+  }
+
+  const coverage = typeof precomputedCoverage === 'number' && Number.isFinite(precomputedCoverage)
+    ? precomputedCoverage
+    : computeQueryCoverage(
+        cleanQuery,
+        typeof entry.question === 'string' ? entry.question : '',
+        entry.answer,
+        entry.keywords,
+      );
+
+  const meaningfulCount = getCoverageMeaningfulTokenCount(cleanQuery);
+  if (meaningfulCount >= 6) {
+    const matchedApprox = Math.round(coverage * meaningfulCount);
+    if ((matchedIdentifiers?.length ?? 0) > 0 && matchedApprox <= 2) {
+      return false;
+    }
+    return coverage >= 0.58;
+  }
+  if (meaningfulCount >= 3) {
+    return coverage >= 0.5;
+  }
+  if (meaningfulCount >= 1) {
+    return coverage >= 0.5;
+  }
+  return Boolean(normalizedEntryQuestion && normalizedQuery && normalizedEntryQuestion === normalizedQuery);
+}
+
+export function formatTier1DirectAnswer(entry: KnowledgeEntry | ChatContextEntry): string {
+  const answerText = typeof entry.answer === 'string' ? entry.answer.trim() : '';
+  const sourceLabel = formatKnowledgeSourceLabel(entry.source, 'origin');
+  if (!answerText) return '';
+  if (/(?:^|\n)Nguồn:\s*/u.test(answerText)) {
+    return answerText;
+  }
+  return `${answerText}\n\nNguồn: ${sourceLabel}`;
+}
+
+export interface AnswerTierEvaluation {
+  tier: 1 | 2 | 3;
+  score: number;
+  directAnswerEligible: boolean;
+  useLLM: boolean;
+  reason: string;
+}
+
+export function evaluateAnswerTier(
+  result: ChatAnswerResult | null | undefined,
+  query = '',
+): AnswerTierEvaluation {
+  const rawScore = typeof result?.score === 'number' && Number.isFinite(result.score)
+    ? Math.min(1, Math.max(0, result.score))
+    : 0;
+  const entry = result?.entry ?? null;
+  const hasValidAnswer = Boolean(entry && typeof entry.answer === 'string' && entry.answer.trim());
+  const hasValidSource = Boolean(entry && isValidKnowledgeSourceLabel(entry.source));
+
+  if (!result || rawScore < TIER2_LLM_THRESHOLD || !hasValidAnswer) {
+    return {
+      tier: 3,
+      score: rawScore,
+      directAnswerEligible: false,
+      useLLM: false,
+      reason: 'insufficient_score',
+    };
+  }
+
+  if (rawScore >= TIER1_DIRECT_THRESHOLD) {
+    const coverageOk = evaluateDirectAnswerCoverage(
+      query || (typeof result.question === 'string' ? result.question : ''),
+      entry,
+      result.questionCoverage,
+      result.matchedIdentifiers,
+    );
+    if (hasValidSource && coverageOk) {
+      return {
+        tier: 1,
+        score: rawScore,
+        directAnswerEligible: true,
+        useLLM: false,
+        reason: 'direct_high_confidence',
+      };
+    }
+    return {
+      tier: 2,
+      score: rawScore,
+      directAnswerEligible: false,
+      useLLM: true,
+      reason: !hasValidSource ? 'invalid_source' : 'insufficient_coverage',
+    };
+  }
+
+  return {
+    tier: 2,
+    score: rawScore,
+    directAnswerEligible: false,
+    useLLM: true,
+    reason: 'medium_confidence_synthesis',
+  };
+}
+
 function isCandidateRelevantToQuery(
   item: KnowledgeEntry | ChatContextEntry | null | undefined,
   query: string,
   querySignificantTokens: string[],
 ) {
   if (!item || typeof item.answer !== 'string' || !item.answer.trim()) return false;
+  const score = (item as { score?: unknown }).score;
+  if (typeof score === 'number' && Number.isFinite(score) && score >= 0.45) {
+    return true;
+  }
+
   const phrases = [
     item.question,
     ...(Array.isArray(item.keywords) ? item.keywords : []),
@@ -266,6 +550,15 @@ function isCandidateRelevantToQuery(
   if (phrases.some((phrase) => calculateSimilarity(query, phrase) >= 0.30)) {
     return true;
   }
+
+  const queryIdents = new Set(extractDocumentIdentifiers(query));
+  if (queryIdents.size > 0) {
+    const itemIdents = extractDocumentIdentifiers([phrases.join(' '), item.answer].join(' '));
+    if (itemIdents.some((ident) => queryIdents.has(ident))) {
+      return true;
+    }
+  }
+
   if (querySignificantTokens.length < 2) {
     return false;
   }
@@ -284,17 +577,20 @@ function selectRelevantContextEntries(
   query = '',
 ) {
   const candidates = Array.isArray(retrievedContext) ? retrievedContext : [];
-  const hasMatchedEntry = result?.status === 'matched' && Boolean(result?.entry);
+  const hasPrimaryEntry = (result?.status === 'matched' || result?.status === 'ambiguous') && Boolean(result?.entry);
   const matchedEntryId = result?.entry?.id;
+  const matchedEntrySource = result?.entry?.source;
   const querySignificantTokens = query ? extractSignificantTokens(query) : [];
 
   const relevantSecondary = candidates.filter((item) => {
-    if (hasMatchedEntry && item.id === matchedEntryId) return false;
+    if (hasPrimaryEntry && item.id === matchedEntryId && (!matchedEntrySource || !item.source || item.source === matchedEntrySource)) {
+      return false;
+    }
     return isCandidateRelevantToQuery(item, query, querySignificantTokens);
   });
 
   return [
-    ...(hasMatchedEntry && result?.entry ? [result.entry as KnowledgeEntry] : []),
+    ...(hasPrimaryEntry && result?.entry ? [result.entry as KnowledgeEntry] : []),
     ...relevantSecondary,
   ].slice(0, 3) as Array<KnowledgeEntry | ChatContextEntry>;
 }
@@ -303,10 +599,14 @@ export function buildLLMContext(
   result: ChatAnswerResult | null | undefined,
   retrievedContext: ChatContextEntry[] = [],
   query = '',
+  { includeSource = false }: { includeSource?: boolean } = {},
 ) {
   return selectRelevantContextEntries(result, retrievedContext, query).map((item, index) => ({
     title: item.question || item.id || `Tài liệu ${index + 1}`,
     content: item.answer || (Array.isArray(item.keywords) ? item.keywords.join(', ') : ''),
+    ...(includeSource && typeof item.source === 'string' && item.source.trim()
+      ? { source: item.source.trim() }
+      : {}),
   }));
 }
 
@@ -375,7 +675,7 @@ export function createChatOrchestrator({
 
         const candidates = await hybridSearch(question);
         return {
-          result: findBestAnswer(question, candidates),
+          result: findBestAnswer(question, candidates) as ChatAnswerResult,
           retrievedContext: candidates.slice(0, 3),
         };
       } catch (error) {
@@ -383,28 +683,28 @@ export function createChatOrchestrator({
         try {
           const candidates = await lexicalSearch(question);
           return {
-            result: findBestAnswer(question, candidates),
+            result: findBestAnswer(question, candidates) as ChatAnswerResult,
             retrievedContext: candidates.slice(0, 3),
           };
         } catch (fallbackError) {
           onSearchError(fallbackError);
+          const bundled = getBundledKnowledge().map((item) => (
+            item && typeof item === 'object' && !item.source
+              ? { ...item, source: 'bundled' }
+              : item
+          ));
           return {
-            result: findBestAnswer(question, getBundledKnowledge()),
+            result: findBestAnswer(question, bundled) as ChatAnswerResult,
             retrievedContext: [],
           };
         }
       }
     },
 
-    shouldUseLLM(result: ChatAnswerResult, llmStatus: string) {
-      const category = result.entry?.category ?? result.entry?.categoryId;
-      const isNonExactGeneralAnswer =
-        result.status === 'matched' &&
-        category === 'general' &&
-        result.score !== 1;
-      return llmStatus === 'loaded' &&
-        result.status !== 'ambiguous' &&
-        (result.status === 'unknown' || isNonExactGeneralAnswer);
+    shouldUseLLM(result: ChatAnswerResult, llmStatus: string, query = '') {
+      if (llmStatus !== 'loaded') return false;
+      const evaluation = evaluateAnswerTier(result, query);
+      return evaluation.tier === 2 && evaluation.useLLM;
     },
   };
 }
@@ -518,6 +818,13 @@ export function createChatController({
       return;
     }
 
+    const rawMessagesBeforeTurn = typeof getMessages === 'function' ? getMessages() : messages;
+    const { expandedQuery: retrievalQuery } = expandConversationalQuery(
+      cleanText,
+      rawMessagesBeforeTurn,
+      [userMsg.id],
+    );
+
     const turnId = beginConversationTurn();
     clearLLMIdleUnload();
     setIsTyping(true);
@@ -530,7 +837,7 @@ export function createChatController({
       let result: ChatAnswerResult;
       let retrievedContext: ChatContextEntry[];
       try {
-        ({ result, retrievedContext } = await orchestrator.retrieve(cleanText));
+        ({ result, retrievedContext } = await orchestrator.retrieve(retrievalQuery));
       } catch (retrieveError) {
         if (!isCurrentConversationTurn(turnId)) return;
         setIsTyping(false);
@@ -540,31 +847,42 @@ export function createChatController({
       }
       if (!isCurrentConversationTurn(turnId)) return;
 
-      if (result.status === 'unknown') {
+      const tierEval = evaluateAnswerTier(result, cleanText);
+      const isTier3Insufficient = tierEval.tier === 3;
+
+      if (isTier3Insufficient) {
         recordUnknownQuestion(cleanText);
         setUnknownQuestions(loadUnknownQuestions());
       }
 
       const liveStatus = getLiveLLMStatus();
-      const shouldUseLLM = orchestrator.shouldUseLLM(result, liveStatus);
-      const citations = result.status === 'unknown'
+      const shouldUseLLM = orchestrator.shouldUseLLM(result, liveStatus, cleanText);
+      const citations = isTier3Insufficient
         ? []
-        : buildMessageCitations(result, retrievedContext, cleanText);
+        : buildMessageCitations(result, retrievedContext, retrievalQuery);
 
       if (!shouldUseLLM || !llmClientRef.current) {
         const entrySource = result.entry?.source || '';
         const isUserLearned = entrySource === 'learned' || entrySource === 'user_learning';
-        startTypewriterReply(
-          result.answer,
-          result.status === 'unknown'
-            ? { aiMode: 'knowledge', unknownQuestion: cleanText }
-            : {
-                aiMode: 'knowledge',
-                ...(entrySource ? { knowledgeSource: entrySource } : {}),
-                ...(isUserLearned ? { knowledgeOrigin: 'user_learning' } : {}),
-                ...(citations.length ? { citations } : {}),
-              }
-        );
+        if (isTier3Insufficient || !result.entry?.answer) {
+          startTypewriterReply(
+            TIER3_INSUFFICIENT_DATA_MESSAGE,
+            { aiMode: 'knowledge', unknownQuestion: cleanText },
+          );
+        } else {
+          const directAnswerText = tierEval.tier === 1 || isValidKnowledgeSourceLabel(entrySource)
+            ? formatTier1DirectAnswer(result.entry)
+            : String(result.entry.answer || result.answer);
+          startTypewriterReply(
+            directAnswerText,
+            {
+              aiMode: 'knowledge',
+              ...(entrySource ? { knowledgeSource: entrySource } : {}),
+              ...(isUserLearned ? { knowledgeOrigin: 'user_learning' } : {}),
+              ...(citations.length ? { citations } : {}),
+            },
+          );
+        }
         if (llmClientRef.current && ['loaded', 'error'].includes(liveStatus)) {
           scheduleLLMIdleUnload();
         }
@@ -657,7 +975,7 @@ export function createChatController({
         const generationResult = await llmClientRef.current.generate({
           prompt: cleanText,
           history,
-          context: buildLLMContext(result, retrievedContext, cleanText),
+          context: buildLLMContext(result, retrievedContext, retrievalQuery, { includeSource: true }),
         }, {
           onToken: (token) => {
             if (!isCurrentLLMGeneration(generationId) || !isCurrentConversationTurn(turnId) || !token) return;

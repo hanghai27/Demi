@@ -4,6 +4,7 @@ import {
   areQuestionsEquivalent,
   computeTextDiff,
   formatErrorMessage,
+  formatKnowledgeSourceLabel,
   formatLocaleCount,
   getRecordCategory,
   getRecordDisplayQuestion,
@@ -401,30 +402,6 @@ const COMPOSER_CHIP_CLASS =
 
 const MENU_ITEM_CLASS =
   'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[var(--text-secondary)] transition-[transform,opacity] duration-150 hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45';
-
-const KNOWLEDGE_SOURCE_LABELS = {
-  origin: {
-    learned: 'Người dùng dạy',
-    user_learning: 'Người dùng dạy',
-    custom: 'Kho tùy chỉnh',
-    pack: 'Gói kiến thức',
-    bundled: 'Kho đóng gói',
-    fallback: 'Kho tri thức',
-  },
-  short: {
-    learned: 'Đã học',
-    user_learning: 'Đã học',
-    custom: 'Tùy chỉnh',
-    pack: 'Gói mở rộng',
-    bundled: 'Đóng gói',
-    fallback: 'Đã học',
-  },
-} as const;
-
-function formatKnowledgeSourceLabel(source: unknown, variant: 'origin' | 'short') {
-  const table = KNOWLEDGE_SOURCE_LABELS[variant];
-  return (table as Record<string, string>)[typeof source === 'string' ? source : ''] || table.fallback;
-}
 
 function formatSourceOriginLabel(source: unknown) {
   return formatKnowledgeSourceLabel(source, 'origin');
@@ -986,7 +963,7 @@ export const MessageBubble = memo(function MessageBubble({ message, onTeachQuest
           ) : (
             <span>{message.text}</span>
           )}
-          {!isUser && message.knowledgeOrigin === 'user_learning' && !message.isStreaming && (
+          {!isUser && message.knowledgeOrigin === 'user_learning' && !message.isStreaming && !(typeof message.text === 'string' && message.text.includes('Nguồn:')) && (
             <span className="mt-2 block text-[11px] font-medium text-[var(--warning)]">
               Nguồn: Kiến thức người dùng dạy
             </span>

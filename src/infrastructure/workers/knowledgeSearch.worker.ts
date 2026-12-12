@@ -1,11 +1,21 @@
 import {
   assertValidKnowledgeSource,
   buildRecordEmbeddingInput,
+  computeQueryCoverage,
+  extractDocumentIdentifiers,
+  foldVietnameseText,
   formatErrorMessage,
   mergeHybridRankedCandidates,
   sliceTextHeadSafe,
+  tokenizeDemfText,
   type UnknownRecord,
 } from './../../utils/textNormalization.ts';
+export {
+  computeQueryCoverage,
+  extractDocumentIdentifiers,
+  foldVietnameseText,
+  tokenizeDemfText,
+};
 import { installWasmEngines, loadDemiWasm } from '../../bindings/demiWasm.ts';
 import { findBestAnswer } from './../../engines/retrieval/chatbotEngine.ts';
 import {
@@ -70,7 +80,8 @@ const META_KEYWORDS_LEN = 7;
 const META_CATEGORY_OFFSET = 8;
 const META_CATEGORY_LEN = 9;
 const META_FLAGS = 10;
-export const DEMF_META_STRIDE_U32 = 11;
+const META_TOKEN_COUNT = 11;
+export const DEMF_META_STRIDE_U32 = 12;
 
 const SOURCE_CODE_MASK = 0b11;
 const FLAG_ACTIVE = 1 << 2;
@@ -82,6 +93,17 @@ const COMPACT_DEAD_BYTE_MIN = 65_536;
 const COMPACT_DEAD_SLOT_MIN = 1024;
 const MAX_UTF8_BLOB_BYTES = 0xffff_ffff;
 const KEYWORD_SEPARATOR = '\u001f';
+const DEMF_BM25_K1 = 1.2;
+const DEMF_BM25_B = 0.75;
+const DEMF_LEXICAL_SATURATION_K = 1.5;
+const DEMF_STAGE1_MIN_POOL = 30;
+const DEMF_VECTOR_WEIGHT = 0.7;
+const DEMF_LEXICAL_WEIGHT = 0.3;
+
+function buildSlotLexicalText(question: string, answer: string, packedKeywords: string): string {
+  const kwText = packedKeywords ? packedKeywords.split(KEYWORD_SEPARATOR).join(' ') : '';
+  return [question, answer, kwText].filter(Boolean).join(' ');
+}
 
 const SOURCE_TO_CODE: Record<string, number> = {
   bundled: 0,
@@ -126,6 +148,11 @@ export interface FlatIndexDecodedRecord {
 export interface FlatIndexSearchMatch {
   slot: number;
   score: number;
+  vectorScore?: number;
+  lexicalScore?: number;
+  bm25Raw?: number;
+  matchedIdentifiers?: string[];
+  questionCoverage?: number;
   record: FlatIndexDecodedRecord;
 }
 
@@ -156,6 +183,10 @@ export interface FlatKnowledgeIndexStats {
   deadUtf8Bytes: number;
   vectorMatrixBytes: number;
   totalBufferBytes: number;
+  totalTokens: number;
+  avgDocLen: number;
+  vocabularySize: number;
+  identifierCount: number;
 }
 
 function nextPowerOfTwo(value: number): number {
@@ -257,8 +288,11 @@ export class FlatKnowledgeIndexBuffer {
   private _activeCount = 0;
   private _blobUsedBytes = 0;
   private _deadUtf8Bytes = 0;
+  private _totalTokens = 0;
   private readonly slotLookup = new Map<string, number>();
   private readonly freeSlots: number[] = [];
+  private readonly _dfMap = new Map<string, number>();
+  private readonly _identifierIndex = new Map<string, Set<number>>();
 
   constructor({
     dimensions = OFFLINE_EMBEDDING_DIMENSIONS,
@@ -309,14 +343,40 @@ export class FlatKnowledgeIndexBuffer {
     return this._blobUsedBytes;
   }
 
+  get totalTokens(): number {
+    return this._totalTokens;
+  }
+
+  get avgDocLen(): number {
+    return this._activeCount > 0 ? this._totalTokens / this._activeCount : 0;
+  }
+
+  get dfMap(): ReadonlyMap<string, number> {
+    return this._dfMap;
+  }
+
+  get identifierIndex(): ReadonlyMap<string, ReadonlySet<number>> {
+    return this._identifierIndex;
+  }
+
+  getTokenCountForSlot(slot: number): number {
+    if (!Number.isInteger(slot) || slot < 0 || slot >= this._slotCount) return 0;
+    const metaBase = slot * DEMF_META_STRIDE_U32;
+    if ((this._metaTable[metaBase + META_FLAGS] & FLAG_ACTIVE) === 0) return 0;
+    return this._metaTable[metaBase + META_TOKEN_COUNT];
+  }
+
   clear(generationId: string | null = null): void {
     this._generationId = generationId;
     this._slotCount = 0;
     this._activeCount = 0;
     this._blobUsedBytes = 0;
     this._deadUtf8Bytes = 0;
+    this._totalTokens = 0;
     this.slotLookup.clear();
     this.freeSlots.length = 0;
+    this._dfMap.clear();
+    this._identifierIndex.clear();
 
     if (this._slotCapacity !== this.initialSlotCapacity) {
       this._slotCapacity = this.initialSlotCapacity;
@@ -354,6 +414,10 @@ export class FlatKnowledgeIndexBuffer {
       deadUtf8Bytes: this._deadUtf8Bytes,
       vectorMatrixBytes,
       totalBufferBytes: metaTableBytes + utf8BlobBytes + vectorMatrixBytes,
+      totalTokens: this._totalTokens,
+      avgDocLen: this.avgDocLen,
+      vocabularySize: this._dfMap.size,
+      identifierCount: this._identifierIndex.size,
     };
   }
 
@@ -454,7 +518,82 @@ export class FlatKnowledgeIndexBuffer {
       }
     }
     targetMeta[targetMetaBase + META_FLAGS] = this._metaTable[sourceMetaBase + META_FLAGS];
+    targetMeta[targetMetaBase + META_TOKEN_COUNT] = this._metaTable[sourceMetaBase + META_TOKEN_COUNT];
     return cursor;
+  }
+
+  private addSlotLexicalStats(
+    slot: number,
+    question: string,
+    answer: string,
+    packedKeywords: string,
+  ): number {
+    const lexicalText = buildSlotLexicalText(question, answer, packedKeywords);
+    const tokens = tokenizeDemfText(lexicalText);
+    const tokenCount = tokens.length;
+    this._totalTokens += tokenCount;
+
+    const uniqueTerms = new Set(tokens);
+    for (const term of uniqueTerms) {
+      this._dfMap.set(term, (this._dfMap.get(term) ?? 0) + 1);
+    }
+
+    const identifiers = extractDocumentIdentifiers(lexicalText);
+    for (let i = 0; i < identifiers.length; i += 1) {
+      const ident = identifiers[i];
+      let bucket = this._identifierIndex.get(ident);
+      if (!bucket) {
+        bucket = new Set<number>();
+        this._identifierIndex.set(ident, bucket);
+      }
+      bucket.add(slot);
+    }
+
+    return tokenCount;
+  }
+
+  private removeSlotLexicalStats(slot: number): void {
+    const metaBase = slot * DEMF_META_STRIDE_U32;
+    const flags = this._metaTable[metaBase + META_FLAGS];
+    if ((flags & FLAG_ACTIVE) === 0) return;
+
+    const oldTokenCount = this._metaTable[metaBase + META_TOKEN_COUNT];
+    this._totalTokens = Math.max(0, this._totalTokens - oldTokenCount);
+
+    const oldQuestion = this.decodeUtf8Field(
+      this._metaTable[metaBase + META_QUESTION_OFFSET],
+      this._metaTable[metaBase + META_QUESTION_LEN],
+    );
+    const oldAnswer = this.decodeUtf8Field(
+      this._metaTable[metaBase + META_ANSWER_OFFSET],
+      this._metaTable[metaBase + META_ANSWER_LEN],
+    );
+    const oldKeywords = this.decodeUtf8Field(
+      this._metaTable[metaBase + META_KEYWORDS_OFFSET],
+      this._metaTable[metaBase + META_KEYWORDS_LEN],
+    );
+
+    const oldLexicalText = buildSlotLexicalText(oldQuestion, oldAnswer, oldKeywords);
+    const uniqueOldTerms = new Set(tokenizeDemfText(oldLexicalText));
+    for (const term of uniqueOldTerms) {
+      const prevDf = this._dfMap.get(term) ?? 0;
+      if (prevDf <= 1) {
+        this._dfMap.delete(term);
+      } else {
+        this._dfMap.set(term, prevDf - 1);
+      }
+    }
+
+    const oldIdentifiers = extractDocumentIdentifiers(oldLexicalText);
+    for (let i = 0; i < oldIdentifiers.length; i += 1) {
+      const ident = oldIdentifiers[i];
+      const bucket = this._identifierIndex.get(ident);
+      if (!bucket) continue;
+      bucket.delete(slot);
+      if (bucket.size === 0) {
+        this._identifierIndex.delete(ident);
+      }
+    }
   }
 
   /**
@@ -478,6 +617,7 @@ export class FlatKnowledgeIndexBuffer {
     this.slotLookup.clear();
     this.freeSlots.length = 0;
 
+    const slotRemap = new Map<number, number>();
     let nextSlot = 0;
     let blobCursor = 0;
 
@@ -501,7 +641,23 @@ export class FlatKnowledgeIndexBuffer {
         ),
       );
       this.slotLookup.set(makeRecordLookupKey(source, id), nextSlot);
+      slotRemap.set(oldSlot, nextSlot);
       nextSlot += 1;
+    }
+
+    for (const [ident, oldBucket] of this._identifierIndex.entries()) {
+      const remappedBucket = new Set<number>();
+      for (const oldSlot of oldBucket) {
+        const mapped = slotRemap.get(oldSlot);
+        if (mapped !== undefined) {
+          remappedBucket.add(mapped);
+        }
+      }
+      if (remappedBucket.size > 0) {
+        this._identifierIndex.set(ident, remappedBucket);
+      } else {
+        this._identifierIndex.delete(ident);
+      }
     }
 
     this._metaTable = nextMeta;
@@ -551,6 +707,7 @@ export class FlatKnowledgeIndexBuffer {
     categoryId: string,
     approved: boolean,
     embeddingInput: string,
+    tokenCount: number,
   ): void {
     const sourceCode = SOURCE_TO_CODE[source];
     if (sourceCode === undefined) {
@@ -584,6 +741,7 @@ export class FlatKnowledgeIndexBuffer {
       (sourceCode & SOURCE_CODE_MASK) |
       FLAG_ACTIVE |
       (approved ? FLAG_APPROVED : 0);
+    this._metaTable[metaBase + META_TOKEN_COUNT] = tokenCount;
   }
 
   upsertRecord(record: FlatKnowledgeRecordInput): number {
@@ -599,6 +757,7 @@ export class FlatKnowledgeIndexBuffer {
 
     if (existingSlot !== undefined) {
       slot = existingSlot;
+      this.removeSlotLexicalStats(slot);
       this.addDeadBytesForSlot(slot * DEMF_META_STRIDE_U32);
     } else if (this.freeSlots.length > 0) {
       slot = this.freeSlots.pop() as number;
@@ -623,6 +782,7 @@ export class FlatKnowledgeIndexBuffer {
       record.aliases,
       record.keywords,
     );
+    const tokenCount = this.addSlotLexicalStats(slot, question, answer, packedKeywords);
 
     this.writeSlotFields(
       slot,
@@ -634,6 +794,7 @@ export class FlatKnowledgeIndexBuffer {
       categoryId,
       approved,
       embeddingInput,
+      tokenCount,
     );
     this.compactUtf8BlobIfNeeded();
     return slot;
@@ -646,8 +807,10 @@ export class FlatKnowledgeIndexBuffer {
     if (slot === undefined) return false;
 
     const metaBase = slot * DEMF_META_STRIDE_U32;
+    this.removeSlotLexicalStats(slot);
     this.addDeadBytesForSlot(metaBase);
     this._metaTable[metaBase + META_FLAGS] = 0;
+    this._metaTable[metaBase + META_TOKEN_COUNT] = 0;
     this._vectorMatrix.fill(0, slot * this.dimensions, (slot + 1) * this.dimensions);
     this.slotLookup.delete(key);
     this.freeSlots.push(slot);
@@ -741,6 +904,7 @@ export class FlatKnowledgeIndexBuffer {
         this._slotCount += 1;
         this._activeCount += 1;
         this.slotLookup.set(makeRecordLookupKey(rowSource, rowId), slot);
+        const tokenCount = this.addSlotLexicalStats(slot, question, answer, packedKeywords);
 
         this.writeSlotFields(
           slot,
@@ -752,6 +916,7 @@ export class FlatKnowledgeIndexBuffer {
           categoryId,
           approved,
           embeddingInput,
+          tokenCount,
         );
       }
     } finally {
@@ -801,6 +966,125 @@ export class FlatKnowledgeIndexBuffer {
     };
   }
 
+  private computeSlotVectorScore(slot: number, unitQuery: Float32Array): number {
+    const matrix = this._vectorMatrix;
+    const dims = this.dimensions;
+    const vecOffset = slot * dims;
+    let dot = 0;
+    if (dims === 128) {
+      for (let d = 0; d < 128; d += 8) {
+        dot +=
+          matrix[vecOffset + d] * unitQuery[d] +
+          matrix[vecOffset + d + 1] * unitQuery[d + 1] +
+          matrix[vecOffset + d + 2] * unitQuery[d + 2] +
+          matrix[vecOffset + d + 3] * unitQuery[d + 3] +
+          matrix[vecOffset + d + 4] * unitQuery[d + 4] +
+          matrix[vecOffset + d + 5] * unitQuery[d + 5] +
+          matrix[vecOffset + d + 6] * unitQuery[d + 6] +
+          matrix[vecOffset + d + 7] * unitQuery[d + 7];
+      }
+    } else {
+      for (let d = 0; d < dims; d += 1) {
+        dot += matrix[vecOffset + d] * unitQuery[d];
+      }
+    }
+    if (!Number.isFinite(dot)) return 0;
+    if (dot >= 1) return 1;
+    if (dot <= 0) return 0;
+    return dot;
+  }
+
+  private computeGlobalBm25LexicalScore(
+    queryText: string,
+    uniqueQueryTokens: string[],
+    idfMap: Map<string, number>,
+    decoded: FlatIndexDecodedRecord,
+    dl: number,
+    matchedIdentifiers: string[],
+  ): { bm25Raw: number; lexicalScore: number; questionCoverage: number } {
+    const N = this._activeCount;
+    const avgDocLen = N > 0 ? Math.max(1, this._totalTokens / N) : 1;
+    const packedKeywords = decoded.keywords.join(KEYWORD_SEPARATOR);
+    const docTokens = tokenizeDemfText(
+      buildSlotLexicalText(decoded.question, decoded.answer, packedKeywords),
+    );
+    const effectiveDl = dl > 0 ? dl : Math.max(1, docTokens.length);
+
+    const tfMap = new Map<string, number>();
+    for (let i = 0; i < docTokens.length; i += 1) {
+      const tok = docTokens[i];
+      tfMap.set(tok, (tfMap.get(tok) ?? 0) + 1);
+    }
+
+    let bm25Raw = 0;
+    const lenRatio = effectiveDl / avgDocLen;
+    const normFactor = DEMF_BM25_K1 * (1 - DEMF_BM25_B + DEMF_BM25_B * lenRatio);
+
+    for (let i = 0; i < uniqueQueryTokens.length; i += 1) {
+      const qt = uniqueQueryTokens[i];
+      const tf = tfMap.get(qt) ?? 0;
+      if (tf <= 0) continue;
+      const idf = idfMap.get(qt) ?? 0;
+      if (idf <= 0) continue;
+      const numerator = tf * (DEMF_BM25_K1 + 1);
+      const denominator = tf + normFactor;
+      if (denominator > 0) {
+        bm25Raw += idf * (numerator / denominator);
+      }
+    }
+
+    let phraseBonus = 0;
+    const queryPhrase = tokenizeDemfText(queryText).join(' ');
+    const foldedQueryPhrase = foldVietnameseText(queryPhrase);
+    const questionPhrase = tokenizeDemfText(decoded.question).join(' ');
+    const foldedQuestionPhrase = foldVietnameseText(questionPhrase);
+    const answerPhrase = tokenizeDemfText(decoded.answer).join(' ');
+    const foldedAnswerPhrase = foldVietnameseText(answerPhrase);
+
+    if (queryTokensHavePhraseLength(uniqueQueryTokens, queryPhrase)) {
+      if (
+        (questionPhrase && questionPhrase === queryPhrase) ||
+        (foldedQuestionPhrase && foldedQuestionPhrase === foldedQueryPhrase)
+      ) {
+        phraseBonus += 2.5;
+      } else if (
+        (questionPhrase && questionPhrase.includes(queryPhrase)) ||
+        (foldedQuestionPhrase && foldedQuestionPhrase.includes(foldedQueryPhrase))
+      ) {
+        phraseBonus += 1.5;
+      } else if (
+        (answerPhrase && answerPhrase.includes(queryPhrase)) ||
+        (foldedAnswerPhrase && foldedAnswerPhrase.includes(foldedQueryPhrase))
+      ) {
+        phraseBonus += 0.8;
+      }
+    }
+
+    if (matchedIdentifiers.length > 0) {
+      const distinctFoldedIdents = new Set(matchedIdentifiers.map(foldVietnameseText));
+      phraseBonus += 1.5 * Math.min(2, distinctFoldedIdents.size);
+    }
+
+    const totalRaw = Number.isFinite(bm25Raw + phraseBonus)
+      ? Math.max(0, bm25Raw + phraseBonus)
+      : 0;
+    const lexicalScore = totalRaw > 0
+      ? totalRaw / (totalRaw + DEMF_LEXICAL_SATURATION_K)
+      : 0;
+    const questionCoverage = computeQueryCoverage(
+      queryText,
+      decoded.question,
+      decoded.answer,
+      decoded.keywords,
+    );
+
+    return {
+      bm25Raw: totalRaw,
+      lexicalScore: Number.isFinite(lexicalScore) ? Math.min(1, Math.max(0, lexicalScore)) : 0,
+      questionCoverage,
+    };
+  }
+
   searchTopK(
     queryOrVector: string | Float32Array,
     {
@@ -819,8 +1103,9 @@ export class FlatKnowledgeIndexBuffer {
     }
     if (this._activeCount === 0) return [];
 
+    const isTextQuery = typeof queryOrVector === 'string';
     let queryVec: Float32Array;
-    if (typeof queryOrVector === 'string') {
+    if (isTextQuery) {
       if (!queryOrVector.trim()) return [];
       queryVec = embedTextOffline(queryOrVector, this.dimensions);
     } else if (queryOrVector instanceof Float32Array) {
@@ -859,14 +1144,14 @@ export class FlatKnowledgeIndexBuffer {
     }
 
     const sourceFilterCode = source === null ? -1 : SOURCE_TO_CODE[source];
-    const heapSlots = new Int32Array(limit);
-    const heapScores = new Float64Array(limit);
+    const stage1Limit = isTextQuery ? Math.max(DEMF_STAGE1_MIN_POOL, limit) : limit;
+    const heapSlots = new Int32Array(stage1Limit);
+    const heapScores = new Float64Array(stage1Limit);
     let heapSize = 0;
 
     const meta = this._metaTable;
-    const matrix = this._vectorMatrix;
-    const dims = this.dimensions;
     const slots = this._slotCount;
+    const stage1MinVectorScore = isTextQuery ? -1 : minScore;
 
     for (let slot = 0; slot < slots; slot += 1) {
       const flags = meta[slot * DEMF_META_STRIDE_U32 + META_FLAGS];
@@ -874,31 +1159,10 @@ export class FlatKnowledgeIndexBuffer {
       if (approvedOnly && (flags & FLAG_APPROVED) === 0) continue;
       if (sourceFilterCode >= 0 && (flags & SOURCE_CODE_MASK) !== sourceFilterCode) continue;
 
-      const vecOffset = slot * dims;
-      let dot = 0;
-      if (dims === 128) {
-        for (let d = 0; d < 128; d += 8) {
-          dot +=
-            matrix[vecOffset + d] * unitQuery[d] +
-            matrix[vecOffset + d + 1] * unitQuery[d + 1] +
-            matrix[vecOffset + d + 2] * unitQuery[d + 2] +
-            matrix[vecOffset + d + 3] * unitQuery[d + 3] +
-            matrix[vecOffset + d + 4] * unitQuery[d + 4] +
-            matrix[vecOffset + d + 5] * unitQuery[d + 5] +
-            matrix[vecOffset + d + 6] * unitQuery[d + 6] +
-            matrix[vecOffset + d + 7] * unitQuery[d + 7];
-        }
-      } else {
-        for (let d = 0; d < dims; d += 1) {
-          dot += matrix[vecOffset + d] * unitQuery[d];
-        }
-      }
+      const score = this.computeSlotVectorScore(slot, unitQuery);
+      if (score < stage1MinVectorScore) continue;
 
-      if (!Number.isFinite(dot)) continue;
-      const score = dot > 1 ? 1 : (dot < -1 ? -1 : dot);
-      if (score < minScore) continue;
-
-      if (heapSize < limit) {
+      if (heapSize < stage1Limit) {
         heapSlots[heapSize] = slot;
         heapScores[heapSize] = score;
         siftUpMinHeap(heapSlots, heapScores, heapSize);
@@ -910,28 +1174,120 @@ export class FlatKnowledgeIndexBuffer {
       }
     }
 
-    if (heapSize === 0) return [];
+    if (!isTextQuery) {
+      if (heapSize === 0) return [];
+      const matches: FlatIndexSearchMatch[] = [];
+      for (let i = 0; i < heapSize; i += 1) {
+        const slot = heapSlots[i];
+        const decoded = this.decodeSlot(slot);
+        if (!decoded) continue;
+        matches.push({
+          slot,
+          score: heapScores[i],
+          vectorScore: heapScores[i],
+          record: decoded,
+        });
+      }
+      matches.sort((left, right) =>
+        right.score - left.score ||
+        left.record.source.localeCompare(right.record.source) ||
+        left.record.id.localeCompare(right.record.id)
+      );
+      return matches;
+    }
 
-    // Decode UTF-8 fields strictly for the Top-K winners only.
-    const matches: FlatIndexSearchMatch[] = [];
+    // Stage 1 candidate pool: Top-30 cosine winners + exact identifier matches from secondary index.
+    const candidatePool = new Map<number, { vectorScore: number; matchedIdentifiers: string[] }>();
     for (let i = 0; i < heapSize; i += 1) {
-      const slot = heapSlots[i];
+      candidatePool.set(heapSlots[i], {
+        vectorScore: heapScores[i],
+        matchedIdentifiers: [],
+      });
+    }
+
+    const queryIdentifiers = extractDocumentIdentifiers(queryOrVector);
+    for (let i = 0; i < queryIdentifiers.length; i += 1) {
+      const ident = queryIdentifiers[i];
+      const matchedSlots = this._identifierIndex.get(ident);
+      if (!matchedSlots) continue;
+      for (const slot of matchedSlots) {
+        const flags = meta[slot * DEMF_META_STRIDE_U32 + META_FLAGS];
+        if ((flags & FLAG_ACTIVE) === 0) continue;
+        if (approvedOnly && (flags & FLAG_APPROVED) === 0) continue;
+        if (sourceFilterCode >= 0 && (flags & SOURCE_CODE_MASK) !== sourceFilterCode) continue;
+
+        const existing = candidatePool.get(slot);
+        if (existing) {
+          existing.matchedIdentifiers.push(ident);
+        } else {
+          candidatePool.set(slot, {
+            vectorScore: this.computeSlotVectorScore(slot, unitQuery),
+            matchedIdentifiers: [ident],
+          });
+        }
+      }
+    }
+
+    if (candidatePool.size === 0) return [];
+
+    // Stage 2: decode ONLY the Stage 1 candidates and rerank with Global BM25 + Exact Phrase.
+    const queryTokens = tokenizeDemfText(queryOrVector);
+    const uniqueQueryTokens = [...new Set(queryTokens)];
+    const N = this._activeCount;
+    const idfMap = new Map<string, number>();
+    for (let i = 0; i < uniqueQueryTokens.length; i += 1) {
+      const qt = uniqueQueryTokens[i];
+      const df = this._dfMap.get(qt) ?? 0;
+      idfMap.set(qt, Math.log(1 + (N - df + 0.5) / (df + 0.5)));
+    }
+
+    const matches: FlatIndexSearchMatch[] = [];
+    for (const [slot, candidateInfo] of candidatePool.entries()) {
       const decoded = this.decodeSlot(slot);
       if (!decoded) continue;
+      const dl = meta[slot * DEMF_META_STRIDE_U32 + META_TOKEN_COUNT];
+      const { bm25Raw, lexicalScore, questionCoverage } = this.computeGlobalBm25LexicalScore(
+        queryOrVector,
+        uniqueQueryTokens,
+        idfMap,
+        decoded,
+        dl,
+        candidateInfo.matchedIdentifiers,
+      );
+      const vectorScore = candidateInfo.vectorScore;
+      const combined = DEMF_VECTOR_WEIGHT * vectorScore + DEMF_LEXICAL_WEIGHT * lexicalScore;
+      const finalScore = Number.isFinite(combined)
+        ? Math.min(1, Math.max(0, combined))
+        : 0;
+      if (finalScore < minScore) continue;
+
       matches.push({
         slot,
-        score: heapScores[i],
+        score: finalScore,
+        vectorScore,
+        lexicalScore,
+        bm25Raw,
+        matchedIdentifiers: candidateInfo.matchedIdentifiers.length > 0
+          ? [...new Set(candidateInfo.matchedIdentifiers)]
+          : undefined,
+        questionCoverage,
         record: decoded,
       });
     }
 
     matches.sort((left, right) =>
       right.score - left.score ||
+      (right.lexicalScore ?? 0) - (left.lexicalScore ?? 0) ||
+      (right.vectorScore ?? 0) - (left.vectorScore ?? 0) ||
       left.record.source.localeCompare(right.record.source) ||
       left.record.id.localeCompare(right.record.id)
     );
-    return matches;
+    return matches.slice(0, limit);
   }
+}
+
+function queryTokensHavePhraseLength(uniqueQueryTokens: string[], queryPhrase: string): boolean {
+  return uniqueQueryTokens.length >= 2 || queryPhrase.length >= 5;
 }
 
 export const workerFlatIndex = new FlatKnowledgeIndexBuffer();
@@ -957,6 +1313,145 @@ function toGenerationKnowledgeRecord(decoded: FlatIndexDecodedRecord, generation
   };
 }
 
+export interface HybridKnowledgeSearchResult extends KnowledgeSearchResult {
+  vectorScore?: number;
+  lexicalScore?: number;
+  bm25Raw?: number;
+  questionCoverage?: number;
+  matchedIdentifiers?: string[];
+}
+
+function rerankResultsWithGlobalBm25(
+  index: FlatKnowledgeIndexBuffer,
+  generationId: string,
+  query: string,
+  baseResults: KnowledgeSearchResult[],
+  {
+    source = null,
+    limit = 20,
+    minScore = 0.05,
+  }: {
+    source?: string | null;
+    limit?: number;
+    minScore?: number;
+  } = {},
+): HybridKnowledgeSearchResult[] {
+  const N = Math.max(index.count, baseResults.length, 1);
+  const avgDocLen = index.avgDocLen > 0 ? index.avgDocLen : 20;
+  const queryTokens = tokenizeDemfText(query);
+  const uniqueQueryTokens = [...new Set(queryTokens)];
+  const idfMap = new Map<string, number>();
+  for (let i = 0; i < uniqueQueryTokens.length; i += 1) {
+    const qt = uniqueQueryTokens[i];
+    const df = index.dfMap.get(qt) ?? 0;
+    idfMap.set(qt, Math.log(1 + (N - df + 0.5) / (df + 0.5)));
+  }
+
+  const candidateByKey = new Map<string, { record: GenerationKnowledgeRecord; vectorScore: number; matchedIdentifiers: string[]; retrievalBackend?: KnowledgeSearchResult['retrievalBackend'] }>();
+  for (const item of baseResults) {
+    const key = makeRecordLookupKey(String(item.record.source || 'learned'), String(item.record.id || ''));
+    const v = Number.isFinite(item.score) ? Math.min(1, Math.max(0, item.score)) : 0;
+    candidateByKey.set(key, {
+      record: item.record,
+      vectorScore: v,
+      matchedIdentifiers: [],
+      retrievalBackend: item.retrievalBackend,
+    });
+  }
+
+  const queryIdentifiers = extractDocumentIdentifiers(query);
+  for (let i = 0; i < queryIdentifiers.length; i += 1) {
+    const ident = queryIdentifiers[i];
+    const slots = index.identifierIndex.get(ident);
+    if (!slots) continue;
+    for (const slot of slots) {
+      const decoded = index.decodeSlot(slot);
+      if (!decoded || decoded.status !== 'approved') continue;
+      if (source && decoded.source !== source) continue;
+      const key = makeRecordLookupKey(decoded.source, decoded.id);
+      const existing = candidateByKey.get(key);
+      if (existing) {
+        existing.matchedIdentifiers.push(ident);
+      } else {
+        candidateByKey.set(key, {
+          record: toGenerationKnowledgeRecord(decoded, generationId),
+          vectorScore: 0.45,
+          matchedIdentifiers: [ident],
+          retrievalBackend: 'demf-v2',
+        });
+      }
+    }
+  }
+
+  const queryPhrase = queryTokens.join(' ');
+  const foldedQueryPhrase = foldVietnameseText(queryPhrase);
+  const reranked: HybridKnowledgeSearchResult[] = [];
+
+  for (const entry of candidateByKey.values()) {
+    const rec = entry.record;
+    const kw = Array.isArray(rec.keywords) ? rec.keywords.filter((item): item is string => typeof item === 'string') : [];
+    const docTokens = tokenizeDemfText([rec.question || '', rec.answer || '', ...kw].join(' '));
+    const dl = Math.max(1, docTokens.length);
+    const tfMap = new Map<string, number>();
+    for (let i = 0; i < docTokens.length; i += 1) {
+      tfMap.set(docTokens[i], (tfMap.get(docTokens[i]) ?? 0) + 1);
+    }
+
+    let bm25Raw = 0;
+    const normFactor = DEMF_BM25_K1 * (1 - DEMF_BM25_B + DEMF_BM25_B * (dl / avgDocLen));
+    for (let i = 0; i < uniqueQueryTokens.length; i += 1) {
+      const qt = uniqueQueryTokens[i];
+      const tf = tfMap.get(qt) ?? 0;
+      if (tf <= 0) continue;
+      const idf = idfMap.get(qt) ?? 0;
+      if (idf <= 0) continue;
+      bm25Raw += idf * ((tf * (DEMF_BM25_K1 + 1)) / (tf + normFactor));
+    }
+
+    let phraseBonus = 0;
+    const questionPhrase = tokenizeDemfText(rec.question || '').join(' ');
+    const foldedQuestionPhrase = foldVietnameseText(questionPhrase);
+    const answerPhrase = tokenizeDemfText(rec.answer || '').join(' ');
+    const foldedAnswerPhrase = foldVietnameseText(answerPhrase);
+    if (queryTokensHavePhraseLength(uniqueQueryTokens, queryPhrase)) {
+      if (questionPhrase === queryPhrase || foldedQuestionPhrase === foldedQueryPhrase) {
+        phraseBonus += 2.5;
+      } else if (questionPhrase.includes(queryPhrase) || foldedQuestionPhrase.includes(foldedQueryPhrase)) {
+        phraseBonus += 1.5;
+      } else if (answerPhrase.includes(queryPhrase) || foldedAnswerPhrase.includes(foldedQueryPhrase)) {
+        phraseBonus += 0.8;
+      }
+    }
+    if (entry.matchedIdentifiers.length > 0) {
+      const distinctIdents = new Set(entry.matchedIdentifiers.map(foldVietnameseText));
+      phraseBonus += 1.5 * Math.min(2, distinctIdents.size);
+    }
+
+    const totalRaw = Number.isFinite(bm25Raw + phraseBonus) ? Math.max(0, bm25Raw + phraseBonus) : 0;
+    const lexicalScore = totalRaw > 0 ? totalRaw / (totalRaw + DEMF_LEXICAL_SATURATION_K) : 0;
+    const finalScore = Math.min(1, Math.max(0, DEMF_VECTOR_WEIGHT * entry.vectorScore + DEMF_LEXICAL_WEIGHT * lexicalScore));
+    if (!Number.isFinite(finalScore) || finalScore < minScore) continue;
+
+    reranked.push({
+      record: rec,
+      score: finalScore,
+      vectorScore: entry.vectorScore,
+      lexicalScore,
+      bm25Raw: totalRaw,
+      questionCoverage: computeQueryCoverage(query, String(rec.question || ''), String(rec.answer || ''), kw),
+      ...(entry.matchedIdentifiers.length > 0 ? { matchedIdentifiers: [...new Set(entry.matchedIdentifiers)] } : {}),
+      retrievalBackend: entry.retrievalBackend,
+    });
+  }
+
+  reranked.sort((left, right) =>
+    right.score - left.score ||
+    (right.lexicalScore ?? 0) - (left.lexicalScore ?? 0) ||
+    (right.vectorScore ?? 0) - (left.vectorScore ?? 0)
+  );
+  return reranked.slice(0, limit);
+}
+
 function searchVectorsWithFlatIndex(
   db: SqliteDatabase,
   generationId: string,
@@ -970,7 +1465,7 @@ function searchVectorsWithFlatIndex(
     limit?: number;
     minScore?: number;
   } = {},
-): KnowledgeSearchResult[] {
+): HybridKnowledgeSearchResult[] {
   const index = ensureWorkerFlatIndexSynced(db, generationId);
   const topMatches = index.searchTopK(query, {
     source,
@@ -981,6 +1476,11 @@ function searchVectorsWithFlatIndex(
   return topMatches.map((match) => ({
     record: toGenerationKnowledgeRecord(match.record, generationId),
     score: match.score,
+    vectorScore: match.vectorScore,
+    lexicalScore: match.lexicalScore,
+    bm25Raw: match.bm25Raw,
+    questionCoverage: match.questionCoverage,
+    ...(match.matchedIdentifiers ? { matchedIdentifiers: match.matchedIdentifiers } : {}),
     retrievalBackend: 'demf-v2',
   }));
 }
@@ -993,7 +1493,7 @@ async function searchKnowledgeVectorsAccelerated(
     candidateLimit?: number;
     minScore?: number;
   } = {},
-): Promise<KnowledgeSearchResult[]> {
+): Promise<HybridKnowledgeSearchResult[]> {
   if (typeof query !== 'string' || !query.trim()) return [];
   const {
     source = null,
@@ -1013,11 +1513,18 @@ async function searchKnowledgeVectorsAccelerated(
   const { generationId } = sqliteEnsureActiveGeneration(db);
   const pretrained = await sqliteSearchPretrainedKnowledgeVectors(db, generationId, query, {
     source,
-    limit,
+    limit: Math.max(DEMF_STAGE1_MIN_POOL, limit),
     candidateLimit,
-    minScore,
+    minScore: -1,
   });
-  if (pretrained?.length) return pretrained;
+  if (pretrained?.length) {
+    const index = ensureWorkerFlatIndexSynced(db, generationId);
+    return rerankResultsWithGlobalBm25(index, generationId, query, pretrained, {
+      source,
+      limit,
+      minScore,
+    });
+  }
   return searchVectorsWithFlatIndex(db, generationId, query, {
     source,
     limit,
@@ -1025,7 +1532,7 @@ async function searchKnowledgeVectorsAccelerated(
   });
 }
 
-async function searchHybridCandidatesAccelerated(
+async function searchHybridDetailedAccelerated(
   query: string,
   options: {
     source?: string | null;
@@ -1035,7 +1542,7 @@ async function searchHybridCandidatesAccelerated(
     minScore?: number;
     pretrainedQueryVector?: Float32Array | null;
   } = {},
-): Promise<GenerationKnowledgeRecord[]> {
+): Promise<{ candidates: GenerationKnowledgeRecord[]; vectorResults: HybridKnowledgeSearchResult[] }> {
   const {
     source = null,
     maxCandidates = 1200,
@@ -1063,21 +1570,37 @@ async function searchHybridCandidatesAccelerated(
       })
     : [];
 
-  let vectorResults: KnowledgeSearchResult[] | null = null;
+  let vectorResults: HybridKnowledgeSearchResult[] | null = null;
   if (pretrainedQueryVector instanceof Float32Array) {
-    vectorResults = sqliteSearchPretrainedVectors(db, generationId, pretrainedQueryVector, {
+    const pretrained = sqliteSearchPretrainedVectors(db, generationId, pretrainedQueryVector, {
       source,
-      limit: vectorLimit,
+      limit: Math.max(DEMF_STAGE1_MIN_POOL, vectorLimit),
       candidateLimit,
-      minScore,
+      minScore: -1,
     });
+    if (pretrained?.length) {
+      const index = ensureWorkerFlatIndexSynced(db, generationId);
+      vectorResults = rerankResultsWithGlobalBm25(index, generationId, query, pretrained, {
+        source,
+        limit: vectorLimit,
+        minScore,
+      });
+    }
   } else if (sqliteGetPretrainedEmbeddingMetadata(db)?.ready) {
-    vectorResults = await sqliteSearchPretrainedKnowledgeVectors(db, generationId, query, {
+    const pretrained = await sqliteSearchPretrainedKnowledgeVectors(db, generationId, query, {
       source,
-      limit: vectorLimit,
+      limit: Math.max(DEMF_STAGE1_MIN_POOL, vectorLimit),
       candidateLimit,
-      minScore,
+      minScore: -1,
     });
+    if (pretrained?.length) {
+      const index = ensureWorkerFlatIndexSynced(db, generationId);
+      vectorResults = rerankResultsWithGlobalBm25(index, generationId, query, pretrained, {
+        source,
+        limit: vectorLimit,
+        minScore,
+      });
+    }
   }
 
   if (!vectorResults?.length) {
@@ -1088,7 +1611,23 @@ async function searchHybridCandidatesAccelerated(
     });
   }
 
-  return mergeHybridRankedCandidates(vectorResults, lexical, maxCandidates);
+  const candidates = mergeHybridRankedCandidates(vectorResults, lexical, maxCandidates);
+  return { candidates, vectorResults };
+}
+
+async function searchHybridCandidatesAccelerated(
+  query: string,
+  options: {
+    source?: string | null;
+    maxCandidates?: number;
+    limitPerTerm?: number;
+    maxIndexedTerms?: number;
+    minScore?: number;
+    pretrainedQueryVector?: Float32Array | null;
+  } = {},
+): Promise<GenerationKnowledgeRecord[]> {
+  const { candidates } = await searchHybridDetailedAccelerated(query, options);
+  return candidates;
 }
 
 async function syncWorkerFlatIndexAfterMutation(
@@ -1524,8 +2063,68 @@ if (isDedicatedWorkerEnv) {
         self.postMessage({ requestId, channel, error: 'Câu hỏi tìm kiếm không hợp lệ.' });
         return;
       }
-      const candidates = await searchHybridCandidatesAccelerated(query);
-      const result = findBestAnswer(query, candidates);
+      const { candidates, vectorResults } = await searchHybridDetailedAccelerated(query);
+      const lexicalResult = findBestAnswer(query, candidates);
+      const topHybrid = vectorResults[0] ?? null;
+
+      let result: Record<string, unknown>;
+      if (lexicalResult.status === 'matched' && lexicalResult.score === 1 && lexicalResult.entry) {
+        const matchedHybrid = vectorResults.find(
+          (item) => item.record.id === lexicalResult.entry?.id && item.record.source === lexicalResult.entry?.source,
+        );
+        result = {
+          ...lexicalResult,
+          questionCoverage: 1,
+          ...(matchedHybrid
+            ? {
+                vectorScore: matchedHybrid.vectorScore,
+                lexicalScore: matchedHybrid.lexicalScore,
+                bm25Raw: matchedHybrid.bm25Raw,
+                matchedIdentifiers: matchedHybrid.matchedIdentifiers,
+              }
+            : {}),
+        };
+      } else if (topHybrid) {
+        const hybridScore = Number.isFinite(topHybrid.score) ? topHybrid.score : 0;
+        const hybridStatus = hybridScore >= 0.85
+          ? 'matched'
+          : (hybridScore >= 0.55 ? 'ambiguous' : 'unknown');
+        result = {
+          status: hybridStatus,
+          answer: topHybrid.record.answer || lexicalResult.answer,
+          entry: topHybrid.record,
+          score: hybridScore,
+          vectorScore: topHybrid.vectorScore,
+          lexicalScore: topHybrid.lexicalScore,
+          bm25Raw: topHybrid.bm25Raw,
+          questionCoverage: topHybrid.questionCoverage,
+          ...(topHybrid.matchedIdentifiers ? { matchedIdentifiers: topHybrid.matchedIdentifiers } : {}),
+          question: query,
+        };
+      } else {
+        const fallbackCoverage = lexicalResult.entry
+          ? computeQueryCoverage(
+              query,
+              String(lexicalResult.entry.question || ''),
+              String(lexicalResult.entry.answer || ''),
+              lexicalResult.entry.keywords,
+            )
+          : 0;
+        result = {
+          ...lexicalResult,
+          questionCoverage: fallbackCoverage,
+        };
+      }
+
+      const topScoreByKey = new Map<string, number>();
+      for (let i = 0; i < vectorResults.length; i += 1) {
+        const item = vectorResults[i];
+        topScoreByKey.set(
+          makeRecordLookupKey(String(item.record.source || 'learned'), String(item.record.id || '')),
+          item.score,
+        );
+      }
+
       const context = includeCandidates
         ? candidates.slice(0, 3).map((item) => ({
             id: item.id,
@@ -1535,6 +2134,9 @@ if (isDedicatedWorkerEnv) {
             source: item.source || '',
             category: item.category || item.categoryId || '',
             categoryId: item.categoryId || item.category || '',
+            ...(topScoreByKey.has(makeRecordLookupKey(String(item.source || 'learned'), String(item.id || '')))
+              ? { score: topScoreByKey.get(makeRecordLookupKey(String(item.source || 'learned'), String(item.id || ''))) }
+              : {}),
           }))
         : undefined;
       self.postMessage({
