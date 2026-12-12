@@ -25,10 +25,12 @@ import {
   normalizeRecordVerification,
   normalizeText,
   pickRecordVerification,
+  sha256Hex,
   stampVerifiedRecord,
+  yieldToMainThread,
   type UnknownRecord,
 } from './../../utils/textNormalization.ts';
-import { sha256Hex, type GenerationKnowledgeRecord } from './../../infrastructure/database/generationIndexing.ts';
+import type { GenerationKnowledgeRecord } from './../../infrastructure/database/generationIndexing.ts';
 import type { KnowledgeExportReport } from './../../utils/chatStorage.ts';
 export { sha256Hex };
 
@@ -158,9 +160,6 @@ function buildExportVerificationOptions(baseData: unknown, entries: readonly Unk
   return { baseIds, learnedIds };
 }
 
-async function yieldExportChunk() {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
 
 function stampExportedEntry(
   entry: unknown,
@@ -209,7 +208,7 @@ async function stampExportedQaDataAsync(
   for (let index = 0; index < qaData.length; index += 1) {
     stamped[index] = stampExportedEntry(qaData[index], resolutionActionById, baseIds, learnedIds);
     if ((index + 1) % chunkSize === 0 && index + 1 < qaData.length) {
-      await yieldExportChunk();
+      await yieldToMainThread();
     }
   }
   return stamped;

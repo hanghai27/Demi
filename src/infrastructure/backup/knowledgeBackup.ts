@@ -10,10 +10,10 @@ import {
   GENERATION_CLEANUP_PREFIX,
   checkStorageQuotaForBytes,
   createUniqueId,
-  initSqliteKnowledgeDb,
   isRemoteKnowledgeStore,
   remoteKnowledgeInvoke,
   remoteKnowledgeOpenStream,
+  requireSqliteKnowledgeDb as requireGenerationSqliteDb,
   sha256Hex,
   sqliteActivateGeneration,
   sqliteAssertWriteBarrierClear,
@@ -45,6 +45,7 @@ import type {
   SqliteDatabase,
 } from './../database/generationIndexing.ts';
 import {
+  asUnknownRecord,
   collectPaginatedRecords,
   createKnowledgeSignature,
   KNOWLEDGE_SOURCES,
@@ -164,12 +165,8 @@ interface RestoreJournal {
   [key: string]: unknown;
 }
 
-async function requireSqliteKnowledgeDb(): Promise<SqliteDatabase> {
-  const db = await initSqliteKnowledgeDb();
-  if (!db) {
-    throw new Error('Kho kiến thức SQLite không khả dụng trên trình duyệt này.');
-  }
-  return db;
+function requireSqliteKnowledgeDb(): Promise<SqliteDatabase> {
+  return requireGenerationSqliteDb('Kho kiến thức SQLite không khả dụng trên trình duyệt này.');
 }
 
 /**
@@ -272,11 +269,6 @@ interface BackupImportEvent {
   };
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
 
 function validateStreamBackupHeader(item: Record<string, unknown>): StreamBackupHeader {
   const version = item.version;
@@ -535,7 +527,7 @@ async function* iterateVerifiedStreamRecords(
 
       for (const rawValue of records) {
         totalItems += 1;
-        const rawRecord = asRecord(rawValue);
+        const rawRecord = asUnknownRecord(rawValue);
         if (!rawRecord) throw new Error('Backup chứa bản ghi không hợp lệ.');
         if (rawRecord.backupType === 'knowledge-version' && header.version >= 2) {
           const version = rawRecord.version as GenerationVersionRecord;
@@ -743,7 +735,7 @@ export async function stageKnowledgeRecordsRestore({
 
   try {
     for (const rawRecord of records) {
-      const candidate = asRecord(rawRecord);
+      const candidate = asUnknownRecord(rawRecord);
       const source = candidate?.source;
       if (!candidate || typeof source !== 'string' || !KNOWLEDGE_SOURCES.includes(source as KnowledgeBackupSource)) {
         throw new Error('Backup chứa nguồn kiến thức không hợp lệ.');
@@ -1384,27 +1376,6 @@ export async function exportFullBackup(
   return backup;
 }
 
-function exportStreamingBackup(options: {
-  chunkSize?: number;
-  onProgress?: BackupProgressCallback;
-}) {
-  return createKnowledgeBackupStream(options);
-}
-
-function stageStreamingBackup(file: ReadableBackupFile, options: {
-  batchSize?: number;
-  onProgress?: BackupProgressCallback;
-}) {
-  return stageKnowledgeRestore(file, options);
-}
-
-async function commitStreamingBackup(restoreId: string, options?: CommitStagedRestoreOptions) {
-  return commitStagedKnowledgeRestore(restoreId, options);
-}
-
-function discardStreamingBackup(restoreId: string) {
-  return discardStagedKnowledgeRestore(restoreId);
-}
 
 export { getGenerationCutoverConfig };
 
@@ -1581,7 +1552,7 @@ export function createBackupManagement({
         label: 'Đang xuất backup streaming và tính checksum...',
       });
       const writable = await handle.createWritable();
-      await exportStreamingBackup({
+      await createKnowledgeBackupStream({
         onProgress: (progress: BackupProgressInfo) => {
           const processed = Number(progress?.processed) || 0;
           const total = Number(progress?.total) || 0;
@@ -1644,7 +1615,7 @@ export function createBackupManagement({
       label: 'Đang áp dụng backup streaming vào kho kiến thức...',
     });
     try {
-      await commitStreamingBackup(pending.staged.restoreId);
+      await commitStagedKnowledgeRestore(pending.staged.restoreId);
       committed = true;
       await refreshLearnedKnowledge();
       await refreshReviewProposals();
@@ -1656,7 +1627,7 @@ export function createBackupManagement({
       let reportedError = error;
       if (!committed && pending.staged?.restoreId) {
         try {
-          await discardStreamingBackup(pending.staged.restoreId);
+          await discardStagedKnowledgeRestore(pending.staged.restoreId);
         } catch (cleanupError) {
           reportedError = new Error(
             `Không thể dọn dữ liệu khôi phục tạm: ${formatErrorMessage(cleanupError)}`,
@@ -1699,14 +1670,14 @@ export function createBackupManagement({
     activePendingBackup = null;
     setPendingBackupConfirm?.(null);
     if (pending?.kind === 'streaming-backup' && pending.staged?.restoreId) {
-      await discardStreamingBackup(pending.staged.restoreId).catch(() => {});
+      await discardStagedKnowledgeRestore(pending.staged.restoreId).catch(() => {});
     }
   };
 
   const discardSupersededPendingBackup = () => {
     if (activePendingBackup?.kind === 'streaming-backup' && activePendingBackup.staged?.restoreId) {
       const staleRestoreId = activePendingBackup.staged.restoreId;
-      void discardStreamingBackup(staleRestoreId).catch(() => {});
+      void discardStagedKnowledgeRestore(staleRestoreId).catch(() => {});
     }
     activePendingBackup = null;
   };
@@ -1726,7 +1697,7 @@ export function createBackupManagement({
       label: 'Đang đọc và xác minh checksum backup streaming...',
     });
     try {
-      staged = await stageStreamingBackup(file, {
+      staged = await stageKnowledgeRestore(file, {
         onProgress: (progress: BackupProgressInfo) => {
           const records = Number(progress?.records ?? progress?.processed) || 0;
           const total = Number(progress?.total) || records;
@@ -1755,7 +1726,7 @@ export function createBackupManagement({
         `Đã kiểm tra backup streaming.\n- Bản ghi và lịch sử: ${staged.records}\n- Chunk: ${staged.chunks}\n- SHA-256 root: ${staged.rootChecksum}\n\nKhôi phục thay bản ghi kiến thức hiện tại; lịch sử phiên bản và rà soát trong backup được bổ sung, còn lịch sử sẵn có được giữ lại. Tiếp tục?`
       );
       if (!confirmed) {
-        await discardStreamingBackup(staged.restoreId);
+        await discardStagedKnowledgeRestore(staged.restoreId);
         return;
       }
       await commitPendingStreamingBackup(pending);
@@ -1763,7 +1734,7 @@ export function createBackupManagement({
       let reportedError = error;
       if (staged?.restoreId) {
         try {
-          await discardStreamingBackup(staged.restoreId);
+          await discardStagedKnowledgeRestore(staged.restoreId);
         } catch (cleanupError) {
           reportedError = new Error(
             `Không thể dọn dữ liệu khôi phục tạm: ${formatErrorMessage(cleanupError)}`,

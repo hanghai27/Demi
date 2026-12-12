@@ -1,5 +1,6 @@
 import { calculateSimilarity } from './../retrieval/chatbotEngine.ts';
 import {
+  createUniqueId,
   extractKeywords,
   normalizeRecordKeywords,
   validateKnowledgeQuestionAndAnswer,
@@ -62,9 +63,6 @@ function tryWasm<T>(invoke: () => T): T | undefined {
  * }} LearnedKnowledgeEntry
  */
 
-function createLearnedRecordId(prefix = 'learn') {
-  return `${prefix}_${globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`}`;
-}
 
 /**
  * @param {string} payload
@@ -167,7 +165,7 @@ function learnFromCommandJs(payload: string, existing: Array<Record<string, unkn
       duplicate: match.item,
       similarity: match.similarity,
       entry: {
-        id: createLearnedRecordId('learn_review'),
+        id: createUniqueId('learn_review', '_'),
         targetId: typeof match.item.id === 'string' ? match.item.id : String(match.item.id ?? ''),
         question,
         answer,
@@ -185,7 +183,7 @@ function learnFromCommandJs(payload: string, existing: Array<Record<string, unkn
     updated: false,
     reviewRequired: false,
     entry: {
-      id: createLearnedRecordId('learn'),
+      id: createUniqueId('learn', '_'),
       question,
       answer,
       keywords: normalizeRecordKeywords([], { fallbackText: question }),
@@ -217,8 +215,8 @@ export function learnFromCommand(payload: string, existing: Array<Record<string,
       return JSON.parse(learn(
         String(payload ?? ''),
         JSON.stringify(list),
-        createLearnedRecordId('learn_review'),
-        createLearnedRecordId('learn'),
+        createUniqueId('learn_review', '_'),
+        createUniqueId('learn', '_'),
         now,
       ));
     });

@@ -4,6 +4,7 @@ import {
   canonicalizeValue,
   collectUniqueApprovedRecords,
   createRecordVersionSnapshot,
+  createUniqueId,
   getNextMonotonicVersionTimestamp,
   getRecordEmbeddingInput,
   hasValidKnowledgeHistoryEntries,
@@ -19,8 +20,10 @@ import {
   rankVectorMatches,
   resolveRecordConflictPolicy,
   selectRarestKeys,
+  sha256Hex,
   uniqueTrimmedStrings,
 } from './../../utils/textNormalization.ts';
+export { createUniqueId, sha256Hex };
 // Shared quota, SQLite transaction, multi-tab write-barrier and embedding-cache primitives.
 export const LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY = 'knowledge:legacy-write-barrier-v1';
 const DEFAULT_BARRIER_LEASE_MS = 10 * 60 * 1000;
@@ -294,25 +297,6 @@ export async function checkStorageQuotaForBytes(
   return { supported: true, quota, usage, available };
 }
 
-export function createUniqueId(prefix = '') {
-  const random = globalThis.crypto?.randomUUID?.() ||
-    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  return prefix ? `${prefix}-${random}` : random;
-}
-
-export async function sha256Hex(
-  input: string | ArrayBuffer | ArrayBufferView,
-  unsupportedMessage = 'Trình duyệt không hỗ trợ Web Crypto API để xác minh checksum SHA-256.',
-) {
-  if (!globalThis.crypto?.subtle) {
-    throw new Error(unsupportedMessage);
-  }
-  const data = (typeof input === 'string' ? new TextEncoder().encode(input) : input) as BufferSource;
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
-}
 
 function asWriteBarrier(value: unknown): LegacyWriteBarrier | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -343,10 +327,7 @@ export async function acquireLegacyKnowledgeWriteBarrier(
 ) {
   if (!Number.isInteger(leaseMs) || leaseMs < 30_000 || leaseMs > 60 * 60 * 1000) throw new RangeError('leaseMs must be between 30 seconds and one hour.');
   const ownerId = createUniqueId('write-barrier');
-  const sqliteDb = database || await initSqliteKnowledgeDb();
-  if (!sqliteDb) {
-    throw new Error('Knowledge storage is unavailable.');
-  }
+  const sqliteDb = database || await requireSqliteKnowledgeDb('Knowledge storage is unavailable.');
   const acquiredAt = Date.now();
   sqliteTransaction(sqliteDb, () => {
     const current = sqliteGetMetadataValue(sqliteDb, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY);
@@ -362,10 +343,7 @@ export async function acquireLegacyKnowledgeWriteBarrier(
 
 export async function renewLegacyKnowledgeWriteBarrier(database: SqliteDatabase, token: WriteBarrierToken) {
   if (!token?.ownerId || !Number.isInteger(token.leaseMs)) throw new TypeError('A valid write barrier token is required.');
-  const sqliteDb = database || await initSqliteKnowledgeDb();
-  if (!sqliteDb) {
-    throw new Error('Knowledge storage is unavailable.');
-  }
+  const sqliteDb = database || await requireSqliteKnowledgeDb('Knowledge storage is unavailable.');
   sqliteTransaction(sqliteDb, () => {
     const current = asWriteBarrier(sqliteGetMetadataValue(sqliteDb, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY));
     if (!current || current.ownerId !== token.ownerId ||
@@ -817,24 +795,15 @@ const SQLITE_MEMORY_FILE_NAME = ':memory:';
 
 /**
  * [SQLITE] Lazily boots the SQLite WASM engine.
- * - Node.js / non-window runtimes (unit tests): `sqlite3.oo1.DB(':memory:')`
- *   on the WASM linear memory — no OPFS required.
- * - Browser (main thread or Dedicated Worker): `OpfsSAHPoolDb`
- *   (opfs-sahpool VFS) for persistent on-disk storage. OPFS failures throw an
- *   OPFS_UNAVAILABLE error — there is intentionally no silent :memory:
- *   fallback in the browser because it would lose all data on reload.
- * - Node.js / jsdom tests: `sqlite3.oo1.DB(':memory:')` on the WASM linear
- *   memory — no OPFS required.
+ * - Browser (Dedicated Worker / top-level): `poolUtil.OpfsSAHPoolDb` (or `oo1.OpfsDb`)
+ *   for persistent storage, falling back cleanly to `:memory:` when OPFS is
+ *   unavailable or blocked (e.g., sandboxed/iframe preview or private browsing).
+ * - Node.js / jsdom tests: `sqlite3.oo1.DB(':memory:')` on WASM linear memory.
  * Returns null only when the WASM module itself cannot be instantiated.
  */
 export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
   if (!sqliteKnowledgePromise) {
-    // OPFS sync access handles exist only inside Dedicated Web Workers, so
-    // every real browser context (main thread or worker) must persist via
-    // OPFS or fail loudly — a silent :memory: fallback would lose all data
-    // on reload. Only Node.js and DOM-less test environments (jsdom has no
-    // Worker) may use the in-memory database.
-    const requireOpfs = isDedicatedWorkerScope() ||
+    const preferOpfs = isDedicatedWorkerScope() ||
       (typeof window !== 'undefined' && typeof window.Worker === 'function');
     sqliteKnowledgePromise = (async () => {
       try {
@@ -880,36 +849,43 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
           if (typeof MemoryDb !== 'function') return null;
           return openSchema(new MemoryDb(SQLITE_MEMORY_FILE_NAME, 'c'));
         };
-        if (!requireOpfs) {
+        if (!preferOpfs) {
           return openMemoryDb();
         }
         try {
-          if (typeof sqlite3.installOpfsSAHPoolVfs === 'function') {
-            await sqlite3.installOpfsSAHPoolVfs({ initialCapacity: 8 });
-          }
-          const DbCtor = oo1.OpfsSAHPoolDb ?? oo1.OpfsDb;
+          const poolUtil = typeof sqlite3.installOpfsSAHPoolVfs === 'function'
+            ? (await sqlite3.installOpfsSAHPoolVfs({ initialCapacity: 8 }) as unknown as {
+                OpfsSAHPoolDb?: SqliteDbCtor;
+              })
+            : null;
+          const DbCtor = poolUtil?.OpfsSAHPoolDb ?? oo1.OpfsSAHPoolDb ?? oo1.OpfsDb;
           if (typeof DbCtor !== 'function') {
             throw new Error('OPFS SQLite VFS is unavailable in this browser.');
           }
           return openSchema(new DbCtor(SQLITE_FILE_NAME));
         } catch (error) {
-          const opfsError = new Error(
-            `OPFS SQLite không khả dụng: ${error instanceof Error ? error.message : String(error)}`
-          ) as Error & { code?: string };
-          opfsError.code = 'OPFS_UNAVAILABLE';
-          throw opfsError;
+          console.warn(
+            'Demi: OPFS SQLite không khả dụng; chuyển sang lưu trữ tạm thời (:memory:).',
+            error,
+          );
+          return openMemoryDb();
         }
       } catch (error) {
         sqliteKnowledgePromise = null;
-        if ((error as { code?: string } | null)?.code === 'OPFS_UNAVAILABLE') {
-          throw error;
-        }
         console.warn('Demi: SQLite WASM không khả dụng.', error);
         return null;
       }
     })();
   }
   return sqliteKnowledgePromise;
+}
+
+export async function requireSqliteKnowledgeDb(
+  unavailableMessage = 'Kho kiến thức không khả dụng trong môi trường này.',
+): Promise<SqliteDatabase> {
+  const db = await initSqliteKnowledgeDb();
+  if (!db) throw new Error(unavailableMessage);
+  return db;
 }
 
 /**

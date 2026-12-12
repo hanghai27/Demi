@@ -23,7 +23,7 @@ import * as knowledgeBackupModule from './../backup/knowledgeBackup.ts';
 import * as generationIndexingModule from './../database/generationIndexing.ts';
 import {
   deserializeRpcArgs,
-  initSqliteKnowledgeDb,
+  requireSqliteKnowledgeDb,
 } from './../database/generationIndexing.ts';
 
 const wasmRuntimeReady = loadDemiWasm().then((wasm) => {
@@ -79,8 +79,7 @@ async function resolveRpcCallable(
   fn: string,
 ): Promise<{ callable: (...args: unknown[]) => unknown }> {
   if (store) {
-    const db = await initSqliteKnowledgeDb();
-    if (!db) throw new Error('Kho kiến thức không khả dụng trong môi trường này.');
+    const db = await requireSqliteKnowledgeDb();
     const target = (generationIndexingModule as unknown as Record<string, unknown>)[fn];
     if (typeof target !== 'function') {
       throw new Error(`Thao tác kho kiến thức không hợp lệ: ${fn}.`);

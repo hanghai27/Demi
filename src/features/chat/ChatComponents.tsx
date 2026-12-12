@@ -402,20 +402,32 @@ const COMPOSER_CHIP_CLASS =
 const MENU_ITEM_CLASS =
   'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-[var(--text-secondary)] transition-[transform,opacity] duration-150 hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45';
 
+const KNOWLEDGE_SOURCE_LABELS = {
+  origin: {
+    learned: 'Người dùng dạy',
+    user_learning: 'Người dùng dạy',
+    custom: 'Kho tùy chỉnh',
+    pack: 'Gói kiến thức',
+    bundled: 'Kho đóng gói',
+    fallback: 'Kho tri thức',
+  },
+  short: {
+    learned: 'Đã học',
+    user_learning: 'Đã học',
+    custom: 'Tùy chỉnh',
+    pack: 'Gói mở rộng',
+    bundled: 'Đóng gói',
+    fallback: 'Đã học',
+  },
+} as const;
+
+function formatKnowledgeSourceLabel(source: unknown, variant: 'origin' | 'short') {
+  const table = KNOWLEDGE_SOURCE_LABELS[variant];
+  return (table as Record<string, string>)[typeof source === 'string' ? source : ''] || table.fallback;
+}
+
 function formatSourceOriginLabel(source: unknown) {
-  switch (source) {
-    case 'learned':
-    case 'user_learning':
-      return 'Người dùng dạy';
-    case 'custom':
-      return 'Kho tùy chỉnh';
-    case 'pack':
-      return 'Gói kiến thức';
-    case 'bundled':
-      return 'Kho đóng gói';
-    default:
-      return 'Kho tri thức';
-  }
+  return formatKnowledgeSourceLabel(source, 'origin');
 }
 
 // ---------------------------------------------------------------------------
@@ -1620,18 +1632,7 @@ function formatCategoryLabel(categoryId: string | null | undefined) {
 }
 
 function formatSourceLabel(source: unknown) {
-  switch (source) {
-    case 'custom':
-      return 'Tùy chỉnh';
-    case 'pack':
-      return 'Gói mở rộng';
-    case 'bundled':
-      return 'Đóng gói';
-    case 'learned':
-    case 'user_learning':
-    default:
-      return 'Đã học';
-  }
+  return formatKnowledgeSourceLabel(source, 'short');
 }
 
 function isRecordEditable(item: { source?: unknown } | null | undefined) {
@@ -3757,59 +3758,45 @@ function buildExportResolutionNotice(conflicts: readonly unknown[], decisions: R
 
   if (activeGroups.length === 1) {
     const [onlyGroup] = activeGroups[0];
-    switch (onlyGroup) {
-      case 'replaceDelete':
-        return {
-          isDestructive: true,
-          summaryText:
-            'Lưu ý: Khi xuất tệp, dữ liệu sẽ được ghi đè trực tiếp bằng câu trả lời mới và loại bỏ hoàn toàn bản ghi cũ khỏi cả tệp JSON xuất ra lẫn kho lưu trữ cục bộ.',
-          items: null,
-        };
-      case 'replaceKeep':
-        return {
-          isDestructive: false,
-          summaryText:
-            'Lưu ý: Khi xuất tệp, bản ghi trong tệp JSON sẽ được cập nhật bằng câu trả lời mới; dữ liệu trong kho lưu trữ cục bộ vẫn được giữ nguyên.',
-          items: null,
-        };
-      case 'separateDelete':
-        return {
-          isDestructive: true,
-          summaryText:
-            'Lưu ý: Khi xuất tệp, câu trả lời đã học sẽ được lưu thành bản ghi mới và bản ghi cũ sẽ bị xóa khỏi cả tệp JSON xuất ra lẫn kho lưu trữ cục bộ.',
-          items: null,
-        };
-      case 'separateKeep':
-        return {
-          isDestructive: false,
-          summaryText:
-            'Lưu ý: Khi xuất tệp, câu trả lời đã học sẽ được thêm thành bản ghi mới trong tệp JSON; bản ghi cũ vẫn được giữ nguyên.',
-          items: null,
-        };
-      case 'existingDelete':
-        return {
-          isDestructive: true,
-          summaryText:
-            'Lưu ý: Khi xuất tệp, bản ghi cũ trong tệp JSON được giữ nguyên; câu trả lời đã học sẽ bị xóa khỏi kho Học tập cục bộ.',
-          items: null,
-        };
-      case 'existingKeep':
-        return {
-          isDestructive: false,
-          summaryText:
-            'Lưu ý: Khi xuất tệp, bản ghi cũ trong tệp JSON được giữ nguyên; câu trả lời đã học vẫn được lưu trong kho cục bộ.',
-          items: null,
-        };
-      case 'skip':
-        return {
-          isDestructive: false,
-          summaryText:
-            'Lưu ý: Các mục được chọn bỏ qua sẽ không đưa thay đổi vào tệp JSON xuất ra và giữ nguyên toàn bộ dữ liệu cục bộ.',
-          items: null,
-        };
-      default:
-        return null;
-    }
+    const singleGroupNotices: Record<string, { isDestructive: boolean; summaryText: string }> = {
+      replaceDelete: {
+        isDestructive: true,
+        summaryText:
+          'Lưu ý: Khi xuất tệp, dữ liệu sẽ được ghi đè trực tiếp bằng câu trả lời mới và loại bỏ hoàn toàn bản ghi cũ khỏi cả tệp JSON xuất ra lẫn kho lưu trữ cục bộ.',
+      },
+      replaceKeep: {
+        isDestructive: false,
+        summaryText:
+          'Lưu ý: Khi xuất tệp, bản ghi trong tệp JSON sẽ được cập nhật bằng câu trả lời mới; dữ liệu trong kho lưu trữ cục bộ vẫn được giữ nguyên.',
+      },
+      separateDelete: {
+        isDestructive: true,
+        summaryText:
+          'Lưu ý: Khi xuất tệp, câu trả lời đã học sẽ được lưu thành bản ghi mới và bản ghi cũ sẽ bị xóa khỏi cả tệp JSON xuất ra lẫn kho lưu trữ cục bộ.',
+      },
+      separateKeep: {
+        isDestructive: false,
+        summaryText:
+          'Lưu ý: Khi xuất tệp, câu trả lời đã học sẽ được thêm thành bản ghi mới trong tệp JSON; bản ghi cũ vẫn được giữ nguyên.',
+      },
+      existingDelete: {
+        isDestructive: true,
+        summaryText:
+          'Lưu ý: Khi xuất tệp, bản ghi cũ trong tệp JSON được giữ nguyên; câu trả lời đã học sẽ bị xóa khỏi kho Học tập cục bộ.',
+      },
+      existingKeep: {
+        isDestructive: false,
+        summaryText:
+          'Lưu ý: Khi xuất tệp, bản ghi cũ trong tệp JSON được giữ nguyên; câu trả lời đã học vẫn được lưu trong kho cục bộ.',
+      },
+      skip: {
+        isDestructive: false,
+        summaryText:
+          'Lưu ý: Các mục được chọn bỏ qua sẽ không đưa thay đổi vào tệp JSON xuất ra và giữ nguyên toàn bộ dữ liệu cục bộ.',
+      },
+    };
+    const notice = singleGroupNotices[onlyGroup];
+    return notice ? { ...notice, items: null } : null;
   }
 
   const groupLabels: Record<string, (count: number) => string> = {

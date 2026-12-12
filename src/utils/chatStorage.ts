@@ -16,6 +16,7 @@ import {
   pickRecordVerification,
   sliceTextHeadSafe,
   stampVerifiedRecord,
+  yieldToMainThread,
   type UnknownRecord,
 } from './textNormalization.ts';
 
@@ -2318,9 +2319,6 @@ function triggerJsonBlobDownload(blob: Blob, fileName: string) {
   window.setTimeout(() => URL.revokeObjectURL?.(fileUrl), 60000);
 }
 
-function yieldToMainThread() {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
 
 function hasLargeArraySubtree(
   value: unknown,

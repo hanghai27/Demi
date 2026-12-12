@@ -1,6 +1,6 @@
 export type UnknownRecord = Record<string, unknown>;
 
-function asUnknownRecord(value: unknown): UnknownRecord | null {
+export function asUnknownRecord(value: unknown): UnknownRecord | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as UnknownRecord
     : null;
@@ -379,6 +379,30 @@ export function createAbortError(message = 'Thao tác đã bị hủy.'): Error 
   const error = new Error(message);
   error.name = 'AbortError';
   return error;
+}
+
+export function createUniqueId(prefix = '', separator = '-'): string {
+  const random = globalThis.crypto?.randomUUID?.() ||
+    `${Date.now().toString(36)}${separator}${Math.random().toString(36).slice(2, 10)}`;
+  return prefix ? `${prefix}${separator}${random}` : random;
+}
+
+export async function sha256Hex(
+  input: string | ArrayBuffer | ArrayBufferView,
+  unsupportedMessage = 'Trình duyệt không hỗ trợ Web Crypto API để xác minh checksum SHA-256.',
+): Promise<string> {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error(unsupportedMessage);
+  }
+  const data = (typeof input === 'string' ? new TextEncoder().encode(input) : input) as BufferSource;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 export const KNOWLEDGE_SOURCES = Object.freeze(['bundled', 'custom', 'learned', 'pack']);

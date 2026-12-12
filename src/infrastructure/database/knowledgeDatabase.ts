@@ -10,6 +10,7 @@ import {
 import { getOfflineVectorKeys } from './../../engines/retrieval/embeddingEngine.ts';
 import {
   initSqliteKnowledgeDb,
+  requireSqliteKnowledgeDb,
   isRemoteKnowledgeStore,
   remoteKnowledgeInvoke,
   remoteKnowledgeStoreInvoke,
@@ -95,13 +96,11 @@ function knowledgeStoreUnavailable(): Error {
 
 /**
  * [SQLITE] Resolves the SQLite store. Regular tabs persist through the OPFS
- * SAH pool; incognito tabs and Node tests fall back to :memory: on the WASM
- * linear memory. Throws when sqlite-wasm cannot initialize at all.
+ * SAH pool; restricted/iframe contexts, incognito tabs, and Node tests fall back
+ * to :memory: on the WASM linear memory. Throws when sqlite-wasm cannot initialize at all.
  */
-async function resolveSqliteKnowledgeDb(): Promise<SqliteDatabase> {
-  const db = await initSqliteKnowledgeDb();
-  if (!db) throw knowledgeStoreUnavailable();
-  return db;
+function resolveSqliteKnowledgeDb(): Promise<SqliteDatabase> {
+  return requireSqliteKnowledgeDb('Kho kiến thức không khả dụng trong môi trường này.');
 }
 
 /**
@@ -125,8 +124,7 @@ async function resolveSqliteReadDb({
   expectedGenerationId = null,
   expectedPointerRevision = null,
 }: PointerSnapshotExpectation = {}): Promise<{ db: SqliteDatabase; generationId: string }> {
-  const db = await initSqliteKnowledgeDb();
-  if (!db) throw knowledgeStoreUnavailable();
+  const db = await resolveSqliteKnowledgeDb();
   // Mirror the open-time bootstrap: readers observe an initialized
   // gen-initial generation instead of an empty pointer.
   sqliteEnsureActiveGeneration(db);
@@ -264,6 +262,38 @@ export const mergePretrainedEmbeddingIntoCurrentRecord = mergePretrainedEmbeddin
  *   }) => void | Promise<void>,
  * }} [options]
  */
+function normalizeUniqueKnowledgeRecords(
+  records: unknown[],
+  source: string,
+  duplicateError: (id: unknown) => string,
+  mapRecord?: (record: KnowledgeRecord) => KnowledgeRecord,
+): KnowledgeRecord[] {
+  const ids = new Set<unknown>();
+  return records.map((raw) => {
+    const input = mapRecord ? mapRecord(raw as KnowledgeRecord) : (raw as KnowledgeRecord);
+    const record = normalizeKnowledgeRecord(input, source);
+    if (ids.has(record.id)) {
+      throw new Error(duplicateError(record.id));
+    }
+    ids.add(record.id);
+    return record;
+  });
+}
+
+function validateVectorSearchParams(
+  source: string | null,
+  limit: number,
+  candidateLimit: number,
+  minScore: number,
+) {
+  if (source !== null) assertKnowledgeSource(source);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
+    !Number.isInteger(candidateLimit) || candidateLimit < 1 || candidateLimit > 5000 ||
+    typeof minScore !== 'number' || minScore < -1 || minScore > 1) {
+    throw new RangeError('Tham số Vector Search không hợp lệ.');
+  }
+}
+
 export async function putKnowledgeRecords(records: KnowledgeRecord[], {
   source = 'pack',
   batchSize = KNOWLEDGE_BATCH_SIZE,
@@ -307,20 +337,11 @@ export async function putKnowledgeRecords(records: KnowledgeRecord[], {
     throw new TypeError('onProgress phải là một hàm.');
   }
 
-  // Normalize once up-front so both storage backends validate with the same
-  // Vietnamese error messages and enforce the duplicate-ID guard.
+  // Normalize once up-front so storage validates with consistent Vietnamese
+  // error messages and enforces the duplicate-ID guard.
   const normalized = prenormalized
     ? records
-    : records.map((record) => normalizeKnowledgeRecord(record, source));
-  if (!prenormalized) {
-    const ids = new Set();
-    for (const record of normalized) {
-      if (ids.has(record.id)) {
-        throw new Error(`ID bị trùng trong dữ liệu: ${record.id}.`);
-      }
-      ids.add(record.id);
-    }
-  }
+    : normalizeUniqueKnowledgeRecords(records, source, (id) => `ID bị trùng trong dữ liệu: ${id}.`);
 
   // [SQLITE] Primary path: stream batches into OPFS SQLite without
   // materializing a prepared array for the whole input.
@@ -553,12 +574,11 @@ export async function replaceKnowledgeSource(source: string, records: unknown[])
     throw new TypeError('Danh sách kiến thức phải là một mảng.');
   }
 
-  const normalized = records.map((record) => normalizeKnowledgeRecord(record as KnowledgeRecord, source));
-  const ids = new Set();
-  for (const record of normalized) {
-    if (ids.has(record.id)) throw new Error(`ID bị trùng trong nguồn ${source}: ${record.id}.`);
-    ids.add(record.id);
-  }
+  const normalized = normalizeUniqueKnowledgeRecords(
+    records,
+    source,
+    (id) => `ID bị trùng trong nguồn ${source}: ${id}.`,
+  );
 
   // [SQLITE] Primary source replacement; sqlite fns self-ensure the active generation.
   const sqliteDb = await resolveSqliteKnowledgeDb();
@@ -575,14 +595,12 @@ export async function replaceKnowledgePack(packId: string, records: unknown[]) {
     throw new TypeError('Danh sách bản ghi trong gói phải là một mảng.');
   }
 
-  const normalized = records.map((record) =>
-    normalizeKnowledgeRecord({ ...(record as KnowledgeRecord), packId }, 'pack')
+  const normalized = normalizeUniqueKnowledgeRecords(
+    records,
+    'pack',
+    (id) => `ID bị trùng trong gói kiến thức: ${id}.`,
+    (record) => ({ ...record, packId }),
   );
-  const ids = new Set();
-  for (const record of normalized) {
-    if (ids.has(record.id)) throw new Error(`ID bị trùng trong gói kiến thức: ${record.id}.`);
-    ids.add(record.id);
-  }
 
   // [SQLITE] Primary pack replacement; sqlite fns self-ensure the active generation.
   const sqliteDb = await resolveSqliteKnowledgeDb();
@@ -663,12 +681,7 @@ export async function searchPretrainedKnowledgeVectors(query: string, {
   }]);
   if (remoteResult) return remoteResult;
   if (typeof query !== 'string' || !query.trim()) return null;
-  if (source !== null) assertKnowledgeSource(source);
-  if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
-    !Number.isInteger(candidateLimit) || candidateLimit < 1 || candidateLimit > 5000 ||
-    typeof minScore !== 'number' || minScore < -1 || minScore > 1) {
-    throw new RangeError('Tham số Vector Search không hợp lệ.');
-  }
+  validateVectorSearchParams(source, limit, candidateLimit, minScore);
 
   // [SQLITE] Primary pretrained vector search when SQLite owns the store;
   // falls back to the IDB repo otherwise. Errors propagate (returns null only
@@ -705,12 +718,7 @@ export async function searchKnowledgeVectors(query: string, {
   }]);
   if (remoteResult) return remoteResult;
   if (typeof query !== 'string' || !query.trim()) return [];
-  if (source !== null) assertKnowledgeSource(source);
-  if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
-    !Number.isInteger(candidateLimit) || candidateLimit < 1 || candidateLimit > 5000 ||
-    typeof minScore !== 'number' || minScore < -1 || minScore > 1) {
-    throw new RangeError('Tham số Vector Search không hợp lệ.');
-  }
+  validateVectorSearchParams(source, limit, candidateLimit, minScore);
 
   // [SQLITE] Primary combined vector search when SQLite owns the store;
   // storage errors propagate to the caller.
