@@ -28,13 +28,80 @@ interface WorkerPendingEntry {
 }
 
 interface WorkerBridgeOptions<TEntry extends WorkerPendingEntry> {
-  createWorker: () => Worker;
+  createWorker?: () => Worker;
+  sharedWorker?: SharedKnowledgeWorkerPool;
+  channel?: string;
   disposedMessage?: string;
   defaultErrorMessage?: string;
   messageErrorMessage?: string;
   onMessage: (message: WorkerMessage, entry: TEntry) => void;
   cleanupEntry?: (requestId: number, entry: TEntry) => void;
 }
+
+/**
+ * Shared pool for the knowledge-runtime worker.
+ *
+ * knowledgeSearch.worker.ts serves BOTH the search protocol and the db RPC
+ * protocol, and it is the only OPFS SQLite owner (opfs-sahpool allows a single
+ * sync access handle per file). Every client must share ONE Worker instance —
+ * a second instance would fail to open the database. Clients are namespaced
+ * by `channel` so responses route to the right pending map even though each
+ * bridge keeps an independent requestId counter.
+ */
+interface SharedKnowledgeWorkerPool {
+  acquire(): Worker;
+  recycle(error?: Error): void;
+  subscribe(handler: (error: Error) => void): () => void;
+}
+
+let nextWorkerChannelId = 0;
+
+function createKnowledgeWorkerChannel(prefix: string): string {
+  nextWorkerChannelId += 1;
+  return `${prefix}-${nextWorkerChannelId}`;
+}
+
+const knowledgeWorkerPool: SharedKnowledgeWorkerPool = (() => {
+  let worker: Worker | null = null;
+  const lostHandlers = new Set<(error: Error) => void>();
+
+  function broadcast(error: Error) {
+    const doomed = worker;
+    worker = null;
+    doomed?.terminate();
+    for (const handler of [...lostHandlers]) handler(error);
+  }
+
+  return {
+    acquire() {
+      if (worker) return worker;
+      if (typeof Worker === 'undefined') {
+        throw new Error('Trình duyệt không hỗ trợ Web Worker.');
+      }
+      const created = new Worker(
+        new URL('./knowledgeSearch.worker.ts', import.meta.url),
+        { type: 'module', name: 'demi-knowledge-runtime' }
+      );
+      worker = created;
+      created.addEventListener('error', (event) => {
+        broadcast(new Error(event.message || 'Worker kho kiến thức gặp lỗi.'));
+      });
+      created.addEventListener('messageerror', () => {
+        broadcast(new Error('Không thể giải mã phản hồi từ Worker kho kiến thức.'));
+      });
+      return created;
+    },
+    recycle(error?: Error) {
+      broadcast(error ?? new Error('Worker kho kiến thức đã được khởi động lại.'));
+    },
+    subscribe(handler: (error: Error) => void) {
+      lostHandlers.add(handler);
+      return () => {
+        lostHandlers.delete(handler);
+      };
+    },
+  };
+})();
 
 function validateTimeout(timeoutMs: number) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
@@ -53,6 +120,8 @@ function isRecoverableWorkerStateError(error: unknown) {
 
 function createWorkerBridge<TEntry extends WorkerPendingEntry>({
   createWorker,
+  sharedWorker,
+  channel,
   disposedMessage = 'Web Worker đã được đóng.',
   defaultErrorMessage = 'Web Worker gặp lỗi.',
   messageErrorMessage = 'Không thể giải mã phản hồi từ Web Worker.',
@@ -77,6 +146,14 @@ function createWorkerBridge<TEntry extends WorkerPendingEntry>({
   }
 
   function terminateWorker(error: unknown, getErrorForRequest?: (requestId: number, error: unknown) => unknown) {
+    if (sharedWorker) {
+      // Reject our own pending entries with caller-specific mapping first;
+      // recycling the pool then notifies every other client sharing it.
+      if (error) rejectPending(error, getErrorForRequest);
+      worker = null;
+      sharedWorker.recycle(error instanceof Error ? error : undefined);
+      return;
+    }
     worker?.terminate();
     worker = null;
     if (error) rejectPending(error, getErrorForRequest);
@@ -85,13 +162,22 @@ function createWorkerBridge<TEntry extends WorkerPendingEntry>({
   function getWorker() {
     if (disposed) throw new Error(disposedMessage);
     if (worker) return worker;
-    if (typeof Worker === 'undefined') {
-      throw new Error('Trình duyệt không hỗ trợ Web Worker.');
+    if (sharedWorker) {
+      worker = sharedWorker.acquire();
+    } else {
+      if (createWorker === undefined) {
+        throw new Error('Worker factory is not configured.');
+      }
+      if (typeof Worker === 'undefined') {
+        throw new Error('Trình duyệt không hỗ trợ Web Worker.');
+      }
+      worker = createWorker();
     }
-
-    worker = createWorker();
     worker.addEventListener('message', (event) => {
       const message = event.data || {};
+      // Messages without a channel come from legacy/mock workers; accept them.
+      // Only a *different* defined channel belongs to another client.
+      if (channel !== undefined && message.channel !== undefined && message.channel !== channel) return;
       const entry = pending.get(message.requestId);
       if (!entry) return;
       try {
@@ -100,12 +186,13 @@ function createWorkerBridge<TEntry extends WorkerPendingEntry>({
         terminateWorker(error instanceof Error ? error : new Error(defaultErrorMessage));
       }
     });
-
-    const handleFailure = (message: string) => {
-      terminateWorker(new Error(message));
-    };
-    worker.addEventListener('error', (event) => handleFailure(event.message || defaultErrorMessage));
-    worker.addEventListener('messageerror', () => handleFailure(messageErrorMessage));
+    if (!sharedWorker) {
+      const handleFailure = (message: string) => {
+        terminateWorker(new Error(message));
+      };
+      worker.addEventListener('error', (event) => handleFailure(event.message || defaultErrorMessage));
+      worker.addEventListener('messageerror', () => handleFailure(messageErrorMessage));
+    }
     return worker;
   }
 
@@ -131,10 +218,13 @@ function createWorkerBridge<TEntry extends WorkerPendingEntry>({
       entry = createEntry({ requestId, resolve, reject });
       pending.set(requestId, entry);
       try {
+        const outbound = channel === undefined
+          ? { requestId, ...payload }
+          : { requestId, channel, ...payload };
         if (transfer !== undefined) {
-          activeWorker.postMessage({ ...payload, requestId }, transfer);
+          activeWorker.postMessage(outbound, transfer);
         } else {
-          activeWorker.postMessage({ requestId, ...payload });
+          activeWorker.postMessage(outbound);
         }
       } catch (error) {
         clearPendingEntry(requestId, entry);
@@ -143,6 +233,22 @@ function createWorkerBridge<TEntry extends WorkerPendingEntry>({
     });
     entry.promise = promise;
     return promise;
+  }
+
+  if (sharedWorker) {
+    // Pool-initiated loss (crash or another client's recycle): drop our worker
+    // reference and reject everything still pending. Self-unsubscribe once the
+    // bridge is disposed so repeated mount/unmount cycles do not accumulate
+    // handlers in the pool.
+    let unsubscribe: (() => void) | null = null;
+    unsubscribe = sharedWorker.subscribe((error) => {
+      if (disposed) {
+        unsubscribe?.();
+        return;
+      }
+      worker = null;
+      rejectPending(error);
+    });
   }
 
   return {
@@ -190,10 +296,8 @@ export function createKnowledgeSearchClient() {
       : new Error('Web Worker đã dừng do một yêu cầu bị hủy.');
 
   const bridge = createWorkerBridge<SearchPendingEntry>({
-    createWorker: () => new Worker(
-      new URL('./knowledgeSearch.worker.ts', import.meta.url),
-      { type: 'module', name: 'demi-knowledge-search' }
-    ),
+    sharedWorker: knowledgeWorkerPool,
+    channel: createKnowledgeWorkerChannel('search'),
     defaultErrorMessage: 'Web Worker tìm kiếm gặp lỗi.',
     messageErrorMessage: 'Không thể giải mã phản hồi từ Web Worker.',
     cleanupEntry,
@@ -735,7 +839,9 @@ function rebuildRpcError(payload: unknown): Error {
 }
 
 export function createKnowledgeDbClient() {
+  const channel = createKnowledgeWorkerChannel('db');
   let worker: Worker | null = null;
+  let listenedWorker: Worker | null = null;
   let nextRequestId = 0;
   let nextStreamId = 0;
   const pendingInvokes = new Map<number, DbInvokePending>();
@@ -759,16 +865,13 @@ export function createKnowledgeDbClient() {
 
   function ensureWorker() {
     if (worker) return worker;
-    if (typeof Worker === 'undefined') {
-      throw new Error('Trình duyệt không hỗ trợ Web Worker.');
-    }
-    const created = new Worker(
-      new URL('./knowledgeSearch.worker.ts', import.meta.url),
-      { type: 'module', name: 'demi-knowledge-db' }
-    );
+    const created = knowledgeWorkerPool.acquire();
     worker = created;
+    if (listenedWorker === created) return created;
+    listenedWorker = created;
     created.addEventListener('message', (event) => {
       const message = (event.data || {}) as UnknownRecord;
+      if (message.channel !== undefined && message.channel !== channel) return;
       const requestId = typeof message.requestId === 'number' ? message.requestId : null;
       const streamId = typeof message.streamId === 'number' ? message.streamId : null;
 
@@ -843,15 +946,15 @@ export function createKnowledgeDbClient() {
         entry.resolve(message.result);
       }
     });
-    const failWorker = (message: string) => {
-      if (worker === created) worker = null;
-      created.terminate();
-      settleInvokeError(new Error(message));
-    };
-    created.addEventListener('error', (event) => failWorker(event.message || 'Worker kho kiến thức gặp lỗi.'));
-    created.addEventListener('messageerror', () => failWorker('Không thể giải mã phản hồi từ Worker kho kiến thức.'));
     return created;
   }
+
+  // Pool-initiated loss (crash or another client's recycle): drop our worker
+  // reference and reject every pending invoke/stream.
+  knowledgeWorkerPool.subscribe((error) => {
+    worker = null;
+    settleInvokeError(error);
+  });
 
   function invokeRequest(
     payload: UnknownRecord,
@@ -862,7 +965,7 @@ export function createKnowledgeDbClient() {
     return new Promise((resolve, reject) => {
       pendingInvokes.set(requestId, { resolve, reject, callbacks });
       try {
-        activeWorker.postMessage({ requestId, ...payload });
+        activeWorker.postMessage({ requestId, channel, ...payload });
       } catch (error) {
         pendingInvokes.delete(requestId);
         reject(error);
@@ -891,7 +994,7 @@ export function createKnowledgeDbClient() {
     return new Promise((resolve, reject) => {
       pendingStreamReads.set(streamId, { resolve, reject });
       try {
-        activeWorker.postMessage({ streamId, ...payload });
+        activeWorker.postMessage({ streamId, channel, ...payload });
       } catch (error) {
         pendingStreamReads.delete(streamId);
         reject(error);
@@ -951,7 +1054,7 @@ export function createKnowledgeDbClient() {
       cancel() {
         cleanup();
         try {
-          activeWorker.postMessage({ type: 'db-stream-cancel', streamId });
+          activeWorker.postMessage({ type: 'db-stream-cancel', streamId, channel });
         } catch {
           // Worker already gone; nothing to cancel.
         }

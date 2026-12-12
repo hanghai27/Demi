@@ -63,12 +63,12 @@ function serializeRpcError(error: unknown): UnknownRecord {
 
 type RpcCallbackFactory = (index: number) => (...callbackArgs: unknown[]) => void;
 
-function makeRpcCallbackFactory(channelId: number, useStreamId: boolean): RpcCallbackFactory {
+function makeRpcCallbackFactory(channelId: number, useStreamId: boolean, channel: unknown): RpcCallbackFactory {
   return (index: number) => (...callbackArgs: unknown[]) => {
     self.postMessage(
       useStreamId
-        ? { streamId: channelId, cb: index, data: callbackArgs[0] }
-        : { requestId: channelId, cb: index, data: callbackArgs[0] },
+        ? { streamId: channelId, cb: index, data: callbackArgs[0], channel }
+        : { requestId: channelId, cb: index, data: callbackArgs[0], channel },
     );
   };
 }
@@ -110,11 +110,11 @@ async function handleDbInvoke(message: UnknownRecord) {
       message.store === true,
       fn,
     );
-    const preparedArgs = deserializeRpcArgs(args, makeRpcCallbackFactory(requestId, false));
+    const preparedArgs = deserializeRpcArgs(args, makeRpcCallbackFactory(requestId, false, message.channel));
     const result = await callable(...preparedArgs);
-    self.postMessage({ requestId, result });
+    self.postMessage({ requestId, channel: message.channel, result });
   } catch (error) {
-    self.postMessage({ requestId, error: serializeRpcError(error) });
+    self.postMessage({ requestId, channel: message.channel, error: serializeRpcError(error) });
   }
 }
 
@@ -128,15 +128,15 @@ async function handleDbStreamOpen(message: UnknownRecord) {
       message.store === true,
       fn,
     );
-    const preparedArgs = deserializeRpcArgs(args, makeRpcCallbackFactory(streamId, true));
+    const preparedArgs = deserializeRpcArgs(args, makeRpcCallbackFactory(streamId, true, message.channel));
     const result = await callable(...preparedArgs);
     if (!(result instanceof ReadableStream)) {
       throw new TypeError(`Thao tác ${fn} không trả về ReadableStream.`);
     }
     rpcStreamReaders.set(streamId, result.getReader());
-    self.postMessage({ streamId, ready: true });
+    self.postMessage({ streamId, channel: message.channel, ready: true });
   } catch (error) {
-    self.postMessage({ streamId, error: serializeRpcError(error) });
+    self.postMessage({ streamId, channel: message.channel, error: serializeRpcError(error) });
   }
 }
 
@@ -144,20 +144,20 @@ async function handleDbStreamNext(message: UnknownRecord) {
   const streamId = message.streamId as number;
   const reader = rpcStreamReaders.get(streamId);
   if (!reader) {
-    self.postMessage({ streamId, error: { name: 'Error', message: `Luồng ${streamId} không tồn tại.` } });
+    self.postMessage({ streamId, channel: message.channel, error: { name: 'Error', message: `Luồng ${streamId} không tồn tại.` } });
     return;
   }
   try {
     const { done, value } = await reader.read();
     if (done) {
       rpcStreamReaders.delete(streamId);
-      self.postMessage({ streamId, done: true });
+      self.postMessage({ streamId, channel: message.channel, done: true });
     } else {
-      self.postMessage({ streamId, chunk: value });
+      self.postMessage({ streamId, channel: message.channel, chunk: value });
     }
   } catch (error) {
     rpcStreamReaders.delete(streamId);
-    self.postMessage({ streamId, error: serializeRpcError(error) });
+    self.postMessage({ streamId, channel: message.channel, error: serializeRpcError(error) });
   }
 }
 
@@ -202,6 +202,7 @@ self.addEventListener('message', async (event) => {
   await wasmRuntimeReady;
   const {
     requestId,
+    channel,
     type,
     query,
     manifest,
@@ -218,7 +219,7 @@ self.addEventListener('message', async (event) => {
   }
   if (!Number.isSafeInteger(requestId) || requestId < 1) return;
   if (!SUPPORTED_WORKER_TYPES.has(type)) {
-    self.postMessage({ requestId, error: 'Loại yêu cầu worker không hợp lệ.' });
+    self.postMessage({ requestId, channel, error: 'Loại yêu cầu worker không hợp lệ.' });
     return;
   }
 
@@ -227,9 +228,9 @@ self.addEventListener('message', async (event) => {
       const result = await prepareVerifiedExportReport(baseData, entries, {
         chunkSize: 25,
         yieldBetweenChunks: false,
-        onProgress: (progress: { stage: string; processed: number; total: number }) => self.postMessage({ requestId, progress }),
+        onProgress: (progress: { stage: string; processed: number; total: number }) => self.postMessage({ requestId, channel, progress }),
       });
-      self.postMessage({ requestId, result });
+      self.postMessage({ requestId, channel, result });
       return;
     }
 
@@ -239,9 +240,9 @@ self.addEventListener('message', async (event) => {
         entries,
         choices,
         precomputedReport,
-        (progress: ExportProgressInfo) => self.postMessage({ requestId, progress }),
+        (progress: ExportProgressInfo) => self.postMessage({ requestId, channel, progress }),
       );
-      self.postMessage({ requestId, result });
+      self.postMessage({ requestId, channel, result });
       return;
     }
 
@@ -249,17 +250,18 @@ self.addEventListener('message', async (event) => {
       const index = await clearPretrainedEmbeddingIndex({
         onProgress: (progress: KnowledgeProgress) => self.postMessage({
           requestId,
+          channel,
           progress: { stage: 'remove-index', ...progress },
         }),
       });
       const cache = await removePretrainedEmbeddingModel();
-      self.postMessage({ requestId, result: { index, cache } });
+      self.postMessage({ requestId, channel, result: { index, cache } });
       return;
     }
 
     if (type === 'install-embedding-model') {
       const model = await installPretrainedEmbeddingModel((progress: unknown) => {
-        self.postMessage({ requestId, progress: { stage: 'download', ...(progress as Record<string, unknown>) } });
+        self.postMessage({ requestId, channel, progress: { stage: 'download', ...(progress as Record<string, unknown>) } });
       });
       // Do not advertise an old or partially rebuilt index as ready.
       await setKnowledgeMetadata('pretrained-embedding-v1', { ready: false, indexed: 0 });
@@ -267,6 +269,7 @@ self.addEventListener('message', async (event) => {
         batchSize: 16,
         onProgress: (progress: KnowledgeProgress) => self.postMessage({
           requestId,
+          channel,
           progress: { stage: 'index', ...progress },
         }),
       });
@@ -283,7 +286,7 @@ self.addEventListener('message', async (event) => {
         indexed: index.processed,
         installedAt: new Date().toISOString(),
       });
-      self.postMessage({ requestId, result: { model, index } });
+      self.postMessage({ requestId, channel, result: { model, index } });
       return;
     }
 
@@ -293,12 +296,12 @@ self.addEventListener('message', async (event) => {
       }
       const file = new Blob([buffer as BlobPart]);
       const result = await installKnowledgePack({ manifest, file });
-      self.postMessage({ requestId, result });
+      self.postMessage({ requestId, channel, result });
       return;
     }
 
     if (typeof query !== 'string' || !query.trim()) {
-      self.postMessage({ requestId, error: 'Câu hỏi tìm kiếm không hợp lệ.' });
+      self.postMessage({ requestId, channel, error: 'Câu hỏi tìm kiếm không hợp lệ.' });
       return;
     }
     const candidates = await searchKnowledgeHybridCandidates(query);
@@ -316,6 +319,7 @@ self.addEventListener('message', async (event) => {
       : undefined;
     self.postMessage({
       requestId,
+      channel,
       result,
       candidateCount: candidates.length,
       ...(context ? { candidates: context } : {}),
@@ -323,6 +327,7 @@ self.addEventListener('message', async (event) => {
   } catch (error) {
     self.postMessage({
       requestId,
+      channel,
       error: formatErrorMessage(error, 'Không thể tìm kiếm kho kiến thức.'),
     });
   }
