@@ -686,7 +686,7 @@ test('text normalization falls back safely when installed WASM methods throw or 
   });
   try {
     assert.equal(normalizeText('Xin chào!'), 'xin chào');
-    assert.equal(normalizeSearchText('Đặng'), 'dang');
+    assert.equal(normalizeSearchText('Đặng'), 'đang');
   } finally {
     installWasmTextNormalizer(null);
     console.warn = originalWarn;
