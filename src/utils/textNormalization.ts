@@ -452,6 +452,13 @@ interface KnowledgePage<TRecord, TCursor> {
   nextCursor: TCursor;
 }
 
+function isSamePaginationCursor(left: unknown, right: unknown): boolean {
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((value, index) => value === right[index]);
+  }
+  return Object.is(left, right);
+}
+
 export async function collectPaginatedRecords<TRecord, TCursor>(
   fetchPage: (cursor: TCursor) => Promise<KnowledgePage<TRecord, TCursor>>,
   { initialCursor }: { initialCursor?: TCursor } = {},
@@ -462,7 +469,13 @@ export async function collectPaginatedRecords<TRecord, TCursor>(
     const page = await fetchPage(cursor);
     records.push(...page.records);
     if (!page.hasMore) return records;
+    const previousCursor = cursor;
     cursor = page.nextCursor;
+    // A non-advancing cursor would re-read the same page forever; fail loudly
+    // instead of silently returning a truncated collection.
+    if (isSamePaginationCursor(previousCursor, cursor)) {
+      throw new Error('Bộ phân trang không tiến triển; đã dừng để tránh lặp vô hạn.');
+    }
   }
 }
 

@@ -56,6 +56,16 @@ function warnSimilarityFallback(error: unknown) {
   console.warn('Demi: Rust/WASM similarity thất bại; dùng bộ xử lý JavaScript an toàn.', error);
 }
 
+/** Runs a WASM engine call, warning and returning undefined on failure. */
+function tryWasm<T>(invoke: () => T): T | undefined {
+  try {
+    return invoke();
+  } catch (error) {
+    warnSimilarityFallback(error);
+    return undefined;
+  }
+}
+
 function calculateLevenshteinFromChars(a: readonly string[], b: readonly string[]) {
   if (!a.length) return b.length;
   if (!b.length) return a.length;
@@ -84,15 +94,13 @@ function calculateLevenshteinFromChars(a: readonly string[], b: readonly string[
 }
 
 export function calculateLevenshtein(left: unknown, right: unknown) {
-  if (wasmSimilarityEngine?.calculateLevenshtein) {
-    try {
-      return wasmSimilarityEngine.calculateLevenshtein(
-        typeof left === 'string' ? left : '',
-        typeof right === 'string' ? right : '',
-      );
-    } catch (error) {
-      warnSimilarityFallback(error);
-    }
+  const levenshtein = wasmSimilarityEngine?.calculateLevenshtein;
+  if (levenshtein) {
+    const distance = tryWasm(() => levenshtein(
+      typeof left === 'string' ? left : '',
+      typeof right === 'string' ? right : '',
+    ));
+    if (distance !== undefined) return distance;
   }
   const normalizeComparable = (value: unknown) =>
     typeof value === 'string' ? value.normalize('NFC').toLowerCase() : '';
@@ -121,14 +129,11 @@ function buildNgramSet(normalizedText: string, size = 3): Set<string> {
  * without requiring a hand-maintained list of compound keywords.
  */
 export function extractCharacterNgrams(text: unknown, size = 3): string[] {
-  if (wasmSimilarityEngine?.extractCharacterNgrams) {
-    try {
-      const grams = JSON.parse(wasmSimilarityEngine.extractCharacterNgrams(text as string, size));
-      if (Array.isArray(grams) && grams.every((gram) => typeof gram === 'string')) {
-        return grams;
-      }
-    } catch (error) {
-      warnSimilarityFallback(error);
+  const extractNgrams = wasmSimilarityEngine?.extractCharacterNgrams;
+  if (extractNgrams) {
+    const grams = tryWasm(() => JSON.parse(extractNgrams(text as string, size)));
+    if (Array.isArray(grams) && grams.every((gram) => typeof gram === 'string')) {
+      return grams;
     }
   }
   return [...buildNgramSet(normalizeText(text), size)];
@@ -143,12 +148,10 @@ function diceSimilaritySets(a: Set<string>, b: Set<string>) {
 }
 
 export function calculateCharacterSimilarity(left: unknown, right: unknown, size = 3) {
-  if (wasmSimilarityEngine?.calculateCharacterSimilarity) {
-    try {
-      return wasmSimilarityEngine.calculateCharacterSimilarity(left as string, right as string, size);
-    } catch (error) {
-      warnSimilarityFallback(error);
-    }
+  const characterSimilarity = wasmSimilarityEngine?.calculateCharacterSimilarity;
+  if (characterSimilarity) {
+    const score = tryWasm(() => characterSimilarity(left as string, right as string, size));
+    if (score !== undefined) return score;
   }
   return diceSimilaritySets(
     buildNgramSet(normalizeText(left), size),
@@ -239,15 +242,13 @@ export function scorePreparedPair(
 }
 
 export function calculateSimilarity(left: unknown, right: unknown) {
-  if (wasmSimilarityEngine?.calculateSimilarity) {
-    try {
-      return wasmSimilarityEngine.calculateSimilarity(
-        typeof left === 'string' ? left : '',
-        typeof right === 'string' ? right : '',
-      );
-    } catch (error) {
-      warnSimilarityFallback(error);
-    }
+  const calculate = wasmSimilarityEngine?.calculateSimilarity;
+  if (calculate) {
+    const score = tryWasm(() => calculate(
+      typeof left === 'string' ? left : '',
+      typeof right === 'string' ? right : '',
+    ));
+    if (score !== undefined) return score;
   }
   return scorePreparedPair(prepareComparableText(left), prepareComparableText(right));
 }
@@ -402,19 +403,19 @@ function findBestAnswerJs(question: unknown, entries: KnowledgeEntry[] = [], opt
 export function findBestAnswer(question: unknown, entries: KnowledgeEntry[] = [], options: AnswerOptions = {}) {
   const highThreshold = options?.highThreshold ?? 0.62;
   const mediumThreshold = options?.mediumThreshold ?? 0.38;
+  const findBest = wasmSimilarityEngine?.findBestAnswer;
   if (
-    wasmSimilarityEngine?.findBestAnswer &&
+    findBest &&
     typeof question === 'string' &&
     Array.isArray(entries)
   ) {
-    try {
-      const raw = wasmSimilarityEngine.findBestAnswer(
+    const wasmResult = tryWasm(() => {
+      const result = JSON.parse(findBest(
         question,
         JSON.stringify(entries),
         highThreshold,
         mediumThreshold,
-      );
-      const result = JSON.parse(raw);
+      ));
       if (
         result && typeof result.status === 'string' &&
         typeof result.answer === 'string'
@@ -433,9 +434,9 @@ export function findBestAnswer(question: unknown, entries: KnowledgeEntry[] = []
           question: typeof result.question === 'string' ? result.question : question,
         };
       }
-    } catch (error) {
-      warnSimilarityFallback(error);
-    }
+      return undefined;
+    });
+    if (wasmResult) return wasmResult;
   }
   return findBestAnswerJs(question, entries, options);
 }

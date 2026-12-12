@@ -112,6 +112,10 @@ type SuggestionItem = { id?: string; topic?: string; question: string; [key: str
 type TextDiffSegment = ReturnType<typeof computeTextDiff>['beforeSegments'][number] | ReturnType<typeof computeTextDiff>['afterSegments'][number];
 type ConflictDiffCacheEntry = { existingAnswer: string; entryAnswer: string; diff: ReturnType<typeof computeTextDiff> };
 
+// ---------------------------------------------------------------------------
+// Brand & visual primitives
+// ---------------------------------------------------------------------------
+
 const DemiBrandMark = memo(function DemiBrandMark({ size = 32, shape = 'square' }: { size?: number; shape?: string }) {
   const coreId = useId();
   const depthId = useId();
@@ -366,6 +370,10 @@ const DemiOrbHero = memo(function DemiOrbHero() {
   );
 });
 
+// ---------------------------------------------------------------------------
+// Shared formatting & filter helpers
+// ---------------------------------------------------------------------------
+
 function StarterIcon({ id }: { id?: string }) {
   if (id === 'sug-programming') return <Code2 className="h-4 w-4 text-[var(--accent-light)]" aria-hidden="true" />;
   if (id === 'sug-ideas') return <Lightbulb className="h-4 w-4 text-[var(--accent-alt)]" aria-hidden="true" />;
@@ -409,6 +417,10 @@ function formatSourceOriginLabel(source: unknown) {
       return 'Kho tri thức';
   }
 }
+
+// ---------------------------------------------------------------------------
+// Chat surface components
+// ---------------------------------------------------------------------------
 
 export const ChatInput = memo(function ChatInput({
   onSendMessage,
@@ -1551,6 +1563,10 @@ const SEARCH_DEBOUNCE_MS = 300;
 const GPU_TRANSITION_CLASS = 'transition-[transform,opacity] duration-150';
 const conflictDiffCache = new WeakMap<object, ConflictDiffCacheEntry>();
 
+// ---------------------------------------------------------------------------
+// Knowledge-card helpers (diff cache, labels, filters, date formatting)
+// ---------------------------------------------------------------------------
+
 function getCachedConflictDiff(conflict: { existing?: { answer?: string } | null; entry?: { answer?: string } | null } | null | undefined) {
   const existingAnswer = conflict?.existing?.answer || '';
   const entryAnswer = conflict?.entry?.answer || '';
@@ -1717,6 +1733,10 @@ function historyActionLabel(action: unknown) {
       return 'Thay đổi';
   }
 }
+
+// ---------------------------------------------------------------------------
+// Learning manager UI
+// ---------------------------------------------------------------------------
 
 const LearningManager = memo(function LearningManager({
   learned = [],
@@ -2721,6 +2741,10 @@ const LearningManager = memo(function LearningManager({
 
 export { LearningManager };
 
+// ---------------------------------------------------------------------------
+// Learning state snapshot helpers & useLearningManagement hook
+// ---------------------------------------------------------------------------
+
 async function loadLearnedKnowledgeOverview() {
   const [page, total] = await Promise.all([
     getLearnedKnowledgePage({ limit: 50 }),
@@ -3133,6 +3157,10 @@ export function useLearningManagement({ appendBotReply, clearExportReview }: {
     loadLearnedKnowledgePage,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Knowledge list & review cards
+// ---------------------------------------------------------------------------
 
 const ProgressBar = memo(function ProgressBar({ value, fillClassName = 'bg-[var(--accent)]' }: {
   value: unknown;
@@ -3659,6 +3687,10 @@ const EmptyState = memo(function EmptyState({ children }: {
   );
 });
 
+// ---------------------------------------------------------------------------
+// Export resolution helpers
+// ---------------------------------------------------------------------------
+
 function deleteOldDescription(action: string) {
   switch (action) {
     case 'replace':
@@ -3803,6 +3835,10 @@ function buildExportResolutionNotice(conflicts: readonly unknown[], decisions: R
     items: activeGroups.map(([key, count]) => groupLabels[key](count)),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Export, backup & restore confirmation UI
+// ---------------------------------------------------------------------------
 
 const ExportProgressBanner = memo(function ExportProgressBanner({ progress, onCancel }: {
   progress: UnknownRecord | null;

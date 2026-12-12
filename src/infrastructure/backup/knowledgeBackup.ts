@@ -172,6 +172,17 @@ async function requireSqliteKnowledgeDb(): Promise<SqliteDatabase> {
   return db;
 }
 
+/**
+ * Remote-store dispatch for knowledgeBackup RPCs. Returns a pending promise
+ * when the store lives in the dedicated worker, or null when the caller must
+ * run the local SQLite path.
+ */
+function invokeBackup(fn: string, args: unknown[]): Promise<never> | null {
+  return isRemoteKnowledgeStore()
+    ? remoteKnowledgeInvoke(fn, args, 'knowledgeBackup')
+    : null;
+}
+
 type StagedRestoreResult = {
   restoreId: string;
   records: number;
@@ -620,9 +631,8 @@ export async function stageKnowledgeRestore(file: ReadableBackupFile, {
   batchSize?: number;
   onProgress?: BackupProgressCallback;
 } = {}): Promise<StagedRestoreResult> {
-  if (isRemoteKnowledgeStore()) {
-    return remoteKnowledgeInvoke('stageKnowledgeRestore', [file, { batchSize, onProgress }], 'knowledgeBackup');
-  }
+  const remote = invokeBackup('stageKnowledgeRestore', [file, { batchSize, onProgress }]);
+  if (remote) return remote;
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
     throw new RangeError('batchSize phải nằm trong khoảng 1–1.000.');
   }
@@ -696,12 +706,11 @@ export async function stageKnowledgeRecordsRestore({
   batchSize?: number;
   onProgress?: BackupProgressCallback;
 } = {}): Promise<StagedRestoreResult> {
-  if (isRemoteKnowledgeStore()) {
-    return remoteKnowledgeInvoke('stageKnowledgeRecordsRestore', [
-      { records, history },
-      { batchSize, onProgress },
-    ], 'knowledgeBackup');
-  }
+  const remote = invokeBackup('stageKnowledgeRecordsRestore', [
+    { records, history },
+    { batchSize, onProgress },
+  ]);
+  if (remote) return remote;
   if (!Array.isArray(records) || !Number.isInteger(batchSize) ||
     batchSize < 1 || batchSize > 1000) {
     throw new TypeError('Dữ liệu hoặc batchSize khôi phục không hợp lệ.');
@@ -786,9 +795,8 @@ function cleanupCommittedRestore(db: SqliteDatabase, restoreId: string) {
 }
 
 export async function discardStagedKnowledgeRestore(restoreId: string) {
-  if (isRemoteKnowledgeStore()) {
-    return remoteKnowledgeInvoke('discardStagedKnowledgeRestore', [restoreId], 'knowledgeBackup');
-  }
+  const remote = invokeBackup('discardStagedKnowledgeRestore', [restoreId]);
+  if (remote) return remote;
   if (typeof restoreId !== 'string' || !restoreId.startsWith('restore-')) return false;
   const db = await requireSqliteKnowledgeDb();
   deleteStagedRestoreRows(db, restoreId);
@@ -884,12 +892,11 @@ export async function restoreKnowledgeStreamToGeneration(file: ReadableBackupFil
   retainCount = 1,
   reason = 'streaming-restore',
 }: RestoreStreamOptions = {}) {
-  if (isRemoteKnowledgeStore()) {
-    return remoteKnowledgeInvoke('restoreKnowledgeStreamToGeneration', [
-      file,
-      { batchSize, replaceSources, retainCount, reason },
-    ], 'knowledgeBackup');
-  }
+  const remote = invokeBackup('restoreKnowledgeStreamToGeneration', [
+    file,
+    { batchSize, replaceSources, retainCount, reason },
+  ]);
+  if (remote) return remote;
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
     throw new RangeError('batchSize phải nằm trong khoảng 1–1.000.');
   }
@@ -1195,12 +1202,11 @@ export async function commitStagedKnowledgeRestore(restoreId: string, {
   replaceSources = KNOWLEDGE_SOURCES,
   retainCount = 1,
 }: CommitStagedRestoreOptions = {}) {
-  if (isRemoteKnowledgeStore()) {
-    return remoteKnowledgeInvoke('commitStagedKnowledgeRestore', [
-      restoreId,
-      { replaceSources, retainCount },
-    ], 'knowledgeBackup');
-  }
+  const remote = invokeBackup('commitStagedKnowledgeRestore', [
+    restoreId,
+    { replaceSources, retainCount },
+  ]);
+  if (remote) return remote;
   if (typeof restoreId !== 'string' || !restoreId.startsWith('restore-')) {
     throw new TypeError('Mã phiên khôi phục không hợp lệ.');
   }
@@ -1218,9 +1224,8 @@ export async function commitStagedKnowledgeRestore(restoreId: string, {
 }
 
 export async function getKnowledgeRestoreStatus(restoreId: string): Promise<RestoreJournal> {
-  if (isRemoteKnowledgeStore()) {
-    return remoteKnowledgeInvoke('getKnowledgeRestoreStatus', [restoreId], 'knowledgeBackup');
-  }
+  const remote = invokeBackup('getKnowledgeRestoreStatus', [restoreId]);
+  if (remote) return remote;
   const db = await requireSqliteKnowledgeDb();
   const journal = sqliteGetMetadataValue(db, `restore:${restoreId}`);
   return (journal && typeof journal === 'object' && !Array.isArray(journal)
@@ -1230,9 +1235,8 @@ export async function getKnowledgeRestoreStatus(restoreId: string): Promise<Rest
 
 
 export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60 * 60 * 1000 }: { olderThanMs?: number } = {}) {
-  if (isRemoteKnowledgeStore()) {
-    return remoteKnowledgeInvoke('cleanupIncompleteKnowledgeRestores', [{ olderThanMs }], 'knowledgeBackup');
-  }
+  const remote = invokeBackup('cleanupIncompleteKnowledgeRestores', [{ olderThanMs }]);
+  if (remote) return remote;
   if (!Number.isFinite(olderThanMs) || olderThanMs < 0) {
     throw new RangeError('olderThanMs phải là số không âm.');
   }

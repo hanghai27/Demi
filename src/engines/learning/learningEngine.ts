@@ -37,6 +37,16 @@ function warnLearningFallback(error: unknown) {
   console.warn('Demi: Rust/WASM learning thất bại; dùng bộ xử lý JavaScript an toàn.', error);
 }
 
+/** Runs a WASM engine call, warning and returning undefined on failure. */
+function tryWasm<T>(invoke: () => T): T | undefined {
+  try {
+    return invoke();
+  } catch (error) {
+    warnLearningFallback(error);
+    return undefined;
+  }
+}
+
 /**
  * @typedef {{
  *   id: string,
@@ -62,16 +72,13 @@ function createLearnedRecordId(prefix = 'learn') {
  */
 export function parseLearnCommandPayload(payload: string): { ok: true; question: string; answer: string } | { ok: false; error: string } {
   const raw = String(payload ?? '');
-  if (wasmLearningEngine?.parseLearnCommand) {
-    try {
-      const parsed = JSON.parse(wasmLearningEngine.parseLearnCommand(raw));
-      if (parsed && typeof parsed.ok === 'boolean') {
-        return parsed.ok
-          ? { ok: true, question: parsed.question, answer: parsed.answer }
-          : { ok: false, error: parsed.error };
-      }
-    } catch (error) {
-      warnLearningFallback(error);
+  const parseLearn = wasmLearningEngine?.parseLearnCommand;
+  if (parseLearn) {
+    const parsed = tryWasm(() => JSON.parse(parseLearn(raw)));
+    if (parsed && typeof parsed.ok === 'boolean') {
+      return parsed.ok
+        ? { ok: true, question: parsed.question, answer: parsed.answer }
+        : { ok: false, error: parsed.error };
     }
   }
   const separatorIndex = raw.indexOf('|');
@@ -100,22 +107,19 @@ export function findNearDuplicateKnowledge(
   { excludeId = null, threshold = LEARN_DUPLICATE_THRESHOLD }: { excludeId?: string | null; threshold?: number } = {}
 ): { item: Record<string, unknown>; similarity: number } | null {
   const list = Array.isArray(candidates) ? candidates : [];
-  if (wasmLearningEngine?.findNearDuplicateKnowledge && typeof question === 'string') {
-    try {
-      const matched = JSON.parse(wasmLearningEngine.findNearDuplicateKnowledge(
-        question,
-        JSON.stringify(list),
-        excludeId === null || excludeId === undefined ? null : String(excludeId),
-        threshold,
-      ));
-      if (matched && Number.isSafeInteger(matched.index)) {
-        const item = list[matched.index];
-        if (item) return { item, similarity: matched.similarity };
-      } else if (matched === null) {
-        return null;
-      }
-    } catch (error) {
-      warnLearningFallback(error);
+  const findDuplicate = wasmLearningEngine?.findNearDuplicateKnowledge;
+  if (findDuplicate && typeof question === 'string') {
+    const matched = tryWasm(() => JSON.parse(findDuplicate(
+      question,
+      JSON.stringify(list),
+      excludeId === null || excludeId === undefined ? null : String(excludeId),
+      threshold,
+    )));
+    if (matched && Number.isSafeInteger(matched.index)) {
+      const item = list[matched.index];
+      if (item) return { item, similarity: matched.similarity };
+    } else if (matched === null) {
+      return null;
     }
   }
   let bestMatch: Record<string, unknown> | null = null;
@@ -206,40 +210,39 @@ export function validateLearnedKnowledge(entry: { question?: unknown; answer?: u
 
 export function learnFromCommand(payload: string, existing: Array<Record<string, unknown>> = []) {
   const list = Array.isArray(existing) ? existing : [];
-  if (wasmLearningEngine?.learnFromCommand) {
-    try {
+  const learn = wasmLearningEngine?.learnFromCommand;
+  if (learn) {
+    const result = tryWasm(() => {
       const now = new Date().toISOString();
-      const result = JSON.parse(wasmLearningEngine.learnFromCommand(
+      return JSON.parse(learn(
         String(payload ?? ''),
         JSON.stringify(list),
         createLearnedRecordId('learn_review'),
         createLearnedRecordId('learn'),
         now,
       ));
-      if (result && typeof result.ok === 'boolean') {
-        if (!result.ok) return { ok: false, error: result.error };
-        if (result.reviewRequired) {
-          const duplicate = Number.isSafeInteger(result.duplicateIndex)
-            ? list[result.duplicateIndex]
-            : undefined;
-          return {
-            ok: true,
-            updated: false,
-            reviewRequired: true,
-            duplicate,
-            similarity: result.similarity,
-            entry: result.entry,
-          };
-        }
+    });
+    if (result && typeof result.ok === 'boolean') {
+      if (!result.ok) return { ok: false, error: result.error };
+      if (result.reviewRequired) {
+        const duplicate = Number.isSafeInteger(result.duplicateIndex)
+          ? list[result.duplicateIndex]
+          : undefined;
         return {
           ok: true,
           updated: false,
-          reviewRequired: false,
+          reviewRequired: true,
+          duplicate,
+          similarity: result.similarity,
           entry: result.entry,
         };
       }
-    } catch (error) {
-      warnLearningFallback(error);
+      return {
+        ok: true,
+        updated: false,
+        reviewRequired: false,
+        entry: result.entry,
+      };
     }
   }
   return learnFromCommandJs(payload, list);

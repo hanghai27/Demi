@@ -38,6 +38,16 @@ function warnEmbeddingFallback(error: unknown) {
   console.warn('Demi: Rust/WASM embedding thất bại; dùng bộ xử lý JavaScript an toàn.', error);
 }
 
+/** Runs a WASM engine call, warning and returning undefined on failure. */
+function tryWasm<T>(invoke: () => T): T | undefined {
+  try {
+    return invoke();
+  } catch (error) {
+    warnEmbeddingFallback(error);
+    return undefined;
+  }
+}
+
 function hashFeature(value: string) {
   let hash = 2166136261;
   for (const character of value) {
@@ -53,14 +63,11 @@ export function embedTextOffline(input: unknown, dimensions = OFFLINE_EMBEDDING_
   if (!Number.isInteger(dimensions) || dimensions < 32 || dimensions > 4096) {
     throw new RangeError('Số chiều embedding phải từ 32 đến 4.096.');
   }
-  if (wasmEmbeddingEngine?.embedTextOffline) {
-    try {
-      const vector = wasmEmbeddingEngine.embedTextOffline(input, dimensions);
-      if (vector instanceof Float32Array && vector.length === dimensions) {
-        return vector;
-      }
-    } catch (error) {
-      warnEmbeddingFallback(error);
+  const embedOffline = wasmEmbeddingEngine?.embedTextOffline;
+  if (embedOffline) {
+    const vector = tryWasm(() => embedOffline(input, dimensions));
+    if (vector instanceof Float32Array && vector.length === dimensions) {
+      return vector;
     }
   }
 
@@ -102,12 +109,10 @@ export function embedTextOffline(input: unknown, dimensions = OFFLINE_EMBEDDING_
 }
 
 export function cosineSimilarity(left: Float32Array, right: Float32Array): number {
-  if (wasmEmbeddingEngine?.cosineSimilarity) {
-    try {
-      return wasmEmbeddingEngine.cosineSimilarity(left, right);
-    } catch (error) {
-      warnEmbeddingFallback(error);
-    }
+  const cosine = wasmEmbeddingEngine?.cosineSimilarity;
+  if (cosine) {
+    const score = tryWasm(() => cosine(left, right));
+    if (score !== undefined) return score;
   }
   if (!left || !right || left.length !== right.length) {
     throw new TypeError('Hai vector phải có cùng số chiều.');
@@ -121,14 +126,11 @@ export function cosineSimilarity(left: Float32Array, right: Float32Array): numbe
 }
 
 export function getOfflineVectorKeys(input: unknown, count = 6, dimensions = OFFLINE_EMBEDDING_DIMENSIONS): string[] {
-  if (dimensions === OFFLINE_EMBEDDING_DIMENSIONS && wasmEmbeddingEngine?.getOfflineVectorKeys) {
-    try {
-      const keys = JSON.parse(wasmEmbeddingEngine.getOfflineVectorKeys(input as string, count));
-      if (Array.isArray(keys) && keys.every((key) => typeof key === 'string')) {
-        return keys;
-      }
-    } catch (error) {
-      warnEmbeddingFallback(error);
+  const getKeys = wasmEmbeddingEngine?.getOfflineVectorKeys;
+  if (dimensions === OFFLINE_EMBEDDING_DIMENSIONS && getKeys) {
+    const keys = tryWasm(() => JSON.parse(getKeys(input as string, count)));
+    if (Array.isArray(keys) && keys.every((key) => typeof key === 'string')) {
+      return keys;
     }
   }
   return selectTopVectorKeys(embedTextOffline(input, dimensions), count);
@@ -190,14 +192,11 @@ function isBetterTopKey(candidate: TopKeyEntry, current: TopKeyEntry) {
 }
 
 export function selectTopVectorKeys(vector: ArrayLike<number> | null | undefined, count: number): string[] {
-  if (wasmEmbeddingEngine?.selectTopVectorKeys) {
-    try {
-      const keys = JSON.parse(wasmEmbeddingEngine.selectTopVectorKeys(vector as Float32Array, count));
-      if (Array.isArray(keys) && keys.every((key) => typeof key === 'string')) {
-        return keys;
-      }
-    } catch (error) {
-      warnEmbeddingFallback(error);
+  const selectKeys = wasmEmbeddingEngine?.selectTopVectorKeys;
+  if (selectKeys) {
+    const keys = tryWasm(() => JSON.parse(selectKeys(vector as Float32Array, count)));
+    if (Array.isArray(keys) && keys.every((key) => typeof key === 'string')) {
+      return keys;
     }
   }
   if (!vector || typeof vector.length !== 'number') {
@@ -259,14 +258,11 @@ export function selectTopVectorKeys(vector: ArrayLike<number> | null | undefined
 }
 
 export function quantizePretrainedEmbedding(vector: Float32Array): Int8Array {
-  if (wasmEmbeddingEngine?.quantizePretrainedEmbedding) {
-    try {
-      const quantized = wasmEmbeddingEngine.quantizePretrainedEmbedding(vector);
-      if (quantized instanceof Int8Array && quantized.length === PRETRAINED_EMBEDDING_DIMENSIONS) {
-        return quantized;
-      }
-    } catch (error) {
-      warnEmbeddingFallback(error);
+  const quantize = wasmEmbeddingEngine?.quantizePretrainedEmbedding;
+  if (quantize) {
+    const quantized = tryWasm(() => quantize(vector));
+    if (quantized instanceof Int8Array && quantized.length === PRETRAINED_EMBEDDING_DIMENSIONS) {
+      return quantized;
     }
   }
   validateFloat32Embedding(vector);
@@ -278,14 +274,11 @@ export function quantizePretrainedEmbedding(vector: Float32Array): Int8Array {
 }
 
 export function pretrainedEmbeddingKeys(vector: Float32Array, count = 8): string[] {
-  if (wasmEmbeddingEngine?.pretrainedEmbeddingKeys) {
-    try {
-      const keys = JSON.parse(wasmEmbeddingEngine.pretrainedEmbeddingKeys(vector, count));
-      if (Array.isArray(keys) && keys.every((key) => typeof key === 'string')) {
-        return keys;
-      }
-    } catch (error) {
-      warnEmbeddingFallback(error);
+  const getKeys = wasmEmbeddingEngine?.pretrainedEmbeddingKeys;
+  if (getKeys) {
+    const keys = tryWasm(() => JSON.parse(getKeys(vector, count)));
+    if (Array.isArray(keys) && keys.every((key) => typeof key === 'string')) {
+      return keys;
     }
   }
   validateFloat32Embedding(vector);
@@ -303,12 +296,10 @@ export function pretrainedEmbeddingKeys(vector: Float32Array, count = 8): string
  * @returns {number} Giá trị cosine trong khoảng [-1, 1].
  */
 export function cosineQuantizedEmbedding(left: Int8Array, right: Float32Array): number {
-  if (wasmEmbeddingEngine?.cosineQuantizedEmbedding) {
-    try {
-      return wasmEmbeddingEngine.cosineQuantizedEmbedding(left, right);
-    } catch (error) {
-      warnEmbeddingFallback(error);
-    }
+  const cosineQuantized = wasmEmbeddingEngine?.cosineQuantizedEmbedding;
+  if (cosineQuantized) {
+    const score = tryWasm(() => cosineQuantized(left, right));
+    if (score !== undefined) return score;
   }
   if (!(left instanceof Int8Array) || !(right instanceof Float32Array) ||
     left.length !== PRETRAINED_EMBEDDING_DIMENSIONS || right.length !== left.length) {

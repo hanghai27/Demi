@@ -94,7 +94,11 @@ function createWorkerBridge<TEntry extends WorkerPendingEntry>({
       const message = event.data || {};
       const entry = pending.get(message.requestId);
       if (!entry) return;
-      onMessage(message, entry);
+      try {
+        onMessage(message, entry);
+      } catch (error) {
+        terminateWorker(error instanceof Error ? error : new Error(defaultErrorMessage));
+      }
     });
 
     const handleFailure = (message: string) => {
@@ -840,7 +844,8 @@ export function createKnowledgeDbClient() {
       }
     });
     const failWorker = (message: string) => {
-      worker = null;
+      if (worker === created) worker = null;
+      created.terminate();
       settleInvokeError(new Error(message));
     };
     created.addEventListener('error', (event) => failWorker(event.message || 'Worker kho kiến thức gặp lỗi.'));

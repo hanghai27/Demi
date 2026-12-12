@@ -183,6 +183,7 @@ jobs:
       - run: npm run clean
       - run: npm run build
       - run: npx playwright install --with-deps chromium
+      - run: npm run test:wasm:browser
       - run: npm run test:ui:browser
       - run: npm run test:storage:browser
       - run: npm run test:embedding:browser

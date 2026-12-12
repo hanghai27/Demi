@@ -28,6 +28,10 @@ import {
 
 const wasmRuntimeReady = loadDemiWasm().then((wasm) => {
   installWasmEngines(wasm);
+}).catch((error) => {
+  // Never leave RPC callers hanging: WASM-dependent calls fail per-request
+  // with their own errors, while pure-SQL db-invoke paths stay usable.
+  console.error('Demi WASM không khởi tạo được trong worker tìm kiếm.', error);
 });
 
 // ---------------------------------------------------------------------------

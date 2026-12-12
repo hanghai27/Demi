@@ -2757,6 +2757,44 @@ function sqliteGetReviewProposal(
   return row ? sqliteDeserializeJson(row.proposal, generationId) as GenerationReviewProposal | null : null;
 }
 
+function sqliteRecordCreatedAt(
+  record: GenerationKnowledgeRecord,
+  fallbackIso: string,
+): string {
+  return typeof record.createdAt === 'string'
+    ? record.createdAt
+    : (typeof record.updatedAt === 'string' ? record.updatedAt : fallbackIso);
+}
+
+function snapshotSignature(record: GenerationKnowledgeRecord): string {
+  return JSON.stringify(generationRecordSnapshot(record));
+}
+
+function findVersionByContentSignature(
+  versions: GenerationVersionRecord[],
+  signature: string,
+  preferredVersionId: string | null = null,
+): GenerationVersionRecord | undefined {
+  if (preferredVersionId) {
+    const preferred = versions.find((version) =>
+      version.versionId === preferredVersionId && snapshotSignature(version.content) === signature
+    );
+    if (preferred) return preferred;
+  }
+  return versions.find((version) => snapshotSignature(version.content) === signature);
+}
+
+function supersedeActiveVersions(
+  versions: GenerationVersionRecord[],
+  putVersion: (version: GenerationVersionRecord) => void,
+) {
+  for (const version of versions) {
+    if (version.status === 'active') {
+      putVersion({ ...version, status: 'superseded' });
+    }
+  }
+}
+
 /**
  * [SQLITE] Mirror of queueGenerationVersionChange: snapshots the before/after
  * record, keeps a superseded base version and appends one active version per
@@ -2772,18 +2810,24 @@ function sqliteApplyVersionChange(
   next: GenerationKnowledgeRecord | null,
   putVersion: (version: GenerationVersionRecord) => void = (version) => sqlitePutVersionRow(db, generationId, version),
   existingVersions?: GenerationVersionRecord[],
+  {
+    now = new Date().toISOString(),
+    preferBasedOnVersionId = null,
+    createdAtFor = sqliteRecordCreatedAt,
+  }: {
+    now?: string;
+    preferBasedOnVersionId?: string | null;
+    createdAtFor?: (record: GenerationKnowledgeRecord, fallbackIso: string) => string;
+  } = {},
 ) {
   const versions = existingVersions ?? sqliteGetVersions(db, generationId, source, recordId);
-  const now = new Date().toISOString();
   const currentSnapshot = current ? generationRecordSnapshot(current) : null;
   const nextSnapshot = next ? generationRecordSnapshot(next) : null;
   const currentSignature = currentSnapshot === null ? null : JSON.stringify(currentSnapshot);
   const nextSignature = nextSnapshot === null ? null : JSON.stringify(nextSnapshot);
   let baseVersion = currentSignature === null
     ? null
-    : versions.find((version) =>
-      JSON.stringify(generationRecordSnapshot(version.content)) === currentSignature
-    );
+    : findVersionByContentSignature(versions, currentSignature, preferBasedOnVersionId);
 
   if (current && !baseVersion) {
     baseVersion = {
@@ -2792,9 +2836,7 @@ function sqliteApplyVersionChange(
       recordId: current.id,
       versionId: createUniqueId(),
       content: currentSnapshot as GenerationKnowledgeRecord,
-      createdAt: typeof current.createdAt === 'string'
-        ? current.createdAt
-        : (typeof current.updatedAt === 'string' ? current.updatedAt : now),
+      createdAt: createdAtFor(current, now),
       recordedAt: getNextMonotonicVersionTimestamp(versions, now),
       status: 'superseded',
     };
@@ -2803,11 +2845,7 @@ function sqliteApplyVersionChange(
   }
 
   if (currentSignature === nextSignature) return;
-  for (const version of versions) {
-    if (version.status === 'active') {
-      putVersion({ ...version, status: 'superseded' });
-    }
-  }
+  supersedeActiveVersions(versions, putVersion);
   if (next) {
     putVersion({
       generationId,
@@ -2815,9 +2853,7 @@ function sqliteApplyVersionChange(
       recordId: next.id,
       versionId: createUniqueId(),
       content: nextSnapshot as GenerationKnowledgeRecord,
-      createdAt: typeof next.createdAt === 'string'
-        ? next.createdAt
-        : (typeof next.updatedAt === 'string' ? next.updatedAt : now),
+      createdAt: createdAtFor(next, now),
       recordedAt: getNextMonotonicVersionTimestamp(versions, now),
       status: 'active',
       ...(baseVersion?.versionId ? { basedOnVersionId: baseVersion.versionId } : {}),
@@ -2967,6 +3003,62 @@ function sqliteGuardActiveWrite(db: SqliteDatabase, generationId: string, pointe
   });
 }
 
+/**
+ * Runs `work` inside one BEGIN IMMEDIATE transaction guarded by `guard`,
+ * with a prepared SqliteRecordWriter whose statements are finalized
+ * afterwards. Collapses the writer+transaction+guard boilerplate shared by
+ * every active-generation write path.
+ */
+function withSqliteRecordWriterTx<T>(
+  db: SqliteDatabase,
+  generationId: string,
+  guard: () => void,
+  work: (writer: SqliteRecordWriter) => T,
+): T {
+  const writer = createSqliteRecordWriter(db, generationId);
+  try {
+    return sqliteTransaction(db, () => {
+      guard();
+      return work(writer);
+    });
+  } finally {
+    writer.finalize();
+  }
+}
+
+/** Attaches cached pretrained embeddings to records that lack one. */
+async function attachSqlitePretrainedEmbeddings(
+  db: SqliteDatabase,
+  records: GenerationKnowledgeRecord[],
+): Promise<void> {
+  const missing = records.filter((record) => !record.pretrainedEmbedding);
+  if (!missing.length) return;
+  const metadata = sqliteGetMetadataValue(db, 'pretrained-embedding-v1') as PretrainedEmbeddingMetadata | null;
+  if (!metadata?.ready) return;
+  await attachCachedPretrainedEmbeddingsInBatches(
+    missing,
+    () => Promise.resolve(metadata),
+    getRecordEmbeddingInput,
+    16,
+  );
+}
+
+/** Runs a SELECT returning a `record` JSON column and deserializes each row. */
+function sqliteQueryRecords(
+  db: SqliteDatabase,
+  sql: string,
+  params: SqliteBindable[],
+  generationId: string,
+): GenerationKnowledgeRecord[] {
+  return sqliteQueryRows(db, sql, params)
+    .map((row) => sqliteDeserializeRecord(row.record, generationId))
+    .filter((record): record is GenerationKnowledgeRecord => Boolean(record));
+}
+
+function sqliteCanonicalJsonEquals(left: unknown, right: unknown): boolean {
+  return JSON.stringify(canonicalizeValue(left)) === JSON.stringify(canonicalizeValue(right));
+}
+
 /** [SQLITE] Mirror of GenerationKnowledgeRepository.putRecord (single upsert + version trail). */
 export async function sqlitePutKnowledgeRecord(
   db: SqliteDatabase,
@@ -2983,21 +3075,14 @@ export async function sqlitePutKnowledgeRecord(
   const canonical: GenerationKnowledgeRecord = { ...normalized, generationId, source };
   const recordId = canonical.id;
 
-  const pretrainedMetadata = sqliteGetMetadataValue(db, 'pretrained-embedding-v1') as PretrainedEmbeddingMetadata | null;
-  if (!canonical.pretrainedEmbedding && pretrainedMetadata?.ready) {
-    await attachCachedPretrainedEmbeddingsInBatches(
-      [canonical],
-      () => Promise.resolve(pretrainedMetadata),
-      getRecordEmbeddingInput,
-      16,
-    );
-  }
+  await attachSqlitePretrainedEmbeddings(db, [canonical]);
 
-  const writer = createSqliteRecordWriter(db, generationId);
   let nextRecord = canonical;
-  try {
-    sqliteTransaction(db, () => {
-      sqliteGuardActiveWrite(db, generationId, pointer.revision);
+  withSqliteRecordWriterTx(
+    db,
+    generationId,
+    () => sqliteGuardActiveWrite(db, generationId, pointer.revision),
+    (writer) => {
       const current = sqliteGetRecord(db, generationId, source, recordId);
       nextRecord = preserveEmbeddingIfUnchanged(current, canonical);
       sqliteApplyVersionChange(
@@ -3005,10 +3090,8 @@ export async function sqlitePutKnowledgeRecord(
         (version) => writer.putVersion(version),
       );
       writer.upsert(nextRecord);
-    });
-  } finally {
-    writer.finalize();
-  }
+    },
+  );
   return nextRecord;
 }
 
@@ -3023,21 +3106,16 @@ export function sqliteDeleteKnowledgeRecord(
   requireNonEmptyString(recordId, 'recordId');
   const pointer = sqliteEnsureActiveGeneration(db);
   const generationId = pointer.generationId;
-  const writer = createSqliteRecordWriter(db, generationId);
-  try {
-    sqliteTransaction(db, () => {
-      sqliteGuardActiveWrite(db, generationId, pointer.revision);
+  withSqliteRecordWriterTx(
+    db,
+    generationId,
+    () => sqliteGuardActiveWrite(db, generationId, pointer.revision),
+    (writer) => {
       const versions = sqliteGetVersions(db, generationId, source, recordId);
-      for (const version of versions) {
-        if (version.status === 'active') {
-          writer.putVersion({ ...version, status: 'superseded' });
-        }
-      }
+      supersedeActiveVersions(versions, (version) => writer.putVersion(version));
       writer.remove(source, recordId);
-    });
-  } finally {
-    writer.finalize();
-  }
+    },
+  );
   return true;
 }
 
@@ -3076,66 +3154,39 @@ async function sqliteReplaceRecordsByIndex(
     canonicalList.push({ ...normalized, generationId, source });
   }
 
-  const needsEmbedding = canonicalList.filter((record) => !record.pretrainedEmbedding);
-  if (needsEmbedding.length) {
-    const metadata = sqliteGetMetadataValue(db, 'pretrained-embedding-v1') as PretrainedEmbeddingMetadata | null;
-    if (metadata?.ready) {
-      await attachCachedPretrainedEmbeddingsInBatches(
-        needsEmbedding,
-        () => Promise.resolve(metadata),
-        getRecordEmbeddingInput,
-        16,
-      );
-    }
-  }
+  await attachSqlitePretrainedEmbeddings(db, canonicalList);
 
-  const currentRows = kind === 'source'
-    ? sqliteQueryRows(
-      db,
-      'SELECT record FROM knowledge_records WHERE generationId = ? AND source = ?',
-      [generationId, key],
-    )
-    : sqliteQueryRows(
-      db,
-      `SELECT record FROM knowledge_records
-       WHERE generationId = ? AND source = 'pack' AND json_extract(record, '$.packId') = ?`,
-      [generationId, key],
-    );
-  const currentRecords = currentRows
-    .map((row) => sqliteDeserializeRecord(row.record, generationId))
-    .filter((record): record is GenerationKnowledgeRecord => Boolean(record));
+  const currentRowsSql = kind === 'source'
+    ? 'SELECT record FROM knowledge_records WHERE generationId = ? AND source = ?'
+    : `SELECT record FROM knowledge_records
+       WHERE generationId = ? AND source = 'pack' AND json_extract(record, '$.packId') = ?`;
+  const currentRecords = sqliteQueryRecords(db, currentRowsSql, [generationId, key], generationId);
   const currentById = new Map(currentRecords.map((record) => [record.id, record]));
   const nextById = new Map(canonicalList.map((record) => [record.id, record]));
   const recordIds = new Set([...currentById.keys(), ...nextById.keys()]);
 
-  const writer = createSqliteRecordWriter(db, generationId);
-  try {
-    sqliteTransaction(db, () => {
-      sqliteGuardActiveWrite(db, generationId, pointerRevision);
+  withSqliteRecordWriterTx(
+    db,
+    generationId,
+    () => sqliteGuardActiveWrite(db, generationId, pointerRevision),
+    (writer) => {
       for (const id of recordIds) {
         const current = currentById.get(id) || null;
         const next = nextById.get(id) || null;
         const versions = sqliteGetVersions(db, generationId, source, id);
+        sqliteApplyVersionChange(
+          db, generationId, source, id, current, next,
+          (version) => writer.putVersion(version),
+          versions,
+        );
         if (next) {
-          sqliteApplyVersionChange(
-            db, generationId, source, id, current, next,
-            (version) => writer.putVersion(version),
-            versions,
-          );
           writer.upsert(next);
         } else {
-          sqliteApplyVersionChange(
-            db, generationId, source, id, current, null,
-            (version) => writer.putVersion(version),
-            versions,
-          );
           writer.remove(source, id);
         }
       }
-    });
-  } finally {
-    writer.finalize();
-  }
+    },
+  );
   return { written: canonicalList.length };
 }
 
@@ -3185,32 +3236,25 @@ export function sqliteRemoveKnowledgePack(db: SqliteDatabase, packId: string): b
   if (typeof packId !== 'string' || !packId.trim()) return false;
   const pointer = sqliteEnsureActiveGeneration(db);
   const generationId = pointer.generationId;
-  const currentRows = sqliteQueryRows(
+  const currentRecords = sqliteQueryRecords(
     db,
     `SELECT record FROM knowledge_records
      WHERE generationId = ? AND source = 'pack' AND json_extract(record, '$.packId') = ?`,
     [generationId, packId],
+    generationId,
   );
-  const currentRecords = currentRows
-    .map((row) => sqliteDeserializeRecord(row.record, generationId))
-    .filter((record): record is GenerationKnowledgeRecord => Boolean(record));
-  const writer = createSqliteRecordWriter(db, generationId);
-  try {
-    sqliteTransaction(db, () => {
-      sqliteGuardActiveWrite(db, generationId, pointer.revision);
+  withSqliteRecordWriterTx(
+    db,
+    generationId,
+    () => sqliteGuardActiveWrite(db, generationId, pointer.revision),
+    (writer) => {
       for (const record of currentRecords) {
         const versions = sqliteGetVersions(db, generationId, 'pack', record.id);
-        for (const version of versions) {
-          if (version.status === 'active') {
-            writer.putVersion({ ...version, status: 'superseded' });
-          }
-        }
+        supersedeActiveVersions(versions, (version) => writer.putVersion(version));
         writer.remove('pack', record.id);
       }
-    });
-  } finally {
-    writer.finalize();
-  }
+    },
+  );
   return true;
 }
 
@@ -3224,10 +3268,11 @@ export function sqliteMergeKnowledgeHistory(
   }
   const pointer = sqliteEnsureActiveGeneration(db);
   const generationId = pointer.generationId;
-  const writer = createSqliteRecordWriter(db, generationId);
-  try {
-    sqliteTransaction(db, () => {
-      sqliteGuardActiveWrite(db, generationId, pointer.revision);
+  withSqliteRecordWriterTx(
+    db,
+    generationId,
+    () => sqliteGuardActiveWrite(db, generationId, pointer.revision),
+    (writer) => {
       for (const version of versions) {
         const input = version as GenerationVersionRecord;
         const source = requireNonEmptyString(input.source, 'version.source');
@@ -3244,7 +3289,7 @@ export function sqliteMergeKnowledgeHistory(
           continue;
         }
         const parsed = sqliteDeserializeJson(existing.version, generationId);
-        if (JSON.stringify(canonicalizeValue(parsed)) !== JSON.stringify(canonicalizeValue(prepared))) {
+        if (!sqliteCanonicalJsonEquals(parsed, prepared)) {
           throw new Error('Conflicting version record during history merge.');
         }
       }
@@ -3262,10 +3307,8 @@ export function sqliteMergeKnowledgeHistory(
           writer.putReview(prepared);
         }
       }
-    });
-  } finally {
-    writer.finalize();
-  }
+    },
+  );
   return true;
 }
 
@@ -3296,20 +3339,19 @@ export function sqliteCreateKnowledgeReviewProposal(
   }, source, recordId);
   const pointer = sqliteEnsureActiveGeneration(db);
   const generationId = pointer.generationId;
-  const writer = createSqliteRecordWriter(db, generationId);
   let createdProposal: GenerationReviewProposal | undefined;
-  try {
-    sqliteTransaction(db, () => {
-      sqliteGuardActiveWrite(db, generationId, pointer.revision);
+  withSqliteRecordWriterTx(
+    db,
+    generationId,
+    () => sqliteGuardActiveWrite(db, generationId, pointer.revision),
+    (writer) => {
       const current = sqliteGetRecord(db, generationId, source, recordId);
       if (!current) {
         throw new Error('Cannot create proposal for missing record.');
       }
       const versions = sqliteGetVersions(db, generationId, source, recordId);
-      const currentSignature = JSON.stringify(generationRecordSnapshot(current));
-      let base = versions.find((version) =>
-        JSON.stringify(generationRecordSnapshot(version.content)) === currentSignature
-      );
+      const currentSignature = snapshotSignature(current);
+      let base = findVersionByContentSignature(versions, currentSignature);
       if (!base) {
         const now = new Date().toISOString();
         base = {
@@ -3318,9 +3360,7 @@ export function sqliteCreateKnowledgeReviewProposal(
           recordId,
           versionId: createUniqueId(),
           content: generationRecordSnapshot(current) as GenerationKnowledgeRecord,
-          createdAt: typeof current.createdAt === 'string'
-            ? current.createdAt
-            : (typeof current.updatedAt === 'string' ? current.updatedAt : now),
+          createdAt: sqliteRecordCreatedAt(current, now),
           recordedAt: getNextMonotonicVersionTimestamp(versions, now),
           status: 'active',
         };
@@ -3339,10 +3379,8 @@ export function sqliteCreateKnowledgeReviewProposal(
         createdAt: new Date().toISOString(),
       };
       writer.putReview(createdProposal);
-    });
-  } finally {
-    writer.finalize();
-  }
+    },
+  );
   return createdProposal as GenerationReviewProposal;
 }
 
@@ -3354,19 +3392,18 @@ function sqliteRejectKnowledgeReviewProposal(
   proposalId: string,
 ): { status: 'rejected' } {
   const reviewedAt = new Date().toISOString();
-  const writer = createSqliteRecordWriter(db, generationId);
-  try {
-    sqliteTransaction(db, () => {
-      sqliteGuardActiveWrite(db, generationId, pointerRevision);
+  withSqliteRecordWriterTx(
+    db,
+    generationId,
+    () => sqliteGuardActiveWrite(db, generationId, pointerRevision),
+    (writer) => {
       const proposal = sqliteGetReviewProposal(db, generationId, proposalId);
       if (!proposal || proposal.status !== 'pending_review') {
         throw new Error('Review proposal is not pending.');
       }
       writer.putReview({ ...proposal, status: 'rejected', reviewedAt });
-    });
-  } finally {
-    writer.finalize();
-  }
+    },
+  );
   return { status: 'rejected' };
 }
 
@@ -3410,11 +3447,12 @@ async function sqliteAcceptKnowledgeReviewProposal(
     }
   }
 
-  const writer = createSqliteRecordWriter(db, generationId);
   let resolution: ReviewResolution | undefined;
-  try {
-    sqliteTransaction(db, () => {
-      sqliteGuardActiveWrite(db, generationId, pointerRevision);
+  withSqliteRecordWriterTx(
+    db,
+    generationId,
+    () => sqliteGuardActiveWrite(db, generationId, pointerRevision),
+    (writer) => {
       const proposal = sqliteGetReviewProposal(db, generationId, proposalId);
       if (!proposal || proposal.status !== 'pending_review') {
         throw new Error('Review proposal is not pending.');
@@ -3454,60 +3492,23 @@ async function sqliteAcceptKnowledgeReviewProposal(
         },
       );
       const versions = sqliteGetVersions(db, generationId, source, recordId);
-      const currentSnapshot = generationRecordSnapshot(current);
-      const nextSnapshot = generationRecordSnapshot(acceptedRecord);
-      const currentSignature = JSON.stringify(currentSnapshot);
-      const nextSignature = JSON.stringify(nextSnapshot);
-      let baseVersion = versions.find((version) =>
-        version.versionId === proposal.basedOnVersionId &&
-        JSON.stringify(generationRecordSnapshot(version.content)) === currentSignature
-      ) || versions.find((version) =>
-        JSON.stringify(generationRecordSnapshot(version.content)) === currentSignature
+      sqliteApplyVersionChange(
+        db, generationId, source, recordId, current, acceptedRecord,
+        (version) => writer.putVersion(version),
+        versions,
+        {
+          now: reviewedAt,
+          preferBasedOnVersionId: proposal.basedOnVersionId ?? null,
+          createdAtFor: (record, fallback) =>
+            typeof record.createdAt === 'string' ? record.createdAt : fallback,
+        },
       );
-
-      if (!baseVersion) {
-        baseVersion = {
-          generationId,
-          source,
-          recordId,
-          versionId: createUniqueId(),
-          content: currentSnapshot as GenerationKnowledgeRecord,
-          createdAt: typeof current.createdAt === 'string' ? current.createdAt : reviewedAt,
-          recordedAt: getNextMonotonicVersionTimestamp(versions, reviewedAt),
-          status: 'superseded',
-        };
-        writer.putVersion(baseVersion);
-        versions.push(baseVersion);
-      }
-
-      if (currentSignature !== nextSignature) {
-        for (const version of versions) {
-          if (version.status === 'active') {
-            writer.putVersion({ ...version, status: 'superseded' });
-          }
-        }
-        writer.putVersion({
-          generationId,
-          source,
-          recordId,
-          versionId: createUniqueId(),
-          content: nextSnapshot as GenerationKnowledgeRecord,
-          createdAt: typeof acceptedRecord.createdAt === 'string'
-            ? acceptedRecord.createdAt
-            : reviewedAt,
-          recordedAt: getNextMonotonicVersionTimestamp(versions, reviewedAt),
-          status: 'active',
-          basedOnVersionId: baseVersion.versionId,
-        });
-      }
 
       writer.upsert(acceptedRecord);
       writer.putReview({ ...proposal, status: 'accepted', reviewedAt });
       resolution = { status: 'accepted', record: acceptedRecord };
-    });
-  } finally {
-    writer.finalize();
-  }
+    },
+  );
   return resolution as ReviewResolution;
 }
 
@@ -3526,6 +3527,38 @@ export async function sqliteResolveKnowledgeReviewProposal(
     return sqliteRejectKnowledgeReviewProposal(db, generationId, pointer.revision, proposalId);
   }
   throw new TypeError('Review decision must be accept or reject.');
+}
+
+/**
+ * [SQLITE] Iterates every record page of a generation, one KNOWLEDGE_SOURCES
+ * bucket at a time. Shared pagination policy for the embedding rebuild/clear
+ * sweeps: bounded pages, stalled-cursor guard, and a hard stop when the store
+ * reports no more rows.
+ */
+async function forEachSqliteRecordPage(
+  db: SqliteDatabase,
+  generationId: string,
+  batchSize: number,
+  visit: (page: SqlitePageResult) => Promise<void> | void,
+): Promise<void> {
+  for (const source of KNOWLEDGE_SOURCES) {
+    let afterId: string | null = null;
+    while (true) {
+      const page = sqliteGetPage(db, generationId, {
+        source,
+        afterId,
+        limit: Math.min(batchSize, 200),
+        approvedOnly: false,
+      });
+      if (!page.records.length) break;
+      await visit(page);
+      // [EDGE-CASE] A stalled cursor (nextCursor identical to the cursor just
+      // consumed) would re-read the same page forever; stop paginating.
+      const previousCursor: string | null = afterId;
+      afterId = page.nextCursor;
+      if ((afterId !== null && afterId === previousCursor) || !page.hasMore || !afterId) break;
+    }
+  }
 }
 
 /** [SQLITE] Mirror of rebuildPretrainedEmbeddingIndex. */
@@ -3578,72 +3611,56 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
   let skipped = 0;
   const writer = createSqliteRecordWriter(db, generationId);
   try {
-    for (const source of KNOWLEDGE_SOURCES) {
-      let afterId: string | null = null;
-      while (true) {
-        const page = sqliteGetPage(db, generationId, {
-          source,
-          afterId,
-          limit: Math.min(batchSize, 200),
-          approvedOnly: false,
-        });
-        if (!page.records.length) break;
-        const vectors = await embedTextsPretrained(page.records.map(getRecordEmbeddingInput));
-        if (!vectors) {
-          throw new Error('Pretrained embedding model is not available in the browser cache.');
-        }
-        const pendingUsearchAdds: Array<{
-          snapshot: GenerationKnowledgeRecord;
-          vector: Float32Array;
-        }> = [];
-        sqliteTransaction(db, () => {
-          sqliteGuardActiveWrite(db, generationId, pointer.revision);
-          for (let index = 0; index < page.records.length; index += 1) {
-            const snapshot = page.records[index];
-            const embeddingFields = {
-              pretrainedEmbedding: quantizePretrainedEmbedding(vectors[index]),
-              pretrainedVectorKeys: pretrainedEmbeddingKeys(vectors[index]),
-              pretrainedEmbeddingVersion: PRETRAINED_EMBEDDING_VERSION,
-            };
-            const current = sqliteGetRecord(db, generationId, snapshot.source, snapshot.id);
-            const updated = mergePretrainedEmbeddingSnapshot(
-              current,
-              snapshot,
-              embeddingFields,
-            ) as GenerationKnowledgeRecord | null;
-            if (!updated) {
-              skipped += 1;
-              continue;
-            }
-            writer.upsert(updated);
-            if (usearchIndex) pendingUsearchAdds.push({ snapshot, vector: vectors[index] });
-            processed += 1;
-          }
-        });
-        if (usearchIndex) {
-          for (const item of pendingUsearchAdds) {
-            try {
-              const key = usearchKey++;
-              usearchIndex.add(key, item.vector);
-              usearchKeyToRecord.set(key, { id: item.snapshot.id, source: item.snapshot.source });
-            } catch (error) {
-              console.warn('Demi: USearch HNSW insertion failed; using SQLite vector postings.', error);
-              usearchIndex.dispose();
-              usearchIndex = null;
-              usearchKeyToRecord.clear();
-              break;
-            }
-          }
-        }
-        // [EDGE-CASE] A stalled cursor (nextCursor identical to the cursor just
-        // consumed) would re-read the same page forever; stop paginating.
-        const previousCursor: string | null = afterId;
-        afterId = page.nextCursor;
-        if (afterId !== null && afterId === previousCursor) break;
-        if (typeof onProgress === 'function') onProgress({ processed, total, skipped });
-        if (!page.hasMore || !afterId) break;
+    await forEachSqliteRecordPage(db, generationId, batchSize, async (page) => {
+      const vectors = await embedTextsPretrained(page.records.map(getRecordEmbeddingInput));
+      if (!vectors) {
+        throw new Error('Pretrained embedding model is not available in the browser cache.');
       }
-    }
+      const pendingUsearchAdds: Array<{
+        snapshot: GenerationKnowledgeRecord;
+        vector: Float32Array;
+      }> = [];
+      sqliteTransaction(db, () => {
+        sqliteGuardActiveWrite(db, generationId, pointer.revision);
+        for (let index = 0; index < page.records.length; index += 1) {
+          const snapshot = page.records[index];
+          const embeddingFields = {
+            pretrainedEmbedding: quantizePretrainedEmbedding(vectors[index]),
+            pretrainedVectorKeys: pretrainedEmbeddingKeys(vectors[index]),
+            pretrainedEmbeddingVersion: PRETRAINED_EMBEDDING_VERSION,
+          };
+          const current = sqliteGetRecord(db, generationId, snapshot.source, snapshot.id);
+          const updated = mergePretrainedEmbeddingSnapshot(
+            current,
+            snapshot,
+            embeddingFields,
+          ) as GenerationKnowledgeRecord | null;
+          if (!updated) {
+            skipped += 1;
+            continue;
+          }
+          writer.upsert(updated);
+          if (usearchIndex) pendingUsearchAdds.push({ snapshot, vector: vectors[index] });
+          processed += 1;
+        }
+      });
+      if (usearchIndex) {
+        for (const item of pendingUsearchAdds) {
+          try {
+            const key = usearchKey++;
+            usearchIndex.add(key, item.vector);
+            usearchKeyToRecord.set(key, { id: item.snapshot.id, source: item.snapshot.source });
+          } catch (error) {
+            console.warn('Demi: USearch HNSW insertion failed; using SQLite vector postings.', error);
+            usearchIndex.dispose();
+            usearchIndex = null;
+            usearchKeyToRecord.clear();
+            break;
+          }
+        }
+      }
+      if (typeof onProgress === 'function') onProgress({ processed, total, skipped });
+    });
   } finally {
     writer.finalize();
   }
@@ -3686,38 +3703,22 @@ export async function sqliteClearPretrainedEmbeddingIndex(
   let processed = 0;
   const writer = createSqliteRecordWriter(db, generationId);
   try {
-    for (const source of KNOWLEDGE_SOURCES) {
-      let afterId: string | null = null;
-      while (true) {
-        const page = sqliteGetPage(db, generationId, {
-          source,
-          afterId,
-          limit: Math.min(batchSize, 200),
-          approvedOnly: false,
-        });
-        if (!page.records.length) break;
-        sqliteTransaction(db, () => {
-          sqliteGuardActiveWrite(db, generationId, pointer.revision);
-          for (const snapshot of page.records) {
-            const current = sqliteGetRecord(db, generationId, snapshot.source, snapshot.id);
-            if (!current) continue;
-            const cleared = { ...current } as Record<string, unknown>;
-            delete cleared.pretrainedEmbedding;
-            delete cleared.pretrainedVectorKeys;
-            delete cleared.pretrainedEmbeddingVersion;
-            writer.upsert(cleared as GenerationKnowledgeRecord);
-          }
-        });
-        processed += page.records.length;
-        // [EDGE-CASE] A stalled cursor (nextCursor identical to the cursor just
-        // consumed) would re-read the same page forever; stop paginating.
-        const previousCursor: string | null = afterId;
-        afterId = page.nextCursor;
-        if (afterId !== null && afterId === previousCursor) break;
-        if (typeof onProgress === 'function') onProgress({ processed, total });
-        if (!page.hasMore || !afterId) break;
-      }
-    }
+    await forEachSqliteRecordPage(db, generationId, batchSize, (page) => {
+      sqliteTransaction(db, () => {
+        sqliteGuardActiveWrite(db, generationId, pointer.revision);
+        for (const snapshot of page.records) {
+          const current = sqliteGetRecord(db, generationId, snapshot.source, snapshot.id);
+          if (!current) continue;
+          const cleared = { ...current } as Record<string, unknown>;
+          delete cleared.pretrainedEmbedding;
+          delete cleared.pretrainedVectorKeys;
+          delete cleared.pretrainedEmbeddingVersion;
+          writer.upsert(cleared as GenerationKnowledgeRecord);
+        }
+      });
+      processed += page.records.length;
+      if (typeof onProgress === 'function') onProgress({ processed, total });
+    });
   } finally {
     writer.finalize();
   }
