@@ -904,7 +904,12 @@ function bytesToBase64(bytes: Uint8Array | Int8Array): string {
   let binary = '';
   const chunkSize = 0x8000;
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+    const length = Math.min(chunkSize, bytes.length - offset);
+    // Reinterpret signed Int8Array values as raw bytes (0..255). Passing
+    // negative numbers directly to String.fromCharCode creates non-Latin1
+    // code units that browser btoa() rejects.
+    const unsignedChunk = new Uint8Array(bytes.buffer, bytes.byteOffset + offset, length);
+    binary += String.fromCharCode(...unsignedChunk);
   }
   return btoa(binary);
 }
