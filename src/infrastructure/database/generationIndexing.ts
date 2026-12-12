@@ -3823,6 +3823,18 @@ export function sqlitePurgeAllData(db: SqliteDatabase) {
       db.exec('DELETE FROM knowledge_fts');
     }
   });
+
+  // The in-memory HNSW indexes are generation-scoped snapshots. Purging the
+  // SQLite rows must invalidate every snapshot as well, or a later generation
+  // reusing an ID could retrieve records that no longer exist.
+  for (const [key, cached] of pretrainedUsearchIndexCache) {
+    pretrainedUsearchIndexCache.delete(key);
+    try {
+      cached.index.dispose();
+    } catch {
+      // The database purge is authoritative; a stale native cache is discarded.
+    }
+  }
 }
 
 // ============================ [SQLITE] Restore staging & building-generation lifecycle ============================
