@@ -59,6 +59,7 @@ import {
 import type {
   GenerationKnowledgeRecord,
   HybridSearchOptions,
+  KnowledgeSource,
   SqliteDatabase,
   WriteBarrierToken,
 } from './generationIndexing.ts';
@@ -66,7 +67,6 @@ import type {
 const KNOWLEDGE_BATCH_SIZE = 250;
 const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
 
-type KnowledgeSource = 'bundled' | 'custom' | 'learned' | 'pack';
 type KnowledgeRecord = Record<string, unknown>;
 type GenerationMessage = {
   type?: string;
@@ -77,7 +77,7 @@ type BroadcastChannelWithUnref = BroadcastChannel & { unref?: () => void };
 export type KnowledgeProgress =
   | { processed: number; total: number; skipped?: number }
   | { generationId?: string; phase?: string; copied?: number };
-type ProgressCallback = (progress: KnowledgeProgress) => void | Promise<void>;
+type KnowledgeProgressCallback = (progress: KnowledgeProgress) => void | Promise<void>;
 
 interface PointerSnapshotExpectation {
   expectedGenerationId?: string | null;
@@ -736,7 +736,7 @@ export async function rebuildPretrainedEmbeddingIndex({
   onProgress,
 }: {
   batchSize?: number;
-  onProgress?: ProgressCallback;
+  onProgress?: KnowledgeProgressCallback;
 } = {}) {
   const remoteResult = invokeKnowledge('rebuildPretrainedEmbeddingIndex', [{ batchSize, onProgress }]);
   if (remoteResult) return remoteResult;
@@ -753,7 +753,7 @@ export async function clearPretrainedEmbeddingIndex({
   onProgress,
 }: {
   batchSize?: number;
-  onProgress?: ProgressCallback;
+  onProgress?: KnowledgeProgressCallback;
 } = {}) {
   const remoteResult = invokeKnowledge('clearPretrainedEmbeddingIndex', [{ batchSize, onProgress }]);
   if (remoteResult) return remoteResult;
@@ -896,7 +896,7 @@ export async function enableGenerationCutover({
 }: {
   generationId?: string | null;
   verifyChecksum?: boolean;
-  onProgress?: ProgressCallback;
+  onProgress?: KnowledgeProgressCallback;
 } = {}) {
   const remoteResult = invokeKnowledge('enableGenerationCutover', [{ generationId, verifyChecksum, onProgress }]);
   if (remoteResult) return remoteResult;

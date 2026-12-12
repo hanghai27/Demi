@@ -4,6 +4,8 @@ import {
   normalizeSearchText,
   normalizeText,
   tryWasmWithFallback,
+  type ProgressCallback,
+  type TransformersModule,
 } from './../../utils/textNormalization.ts';
 export const OFFLINE_EMBEDDING_DIMENSIONS = 128;
 
@@ -49,33 +51,59 @@ function hashFeature(value: string) {
   return hash >>> 0;
 }
 
-/** Deterministic offline subword feature-hashing baseline; not a pretrained neural model. */
-export function embedTextOffline(input: unknown, dimensions = OFFLINE_EMBEDDING_DIMENSIONS): Float32Array {
+/**
+ * Deterministic offline subword feature-hashing baseline written directly into
+ * an existing Float32Array slice at `offset` to avoid per-record allocations.
+ */
+export function embedTextOfflineInto(
+  input: unknown,
+  target: Float32Array,
+  offset = 0,
+  dimensions = OFFLINE_EMBEDDING_DIMENSIONS,
+): Float32Array {
   if (typeof input !== 'string') throw new TypeError('Văn bản embedding phải là chuỗi.');
   if (!Number.isInteger(dimensions) || dimensions < 32 || dimensions > 4096) {
     throw new RangeError('Số chiều embedding phải từ 32 đến 4.096.');
+  }
+  if (!(target instanceof Float32Array) || offset < 0 || offset + dimensions > target.length) {
+    throw new RangeError('Buffer đích embedding không đủ dung lượng.');
   }
   const embedOffline = wasmEmbeddingEngine?.embedTextOffline;
   if (embedOffline) {
     const vector = tryWasm(() => embedOffline(input, dimensions));
     if (vector instanceof Float32Array && vector.length === dimensions) {
-      return vector;
+      let valid = true;
+      for (let index = 0; index < dimensions; index += 1) {
+        if (!Number.isFinite(vector[index])) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) {
+        target.set(vector, offset);
+        return normalizeL2VectorSlice(target, offset, dimensions);
+      }
     }
   }
 
+  target.fill(0, offset, offset + dimensions);
   const accentedText = normalizeText(input);
   const foldedText = normalizeSearchText(input);
   const accentedWords = extractKeywords(accentedText) as string[];
   const foldedWords = foldedText === accentedText ? [] : extractKeywords(foldedText) as string[];
   const uniqueWords = new Set([...accentedWords, ...foldedWords]);
 
-  const features: Array<[string, number]> = [];
   for (const word of uniqueWords) {
-    features.push(['w:' + word, 1]);
+    const wordHash = hashFeature('w:' + word);
+    const wordSlot = offset + (wordHash % dimensions);
+    target[wordSlot] += (wordHash & 0x80000000) === 0 ? 1 : -1;
+
     const padded = ['^', ...Array.from(word), '$'];
     for (let size = 3; size <= 4; size += 1) {
       for (let index = 0; index <= padded.length - size; index += 1) {
-        features.push(['c:' + padded.slice(index, index + size).join(''), 0.35]);
+        const charHash = hashFeature('c:' + padded.slice(index, index + size).join(''));
+        const charSlot = offset + (charHash % dimensions);
+        target[charSlot] += ((charHash & 0x80000000) === 0 ? 1 : -1) * 0.35;
       }
     }
   }
@@ -86,18 +114,24 @@ export function embedTextOffline(input: unknown, dimensions = OFFLINE_EMBEDDING_
       const bigramKey = 'b:' + sequence[index] + '_' + sequence[index + 1];
       if (seenBigrams.has(bigramKey)) continue;
       seenBigrams.add(bigramKey);
-      features.push([bigramKey, 0.6]);
+      const bigramHash = hashFeature(bigramKey);
+      const bigramSlot = offset + (bigramHash % dimensions);
+      target[bigramSlot] += ((bigramHash & 0x80000000) === 0 ? 1 : -1) * 0.6;
     }
   }
 
-  const vector = new Float32Array(dimensions);
-  for (const [feature, weight] of features) {
-    const hash = hashFeature(feature);
-    const slot = hash % dimensions;
-    const sign = (hash & 0x80000000) === 0 ? 1 : -1;
-    vector[slot] += sign * weight;
+  return normalizeL2VectorSlice(target, offset, dimensions);
+}
+
+/** Deterministic offline subword feature-hashing baseline; not a pretrained neural model. */
+export function embedTextOffline(input: unknown, dimensions = OFFLINE_EMBEDDING_DIMENSIONS): Float32Array {
+  if (typeof input !== 'string') throw new TypeError('Văn bản embedding phải là chuỗi.');
+  if (!Number.isInteger(dimensions) || dimensions < 32 || dimensions > 4096) {
+    throw new RangeError('Số chiều embedding phải từ 32 đến 4.096.');
   }
-  return normalizeL2Vector(vector);
+  const vector = new Float32Array(dimensions);
+  embedTextOfflineInto(input, vector, 0, dimensions);
+  return vector;
 }
 
 export function cosineSimilarity(left: Float32Array, right: Float32Array): number {
@@ -187,32 +221,45 @@ function validateFloat32Embedding(vector: Float32Array) {
   if (norm === 0) throw new RangeError('Vector pretrained không được rỗng.');
 }
 
-function normalizeL2Vector(vector: Float32Array, emptyErrorMessage = ''): Float32Array {
+function normalizeL2VectorSlice(
+  vector: Float32Array,
+  offset: number,
+  length: number,
+  emptyErrorMessage = '',
+): Float32Array {
+  const end = offset + length;
   let maxAbs = 0;
-  for (const value of vector) {
+  for (let index = offset; index < end; index += 1) {
+    const value = vector[index];
     if (!Number.isFinite(value)) {
       throw new TypeError(emptyErrorMessage || 'Vector chứa giá trị không hữu hạn.');
     }
-    maxAbs = Math.max(maxAbs, Math.abs(value));
+    const abs = Math.abs(value);
+    if (abs > maxAbs) maxAbs = abs;
   }
   if (maxAbs === 0) {
     if (emptyErrorMessage) throw new Error(emptyErrorMessage);
-    return vector;
+    return offset === 0 && length === vector.length ? vector : vector.subarray(offset, end);
   }
 
   let scaledSumSquares = 0;
-  for (const value of vector) {
-    const scaled = value / maxAbs;
+  for (let index = offset; index < end; index += 1) {
+    const scaled = vector[index] / maxAbs;
     scaledSumSquares += scaled * scaled;
   }
   const scaledNorm = Math.sqrt(scaledSumSquares);
   if (!Number.isFinite(scaledNorm) || scaledNorm === 0) {
     throw new Error(emptyErrorMessage || 'Không thể chuẩn hóa vector.');
   }
-  for (let index = 0; index < vector.length; index += 1) {
-    vector[index] = (vector[index] / maxAbs) / scaledNorm;
+  const invNorm = 1 / (maxAbs * scaledNorm);
+  for (let index = offset; index < end; index += 1) {
+    vector[index] *= invNorm;
   }
-  return vector;
+  return offset === 0 && length === vector.length ? vector : vector.subarray(offset, end);
+}
+
+function normalizeL2Vector(vector: Float32Array, emptyErrorMessage = ''): Float32Array {
+  return normalizeL2VectorSlice(vector, 0, vector.length, emptyErrorMessage);
 }
 
 interface TopKeyEntry {
@@ -330,14 +377,16 @@ export function pretrainedEmbeddingKeys(vector: Float32Array, count = 8): string
  * @returns {number} Giá trị cosine trong khoảng [-1, 1].
  */
 export function cosineQuantizedEmbedding(left: Int8Array, right: Float32Array): number {
-  const cosineQuantized = wasmEmbeddingEngine?.cosineQuantizedEmbedding;
-  if (cosineQuantized) {
-    const score = tryWasm(() => cosineQuantized(left, right));
-    if (score !== undefined) return score;
-  }
   if (!(left instanceof Int8Array) || !(right instanceof Float32Array) ||
     left.length !== PRETRAINED_EMBEDDING_DIMENSIONS || right.length !== left.length) {
     throw new TypeError('Không thể so sánh hai vector embedding khác kích thước.');
+  }
+  const cosineQuantized = wasmEmbeddingEngine?.cosineQuantizedEmbedding;
+  if (cosineQuantized) {
+    const score = tryWasm(() => cosineQuantized(left, right));
+    if (typeof score === 'number' && Number.isFinite(score)) {
+      return Math.max(-1, Math.min(1, score));
+    }
   }
   let score = 0;
   let leftNorm = 0;
@@ -361,9 +410,6 @@ export function cosineQuantizedEmbedding(left: Int8Array, right: Float32Array): 
 const PRETRAINED_EMBEDDING_MODEL =
   'onnx-community/granite-embedding-97m-multilingual-r2-ONNX';
 const PRETRAINED_EMBEDDING_DTYPE = 'q8';
-
-type TransformersModule = typeof import('@huggingface/transformers');
-type ProgressCallback = (progress: unknown) => void;
 
 interface PretrainedEmbeddingOutput {
   data: ArrayLike<number>;

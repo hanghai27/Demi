@@ -1,4 +1,6 @@
 export type UnknownRecord = Record<string, unknown>;
+export type ProgressCallback = (progress: unknown) => void;
+export type TransformersModule = typeof import('@huggingface/transformers');
 
 export function asUnknownRecord(value: unknown): UnknownRecord | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -470,7 +472,8 @@ export function yieldToMainThread(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-export const KNOWLEDGE_SOURCES = Object.freeze(['bundled', 'custom', 'learned', 'pack']);
+export const KNOWLEDGE_SOURCES = Object.freeze(['bundled', 'custom', 'learned', 'pack'] as const);
+export type KnowledgeSource = (typeof KNOWLEDGE_SOURCES)[number];
 const KNOWLEDGE_VERSION_STATUSES = Object.freeze(['active', 'superseded']);
 const KNOWLEDGE_REVIEW_STATUSES = Object.freeze(['pending_review', 'accepted', 'rejected', 'stale']);
 
@@ -484,11 +487,11 @@ export const KNOWLEDGE_RECORD_LIMITS = Object.freeze({
   maxAnswerLength: 10000,
 });
 
-function isValidKnowledgeSource(source: unknown): source is string {
-  return typeof source === 'string' && KNOWLEDGE_SOURCES.includes(source);
+function isValidKnowledgeSource(source: unknown): source is KnowledgeSource {
+  return typeof source === 'string' && (KNOWLEDGE_SOURCES as readonly string[]).includes(source);
 }
 
-export function assertValidKnowledgeSource(source: unknown, message = `Invalid knowledge source: ${source}.`): string {
+export function assertValidKnowledgeSource(source: unknown, message = `Invalid knowledge source: ${source}.`): KnowledgeSource {
   if (!isValidKnowledgeSource(source)) {
     throw new Error(message);
   }
@@ -581,13 +584,27 @@ export function isValidReviewProposal(proposal: unknown): boolean {
   );
 }
 
-export function getRecordEmbeddingInput(record: UnknownRecord | null | undefined): string {
+export function buildRecordEmbeddingInput(
+  question: unknown,
+  answer: unknown,
+  aliases?: unknown,
+  keywords?: unknown,
+): string {
   return [
-    record?.question || '',
-    record?.answer || '',
-    ...(Array.isArray(record?.aliases) ? record.aliases : []),
-    ...(Array.isArray(record?.keywords) ? record.keywords : []),
+    question || '',
+    answer || '',
+    ...(Array.isArray(aliases) ? aliases : []),
+    ...(Array.isArray(keywords) ? keywords : []),
   ].join(' ');
+}
+
+export function getRecordEmbeddingInput(record: UnknownRecord | null | undefined): string {
+  return buildRecordEmbeddingInput(
+    record?.question,
+    record?.answer,
+    record?.aliases,
+    record?.keywords,
+  );
 }
 
 export function stripDerivedRecordFields(record: UnknownRecord, extraKeys: string[] = []): UnknownRecord {

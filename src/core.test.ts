@@ -13,9 +13,10 @@ import { calculateCharacterSimilarity, calculateLevenshtein, calculateSimilarity
 import { findNearDuplicateKnowledge, learnFromCommand, parseLearnCommandPayload } from './engines/learning/learningEngine.ts';
 import { buildMessageCitations, createChatController, createMessageId, createChatOrchestrator, formatMessageTime, getNextStreamIndex, HELP_COMMAND_MESSAGE, initializeDemi, parseSlashCommand, type ChatMessage } from './features/chat/chatRuntime.ts';
 import { areQuestionsEquivalent, canonicalizeValue, computeTextDiff, createKnowledgeSignature, extractKeywords, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, installWasmTextNormalizer, sliceTextHeadSafe, stampVerifiedRecord } from './utils/textNormalization.ts';
-import { embedTextOffline, cosineSimilarity, getOfflineVectorKeys, OFFLINE_EMBEDDING_DIMENSIONS } from './engines/retrieval/embeddingEngine.ts';
+import { embedTextOffline, embedTextOfflineInto, cosineSimilarity, getOfflineVectorKeys, OFFLINE_EMBEDDING_DIMENSIONS } from './engines/retrieval/embeddingEngine.ts';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/embeddingEngine.ts';
 import { selectTopVectorKeys } from './engines/retrieval/embeddingEngine.ts';
+import { DEMF_MAGIC, DEMF_VERSION, FlatKnowledgeIndexBuffer } from './infrastructure/workers/knowledgeSearch.worker.ts';
 import { buildAlternatingChatMessages, normalizeConversationHistory } from './engines/llm/modelCatalog.ts';
 import {
   clearPretrainedEmbeddingIndex,
@@ -85,6 +86,8 @@ function createStubSearchClient() {
     installPack: async () => undefined,
     prepareExportReport: async () => ({ report: null, verifiedData: null }),
     resolveExportReport: async () => ({ report: null, verifiedData: null }),
+    syncFlatIndex: async () => ({}),
+    getFlatIndexStats: async () => ({}),
     dispose: () => {},
   };
 }
@@ -3933,23 +3936,24 @@ for (const path of modules) {
   });
 }
 
-test('uses the pinned Qwen 2.5 0.5B Instruct ONNX model and removes legacy models completely', async () => {
+test('uses the pinned Gemma 3 270M Instruct ONNX model and removes legacy models completely', async () => {
   const catalog = await readFile(new URL('./engines/llm/modelCatalog.ts', import.meta.url), 'utf8');
   const worker = await readFile(new URL('./infrastructure/workers/llm.worker.ts', import.meta.url), 'utf8');
   const learningFeature = await readFile(new URL('./features/chat/ChatComponents.tsx', import.meta.url), 'utf8');
   const chatComponents = await readFile(new URL('./features/chat/ChatComponents.tsx', import.meta.url), 'utf8');
 
-  assert.match(catalog, /DEFAULT_MODEL_ID = ['"]onnx-community\/Qwen2\.5-0\.5B-Instruct['"]/);
-  assert.match(catalog, /shortLabel:\s*['"]Qwen 2\.5 0\.5B['"]/);
-  assert.doesNotMatch(catalog, /gemma/i);
+  assert.match(catalog, /DEFAULT_MODEL_ID = ['"]onnx-community\/gemma-3-270m-it-ONNX['"]/);
+  assert.match(catalog, /shortLabel:\s*['"]Gemma 3 270M['"]/);
+  assert.doesNotMatch(catalog, /Qwen2\.5-0\.5B/);
   assert.doesNotMatch(catalog, /LEGACY_LLM_MODELS/);
   assert.doesNotMatch(catalog, /Qwen3-0\.6B-ONNX/);
   assert.doesNotMatch(worker, /LEGACY_LLM_MODELS/);
   assert.match(worker, /clear_pipeline_cache/);
-  assert.equal(learningFeature.includes('Xóa mô hình Qwen2.5-0.5B-Instruct khỏi trình duyệt?'), true);
-  assert.match(learningFeature, /Xóa mô hình Qwen2\.5-0\.5B-Instruct/);
-  assert.doesNotMatch(learningFeature, /gemma/i);
-  assert.doesNotMatch(chatComponents, /gemma/i);
+  assert.match(worker, /DISALLOWED_DTYPES = new Set\(\['fp32', 'q4f16'\]\)/);
+  assert.equal(learningFeature.includes('Xóa mô hình Gemma 3 270M ONNX (gemma-3-270m-it-ONNX) khỏi trình duyệt?'), true);
+  assert.match(learningFeature, /Xóa mô hình gemma-3-270m-it-ONNX/);
+  assert.doesNotMatch(learningFeature, /Qwen/i);
+  assert.doesNotMatch(chatComponents, /Qwen/i);
 });
 
 describe('generation parity matrix across public database APIs', () => {
@@ -6451,3 +6455,244 @@ test('deleteKnowledgeDatabase purges HNSW snapshots and keeps the SQLite connect
     await deleteKnowledgeDatabase();
   }
 });
+
+describe('FlatKnowledgeIndexBuffer (DEMF v2) RAM index', () => {
+  beforeEach(async () => {
+    await deleteKnowledgeDatabase();
+  });
+
+  afterEach(async () => {
+    await deleteKnowledgeDatabase();
+  });
+
+  test('embedTextOfflineInto writes exact bit-for-bit L2-normalized vectors into a matrix slice', () => {
+    const sample = 'Hướng dẫn lập trình TypeScript strict và SQLite WASM';
+    const expected = embedTextOffline(sample, OFFLINE_EMBEDDING_DIMENSIONS);
+    const matrix = new Float32Array(OFFLINE_EMBEDDING_DIMENSIONS * 3);
+    embedTextOfflineInto(sample, matrix, OFFLINE_EMBEDDING_DIMENSIONS, OFFLINE_EMBEDDING_DIMENSIONS);
+    for (let i = 0; i < OFFLINE_EMBEDDING_DIMENSIONS; i += 1) {
+      assert.equal(matrix[OFFLINE_EMBEDDING_DIMENSIONS + i], expected[i]);
+    }
+  });
+
+  test('maintains metaTable (Uint32Array), power-of-2 utf8Blob (Uint8Array), and vectorMatrix (Float32Array)', () => {
+    const index = new FlatKnowledgeIndexBuffer({
+      initialSlotCapacity: 16,
+      initialBlobCapacity: 256,
+    });
+    assert.equal(index.magic, DEMF_MAGIC);
+    assert.equal(index.version, DEMF_VERSION);
+    assert.ok(index.metaTable instanceof Uint32Array);
+    assert.ok(index.utf8Blob instanceof Uint8Array);
+    assert.ok(index.vectorMatrix instanceof Float32Array);
+    assert.equal(index.utf8Blob.byteLength, 256);
+
+    for (let i = 0; i < 40; i += 1) {
+      index.upsertRecord({
+        id: `demf-growth-${i}`,
+        source: 'learned',
+        question: `Câu hỏi tiếng Việt có dấu số ${i} về thuật toán tìm kiếm vector`,
+        answer: `Câu trả lời chi tiết số ${i} sử dụng TypedArray trong RAM để tối ưu tốc độ`,
+        keywords: ['typedarray', 'utf8', `mục_${i}`],
+        categoryId: 'tech',
+        status: 'approved',
+      });
+    }
+
+    const stats = index.getMemoryStats();
+    assert.equal(stats.format, 'DEMF');
+    assert.equal(stats.version, 2);
+    assert.equal(stats.activeRecords, 40);
+    assert.equal(stats.slotCapacity, 64);
+    assert.ok(stats.utf8BlobBytes > 256);
+    // Power-of-2 capacity invariants for utf8Blob and slotCapacity
+    assert.equal(stats.utf8BlobBytes & (stats.utf8BlobBytes - 1), 0);
+    assert.equal(stats.slotCapacity & (stats.slotCapacity - 1), 0);
+  });
+
+  test('hydrates sequentially via SQLite cursor, searches Top-K by cosine, and updates incrementally on /learn, edit, and delete', async () => {
+    await putKnowledgeRecords([
+      {
+        id: 'b-sql',
+        question: 'SQLite WASM lưu trữ thế nào?',
+        answer: 'Dùng opfs-sahpool và fallback :memory:.',
+        keywords: ['sqlite', 'opfs'],
+        categoryId: 'storage',
+        status: 'approved',
+      },
+      {
+        id: 'b-pending',
+        question: 'SQLite bản nháp chưa duyệt',
+        answer: 'Không nên trả lời khi đang chờ duyệt.',
+        status: 'pending_review',
+      },
+      {
+        id: 'b-weather',
+        question: 'Thời tiết Hà Nội hôm nay',
+        answer: 'Trời nắng nhẹ, gió đông nam.',
+        keywords: ['thời tiết'],
+        categoryId: 'weather',
+        status: 'approved',
+      },
+    ], { source: 'bundled' });
+
+    await putKnowledgeRecord({
+      id: 'l-ts',
+      question: 'TypeScript strict có lợi ích gì?',
+      answer: 'Phát hiện lỗi kiểu tĩnh ngay lúc biên dịch.',
+      keywords: ['typescript', 'strict'],
+      categoryId: 'programming',
+    }, { source: 'learned' });
+
+    const db = await initSqliteKnowledgeDb();
+    assert.ok(db);
+    const generationId = sqliteActiveGenerationId(db!);
+    assert.ok(generationId);
+
+    const flatIndex = new FlatKnowledgeIndexBuffer();
+    const loadedCount = flatIndex.loadFromSqlite(db!, generationId!);
+    assert.equal(loadedCount, 4);
+    assert.equal(flatIndex.generationId, generationId);
+
+    const topStorage = flatIndex.searchTopK('opfs-sahpool SQLite lưu trữ', { limit: 2, minScore: -1 });
+    assert.equal(topStorage.length, 2);
+    assert.equal(topStorage[0].record.id, 'b-sql');
+    assert.equal(topStorage[0].record.source, 'bundled');
+    assert.equal(topStorage.some((m) => m.record.id === 'b-pending'), false);
+
+    // Filter by source
+    const learnedOnly = flatIndex.searchTopK('TypeScript strict', { source: 'learned', limit: 5, minScore: -1 });
+    assert.equal(learnedOnly.length, 1);
+    assert.equal(learnedOnly[0].record.id, 'l-ts');
+
+    // Instant /learn upsert
+    flatIndex.upsertRecord({
+      id: 'l-demf',
+      source: 'learned',
+      question: 'DEMF v2 là gì?',
+      answer: 'Định dạng bộ đệm phẳng metaTable, utf8Blob và vectorMatrix trên RAM.',
+      keywords: ['demf', 'cosine'],
+      categoryId: 'architecture',
+      status: 'approved',
+    });
+    assert.equal(flatIndex.count, 5);
+    const demfHit = flatIndex.searchTopK('DEMF v2 metaTable vectorMatrix', { limit: 1, minScore: -1 });
+    assert.equal(demfHit.length, 1);
+    assert.equal(demfHit[0].record.id, 'l-demf');
+    assert.match(demfHit[0].record.answer, /Định dạng bộ đệm phẳng/);
+
+    // Instant edit of existing record
+    flatIndex.upsertRecord({
+      id: 'l-demf',
+      source: 'learned',
+      question: 'DEMF v2 là gì?',
+      answer: 'Phiên bản cập nhật giải mã Top-K trong vài mili-giây.',
+      keywords: ['demf', 'topk'],
+      categoryId: 'architecture',
+      status: 'approved',
+    });
+    assert.equal(flatIndex.count, 5);
+    const editedHit = flatIndex.searchTopK('DEMF v2 Top-K', { limit: 1, minScore: -1 });
+    assert.equal(editedHit[0].record.answer, 'Phiên bản cập nhật giải mã Top-K trong vài mili-giây.');
+
+    // Instant delete + slot reuse
+    assert.equal(flatIndex.deleteRecord('learned', 'l-demf'), true);
+    assert.equal(flatIndex.deleteRecord('learned', 'l-demf'), false);
+    assert.equal(flatIndex.count, 4);
+    assert.equal(flatIndex.hasRecord('learned', 'l-demf'), false);
+
+    const afterDelete = flatIndex.searchTopK('DEMF v2 Top-K', { source: 'learned', limit: 5, minScore: -1 });
+    assert.equal(afterDelete.some((m) => m.record.id === 'l-demf'), false);
+
+    // Reusing freed slot without increasing slotCount
+    const slotsBeforeReuse = flatIndex.slotCount;
+    flatIndex.upsertRecord({
+      id: 'l-reuse',
+      source: 'learned',
+      question: 'Tái sử dụng slot bộ nhớ',
+      answer: 'Giữ slotCount ổn định khi thêm sau khi xóa.',
+      status: 'approved',
+    });
+    assert.equal(flatIndex.slotCount, slotsBeforeReuse);
+    assert.equal(flatIndex.count, 5);
+  });
+
+  test('compacts utf8Blob when repeated edits/deletes create >50% dead UTF-8 bytes', () => {
+    const index = new FlatKnowledgeIndexBuffer({ initialSlotCapacity: 16, initialBlobCapacity: 1024 });
+    const bigText = 'Nội dung kiến thức dài để kiểm tra thu gọn utf8Blob '.repeat(40);
+    for (let i = 0; i < 30; i += 1) {
+      index.upsertRecord({
+        id: `compact-${i}`,
+        source: 'learned',
+        question: `Câu hỏi ${i}`,
+        answer: bigText,
+        status: 'approved',
+      });
+    }
+    const peakBlobBytes = index.utf8UsedBytes;
+    assert.ok(peakBlobBytes > 65_536);
+
+    for (let i = 0; i < 25; i += 1) {
+      index.deleteRecord('learned', `compact-${i}`);
+    }
+    assert.ok(index.utf8UsedBytes < peakBlobBytes);
+    assert.equal(index.count, 5);
+    const hit = index.searchTopK('Câu hỏi 29', { limit: 5, minScore: -1 });
+    assert.equal(hit.some((m) => m.record.id === 'compact-29'), true);
+  });
+
+  test('compacts dead slots (>50% tombstones), reclaims memory at zero count, and guards L2 query edge scales', () => {
+    const index = new FlatKnowledgeIndexBuffer({ initialSlotCapacity: 16, initialBlobCapacity: 256 });
+    for (let i = 0; i < 1200; i += 1) {
+      index.upsertRecord({
+        id: `bulk-${i}`,
+        source: 'learned',
+        question: `Kiến thức về chủ đề số ${i}`,
+        answer: `Nội dung chi tiết của chủ đề ${i}`,
+        status: 'approved',
+      });
+    }
+    assert.equal(index.slotCapacity, 2048);
+
+    // Deleting 1,100 records from 1,200 hits the 1,024-tombstone threshold on delete #1024
+    // (compacting 1,200 -> 176 slots / 256 cap), leaving 100 active out of 176 slots.
+    for (let i = 0; i < 1100; i += 1) {
+      index.deleteRecord('learned', `bulk-${i}`);
+    }
+    assert.equal(index.count, 100);
+    assert.equal(index.slotCount, 176);
+    assert.equal(index.slotCapacity, 256);
+
+    // Explicit compact() reclaims the remaining 76 tombstones too
+    index.compact();
+    assert.equal(index.slotCount, 100);
+    assert.equal(index.slotCapacity, 128);
+
+    // Scale-extreme query vectors (near underflow / large magnitude) and zero vector must never produce NaN
+    const targetVec = embedTextOffline(
+      'Kiến thức về chủ đề số 1150\nNội dung chi tiết của chủ đề 1150',
+      OFFLINE_EMBEDDING_DIMENSIONS,
+    );
+    const tinyVec = new Float32Array(targetVec.map((v) => v * 1e-25));
+    const hugeVec = new Float32Array(targetVec.map((v) => v * 1e25));
+    const zeroVec = new Float32Array(OFFLINE_EMBEDDING_DIMENSIONS);
+
+    const tinyHit = index.searchTopK(tinyVec, { limit: 1, minScore: 0.99 });
+    const hugeHit = index.searchTopK(hugeVec, { limit: 1, minScore: 0.99 });
+    assert.equal(tinyHit[0]?.record.id, 'bulk-1150');
+    assert.ok(Number.isFinite(tinyHit[0]?.score) && (tinyHit[0]?.score ?? 0) > 0.99);
+    assert.equal(hugeHit[0]?.record.id, 'bulk-1150');
+    assert.ok(Number.isFinite(hugeHit[0]?.score) && (hugeHit[0]?.score ?? 0) > 0.99);
+    assert.deepEqual(index.searchTopK(zeroVec, { limit: 5, minScore: -1 }), []);
+
+    // Deleting all remaining records reclaims buffers back to initial capacities
+    for (let i = 1100; i < 1200; i += 1) {
+      index.deleteRecord('learned', `bulk-${i}`);
+    }
+    assert.equal(index.count, 0);
+    assert.equal(index.slotCount, 0);
+    assert.equal(index.slotCapacity, 16);
+    assert.equal(index.utf8Blob.byteLength, 256);
+  });
+});
+

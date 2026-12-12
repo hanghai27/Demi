@@ -101,10 +101,11 @@ interface BackupWarningOptions {
   onWarning?: (warning: string) => void;
 }
 
-interface ExportProgressInfo {
+export interface ExportProgressInfo {
   stage: string;
   processed: number;
   total: number;
+  label?: string;
 }
 
 interface ExportReportOptions {

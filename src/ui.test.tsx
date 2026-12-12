@@ -600,19 +600,19 @@ describe('learning manager interactions', () => {
     expect(onClearHistory).toHaveBeenCalledOnce();
   });
 
-  it('displays Qwen 2.5 0.5B model info and confirms deleting Qwen2.5-0.5B-Instruct', () => {
+  it('displays Gemma 3 270M model info and confirms deleting gemma-3-270m-it-ONNX', () => {
     const onRemoveLLM = vi.fn();
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderLearningManager({
       learned,
-      llmState: { status: 'loaded', device: 'webgpu', dtype: 'q4f16', cached: true },
+      llmState: { status: 'loaded', device: 'webgpu', dtype: 'q4', cached: true },
       onRemoveLLM,
     });
 
-    expect(DEFAULT_LLM_MODEL.shortLabel).toBe('Qwen 2.5 0.5B');
+    expect(DEFAULT_LLM_MODEL.shortLabel).toBe('Gemma 3 270M');
     expect(screen.getByText(new RegExp(LLM_MODEL_CATALOG[0].label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Xóa mô hình Qwen2.5-0.5B-Instruct' }));
-    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('Qwen2.5-0.5B-Instruct'));
+    fireEvent.click(screen.getByRole('button', { name: 'Xóa mô hình gemma-3-270m-it-ONNX' }));
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('gemma-3-270m-it-ONNX'));
     expect(onRemoveLLM).toHaveBeenCalledOnce();
   });
 
@@ -641,9 +641,9 @@ vi.mock('@huggingface/transformers', () => ({
     clear_pipeline_cache: transformerMocks.clearPipelineCache,
   },
   StoppingCriteriaList: class {
-    items: unknown;
-    constructor(items: unknown) {
-      this.items = items;
+    items: unknown[] = [];
+    push(item: unknown) {
+      this.items.push(item);
     }
   },
   TextStreamer: class {
@@ -755,7 +755,7 @@ describe('LLM worker generation protocol', () => {
         type: 'complete',
         text: 'hello',
         stopped: false,
-        device: 'wasm',
+        device: 'webgpu',
         dtype: 'q4',
       },
     ]);
@@ -778,7 +778,7 @@ describe('LLM worker generation protocol', () => {
         type: 'cancelled',
         text: '',
         stopped: true,
-        device: 'wasm',
+        device: 'webgpu',
         dtype: 'q4',
       },
     ]);
@@ -816,7 +816,7 @@ describe('LLM worker generation protocol', () => {
   });
 
   it('ends a generation with one error when inference rejects', async () => {
-    await loadModel();
+    await scope.dispatch({ requestId: 1, type: 'load', model: DEFAULT_LLM_MODEL, forceWasm: true });
     const running = scope.dispatch({ requestId: 2, type: 'generate', prompt: 'hello' });
     rejectGeneration?.(new Error('inference failed'));
     await running;
@@ -831,15 +831,15 @@ describe('LLM worker generation protocol', () => {
     ]);
   });
 
-  it('prefers q4f16 for auto quantization when WebGPU supports it', async () => {
-    transformerMocks.getAvailableDtypes.mockResolvedValue(['q4', 'q4f16']);
+  it('prefers q4 and filters out disallowed q4f16/fp32 for WebGPU', async () => {
+    transformerMocks.getAvailableDtypes.mockResolvedValue(['fp32', 'q4f16', 'q4']);
 
     await loadModel();
 
     expect(transformerMocks.pipeline).toHaveBeenCalledWith(
       'text-generation',
       DEFAULT_LLM_MODEL.id,
-      expect.objectContaining({ device: 'webgpu', dtype: 'q4f16' })
+      expect.objectContaining({ device: 'webgpu', dtype: 'q4' })
     );
   });
 
@@ -879,7 +879,7 @@ describe('LLM worker generation protocol', () => {
   });
 
   it('falls back to WASM when WebGPU model loading fails', async () => {
-    transformerMocks.getAvailableDtypes.mockResolvedValue(['q4f16', 'q4']);
+    transformerMocks.getAvailableDtypes.mockResolvedValue(['q4f16', 'q4', 'int8']);
     transformerMocks.pipeline
       .mockRejectedValueOnce(new Error('WebGPU allocation failed'))
       .mockResolvedValueOnce(model);
@@ -891,23 +891,23 @@ describe('LLM worker generation protocol', () => {
       1,
       'text-generation',
       DEFAULT_LLM_MODEL.id,
-      expect.objectContaining({ device: 'webgpu', dtype: 'q4f16' })
+      expect.objectContaining({ device: 'webgpu', dtype: 'q4' })
     );
     expect(transformerMocks.pipeline).toHaveBeenNthCalledWith(
       2,
       'text-generation',
       DEFAULT_LLM_MODEL.id,
-      expect.objectContaining({ device: 'wasm', dtype: 'q4' })
+      expect.objectContaining({ device: 'wasm', dtype: 'int8' })
     );
     expect(scope.messages).toContainEqual(expect.objectContaining({
       requestId: 1,
       type: 'loaded',
       device: 'wasm',
-      dtype: 'q4',
+      dtype: 'int8',
     }));
   });
 
-  it('removes Qwen2.5-0.5B-Instruct cache', async () => {
+  it('removes gemma-3-270m-it-ONNX cache', async () => {
     await scope.dispatch({
       requestId: 10,
       type: 'remove-cache',

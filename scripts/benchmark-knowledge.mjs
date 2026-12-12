@@ -1,10 +1,29 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
 import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+
+function resolveChromiumExecutablePath() {
+  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
+    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  }
+  const defaultExecutable = chromium.executablePath();
+  if (existsSync(defaultExecutable)) return defaultExecutable;
+  const legacyFallback = '/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell';
+  if (existsSync(legacyFallback)) return legacyFallback;
+  if (existsSync('/ms-playwright')) {
+    const entries = readdirSync('/ms-playwright').filter((name) => name.startsWith('chromium_headless_shell-')).sort().reverse();
+    for (const entry of entries) {
+      const candidate = join('/ms-playwright', entry, 'chrome-headless-shell-linux64', 'chrome-headless-shell');
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
+}
 
 export function startViteServer(port) {
   return spawn(process.execPath, [
@@ -14,6 +33,7 @@ export function startViteServer(port) {
     '--port',
     String(port),
     '--strictPort',
+    '--bypass-lock',
   ], {
     stdio: 'inherit',
     env: {
@@ -84,8 +104,10 @@ try {
     timeoutMessage: 'Timed out waiting for Vite benchmark server.',
   });
 
+  const executablePath = resolveChromiumExecutablePath();
   browser = await chromium.launchPersistentContext(profileDir, {
     headless: true,
+    ...(executablePath ? { executablePath } : {}),
     args: ['--enable-precise-memory-info', '--disable-dev-shm-usage', '--no-sandbox'],
   });
   const page = await browser.newPage();
@@ -112,8 +134,10 @@ try {
 
   const result = await page.evaluate(async ({ total, defaultQuota, benchmarkBackup }) => {
     // Registers the remote SQLite transport (knowledge calls proxy to the worker).
-    await import('/src/infrastructure/workers/workerClients.ts');
+    const workerClients = await import('/src/infrastructure/workers/workerClients.ts');
+    const searchClient = workerClients.createKnowledgeSearchClient();
     const db = await import('/src/infrastructure/database/knowledgeDatabase.ts');
+    try {
     await db.deleteKnowledgeDatabase();
     const memory = () => performance.memory?.usedJSHeapSize ?? null;
     const memoryBefore = memory();
@@ -166,6 +190,12 @@ try {
     const randomRead = await db.getKnowledgeRecordsByIds(ids, { source: 'learned' });
     const randomReadMs = performance.now() - readStart;
 
+    const flatBuildStart = performance.now();
+    const demfStats = count
+      ? await searchClient.syncFlatIndex({ force: true })
+      : await searchClient.getFlatIndexStats();
+    const flatIndexBuildMs = performance.now() - flatBuildStart;
+
     const query = 'record 424242';
     const lexicalStart = performance.now();
     const lexicalResults = count
@@ -182,6 +212,48 @@ try {
       ? await db.searchKnowledgeHybridCandidates(query, { maxCandidates: 100 })
       : [];
     const hybridMs = performance.now() - hybridStart;
+
+    const flatSyncStart = performance.now();
+    const probeId = 'browser-bench-demf-probe';
+    const probeQuestion = 'demf v2 instant sync probe unique question';
+    await db.putKnowledgeRecord({
+      id: probeId,
+      question: probeQuestion,
+      answer: 'initial probe answer',
+      status: 'approved',
+    }, { source: 'learned' });
+    const afterLearnStats = await searchClient.getFlatIndexStats();
+    const afterLearnVector = await db.searchKnowledgeVectors(probeQuestion, {
+      source: 'learned',
+      limit: 5,
+      minScore: 0.05,
+    });
+    await db.putKnowledgeRecord({
+      id: probeId,
+      question: probeQuestion,
+      answer: 'edited probe answer',
+      status: 'approved',
+    }, { source: 'learned' });
+    const afterEditVector = await db.searchKnowledgeVectors(probeQuestion, {
+      source: 'learned',
+      limit: 5,
+      minScore: 0.05,
+    });
+    await db.deleteKnowledgeRecord(probeId, { source: 'learned' });
+    const afterDeleteStats = await searchClient.getFlatIndexStats();
+    const afterDeleteVector = await db.searchKnowledgeVectors(probeQuestion, {
+      source: 'learned',
+      limit: 5,
+      minScore: 0.05,
+    });
+    const flatIncrementalSyncMs = performance.now() - flatSyncStart;
+    const flatIncrementalVerified =
+      afterLearnStats?.activeRecords === count + 1 &&
+      afterLearnVector?.[0]?.record?.id === probeId &&
+      afterLearnVector?.[0]?.retrievalBackend === 'demf-v2' &&
+      afterEditVector?.[0]?.record?.answer === 'edited probe answer' &&
+      afterDeleteStats?.activeRecords === count &&
+      !afterDeleteVector.some((item) => item.record?.id === probeId);
 
     let backup = null;
     if (benchmarkBackup && count === total) {
@@ -276,9 +348,26 @@ try {
         count: Number(countMs.toFixed(2)),
         firstPage: Number(pageMs.toFixed(2)),
         randomRead100: Number(randomReadMs.toFixed(2)),
+        flatIndexBuild: Number(flatIndexBuildMs.toFixed(2)),
         lexicalSearch: Number(lexicalMs.toFixed(2)),
         offlineVectorSearch: Number(vectorMs.toFixed(2)),
         hybridSearch: Number(hybridMs.toFixed(2)),
+        flatIncrementalSync: Number(flatIncrementalSyncMs.toFixed(2)),
+      },
+      demfV2: {
+        format: demfStats?.format ?? 'DEMF',
+        version: demfStats?.version ?? 2,
+        dimensions: demfStats?.dimensions ?? 128,
+        activeRecords: demfStats?.activeRecords ?? 0,
+        slotCount: demfStats?.slotCount ?? 0,
+        slotCapacity: demfStats?.slotCapacity ?? 0,
+        metaTableBytes: demfStats?.metaTableBytes ?? 0,
+        utf8BlobBytes: demfStats?.utf8BlobBytes ?? 0,
+        utf8UsedBytes: demfStats?.utf8UsedBytes ?? 0,
+        vectorMatrixBytes: demfStats?.vectorMatrixBytes ?? 0,
+        totalBufferBytes: demfStats?.totalBufferBytes ?? 0,
+        vectorRetrievalBackend: vectorResults[0]?.retrievalBackend ?? null,
+        incrementalSyncVerified: flatIncrementalVerified,
       },
       retrievalResults: {
         lexical: lexicalResults.length,
@@ -301,6 +390,9 @@ try {
       },
       completedAt: new Date().toISOString(),
     };
+    } finally {
+      searchClient.dispose();
+    }
   }, { total, defaultQuota, benchmarkBackup });
 
   if (pageErrors.length) throw new Error('Browser page errors: ' + pageErrors.join(' | '));
@@ -311,6 +403,8 @@ try {
   if (result.recordsCounted !== total || result.recordsWritten !== total ||
     result.firstPageRecords !== Math.min(50, total) ||
     result.randomReadRecords !== Math.min(100, total) || result.searchCandidates < 1 ||
+    result.demfV2?.version !== 2 || result.demfV2?.activeRecords !== total ||
+    result.demfV2?.incrementalSyncVerified !== true ||
     (benchmarkBackup && result.backup?.restoredKnowledgeCount !== total)) process.exitCode = 1;
 } catch (error) {
   console.error(error);
@@ -840,12 +934,17 @@ async function runBrowserBenchmark(index, label, {
         }
         const requiredTimings = [
           'writeBatched', 'count', 'firstPage', 'randomRead100',
-          'lexicalSearch', 'offlineVectorSearch', 'hybridSearch',
+          'flatIndexBuild', 'lexicalSearch', 'offlineVectorSearch', 'hybridSearch', 'flatIncrementalSync',
         ];
         for (const timing of requiredTimings) {
           if (!Number.isFinite(report.timingsMs?.[timing])) {
             throw new Error(`Benchmark ${label} is missing a valid ${timing} timing.`);
           }
+        }
+        if (report.demfV2?.version !== 2 ||
+            report.demfV2?.activeRecords !== recordCount ||
+            report.demfV2?.incrementalSyncVerified !== true) {
+          throw new Error(`Benchmark ${label} did not verify FlatKnowledgeIndexBuffer (DEMF v2) parity.`);
         }
         if (!Number.isFinite(report.recordsPerSecond) || report.recordsPerSecond <= 0) {
           throw new Error(`Benchmark ${label} is missing a valid recordsPerSecond value.`);
@@ -937,9 +1036,11 @@ const summary = {
     count: metric((item) => item.report.timingsMs?.count),
     firstPage: metric((item) => item.report.timingsMs?.firstPage),
     randomRead100: metric((item) => item.report.timingsMs?.randomRead100),
+    flatIndexBuild: metric((item) => item.report.timingsMs?.flatIndexBuild),
     lexicalSearch: metric((item) => item.report.timingsMs?.lexicalSearch),
     offlineVectorSearch: metric((item) => item.report.timingsMs?.offlineVectorSearch),
     hybridSearch: metric((item) => item.report.timingsMs?.hybridSearch),
+    flatIncrementalSync: metric((item) => item.report.timingsMs?.flatIncrementalSync),
     backupExport: metric((item) => item.report.backup?.exportMs),
     restoreStaging: metric((item) => item.report.backup?.stageMs),
     restoreCommit: metric((item) => item.report.backup?.commitMs),
@@ -950,6 +1051,7 @@ const summary = {
   memoryBytes: {
     jsHeapBefore: metric((item) => item.report.memory?.beforeBytes),
     jsHeapAfter: metric((item) => item.report.memory?.afterBytes),
+    demfBufferBytes: metric((item) => item.report.demfV2?.totalBufferBytes),
   },
   backupIntegrity: seriesIncludeBackupRestore ? {
     rootChecksums: samples.map(({ report }) => report.backup?.rootChecksum ?? null),

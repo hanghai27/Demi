@@ -6,14 +6,13 @@ import {
 import {
   createAbortError,
   formatErrorMessage,
+  type ProgressCallback,
   type UnknownRecord,
 } from './../../utils/textNormalization.ts';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const LONG_OPERATION_TIMEOUT_MS = 10 * 60_000;
 const SEARCH_ABORT_MESSAGE = 'Tác vụ tìm kiếm đã bị hủy.';
-
-type ProgressCallback = (progress: unknown) => void;
 
 interface WorkerMessage {
   requestId: number;
@@ -449,6 +448,17 @@ export function createKnowledgeSearchClient() {
         timeoutMs: options.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS,
         onProgress,
       });
+    },
+
+    syncFlatIndex({ force = false, ...options }: SearchRequestOptions & { force?: boolean } = {}) {
+      return request('sync-flat-index', { force }, {
+        ...options,
+        timeoutMs: options.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS,
+      });
+    },
+
+    getFlatIndexStats(options: SearchRequestOptions = {}) {
+      return request('flat-index-stats', {}, options);
     },
 
     dispose() {

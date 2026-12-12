@@ -8,11 +8,11 @@ import {
   configureTransformersEnv,
   formatErrorMessage,
   isWasmMultiThreadingSupported,
+  type TransformersModule,
   type UnknownRecord,
 } from './../../utils/textNormalization.ts';
 
 type CatalogModel = (typeof LLM_MODEL_CATALOG)[number];
-type TransformersModule = typeof import('@huggingface/transformers');
 
 interface TextGenerationGenerator {
   (...args: unknown[]): Promise<unknown>;
@@ -134,7 +134,7 @@ let activeModelRevision: string | null = null;
 let activeDevice: string | null = null;
 let activeDtype: string | null = null;
 let initializedWasmDevice: string | null = null;
-let interruptCriteria: { interrupt: () => void } | null = null;
+let interruptCriteria: InstanceType<TransformersModule['InterruptableStoppingCriteria']> | null = null;
 let generating = false;
 let stopRequested = false;
 let activeGenerationId: number | null = null;
@@ -228,12 +228,11 @@ function withTimeout(promise: Promise<unknown>, timeoutMs: number, message: stri
 }
 
 type GetAvailableDtypesOptions = NonNullable<Parameters<TransformersModule['ModelRegistry']['get_available_dtypes']>[1]>;
-type GetPipelineFilesOptions = NonNullable<Parameters<TransformersModule['ModelRegistry']['get_pipeline_files']>[2]>;
 type IsPipelineCachedOptions = NonNullable<Parameters<TransformersModule['ModelRegistry']['is_pipeline_cached']>[2]>;
 type ClearPipelineCacheOptions = NonNullable<Parameters<TransformersModule['ModelRegistry']['clear_pipeline_cache']>[2]>;
 type TextGenPipelineOptions = NonNullable<Parameters<TransformersModule['pipeline']>[2]>;
 type StoppingCriteriaListConstructor = TransformersModule['StoppingCriteriaList'];
-type StoppingCriteriaItem = ConstructorParameters<StoppingCriteriaListConstructor>[0][number];
+type StoppingCriteriaItem = Parameters<InstanceType<StoppingCriteriaListConstructor>['push']>[0];
 type TextStreamerTokenizer = ConstructorParameters<TransformersModule['TextStreamer']>[0];
 
 async function getAvailableDtypes(modelId: string, options: { revision?: string } = {}): Promise<string[]> {
@@ -369,10 +368,7 @@ async function checkStorage(modelId: string, options: { revision?: string }, cac
     }
 
     const { ModelRegistry } = await getTransformers();
-    const pipelineFilesOptions: GetPipelineFilesOptions = { revision: options.revision };
-    const files = await ModelRegistry.get_pipeline_files(
-      'text-generation', modelId, pipelineFilesOptions
-    );
+    const files = await ModelRegistry.get_pipeline_files('text-generation', modelId);
     const metadata = await Promise.all(
       files.map((file) => ModelRegistry.get_file_metadata(
         modelId, file, { revision: options.revision }
@@ -680,6 +676,9 @@ function buildGenerationOptions(
     : Math.min(modelDefault, capTokens);
   const doSample = runtimeProfile?.doSample ?? true;
 
+  const stoppingCriteriaList = new StoppingCriteriaList();
+  stoppingCriteriaList.push(criteria);
+
   return {
     max_new_tokens: Math.max(32, Math.min(rawMaxTokens, 768)),
     do_sample: doSample,
@@ -691,7 +690,7 @@ function buildGenerationOptions(
       : {}),
     repetition_penalty: 1.08,
     streamer,
-    stopping_criteria: new StoppingCriteriaList([criteria]),
+    stopping_criteria: stoppingCriteriaList,
   };
 }
 
@@ -766,12 +765,14 @@ async function generate(requestId: number, payload: UnknownRecord) {
         },
       });
 
+      const activeCriteria = interruptCriteria ?? new InterruptableStoppingCriteria();
+      interruptCriteria = activeCriteria;
       const generationPromise = gen(
         messages,
         buildGenerationOptions(
           payload,
           streamer,
-          interruptCriteria as StoppingCriteriaItem,
+          activeCriteria,
           StoppingCriteriaList,
           runtimeProfile,
         )

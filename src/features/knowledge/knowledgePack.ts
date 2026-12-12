@@ -32,7 +32,8 @@ import {
   type UnknownRecord,
 } from './../../utils/textNormalization.ts';
 import type { GenerationKnowledgeRecord } from './../../infrastructure/database/generationIndexing.ts';
-import type { KnowledgeExportReport } from './../../utils/chatStorage.ts';
+import type { ExportProgressInfo, KnowledgeExportReport } from './../../utils/chatStorage.ts';
+export type { ExportProgressInfo };
 export { sha256Hex };
 
 
@@ -106,13 +107,6 @@ interface KnowledgeControllerOptions {
 }
 
 const EXPORT_RESOLUTIONS_METADATA_KEY = 'knowledge-export-resolutions-v1';
-
-export type ExportProgressInfo = {
-  stage?: string;
-  processed?: number;
-  total?: number;
-  label?: string;
-};
 type ExportVerificationIds = {
   baseIds?: Set<string> | null;
   learnedIds?: Set<string> | null;
@@ -627,13 +621,13 @@ export const FLAT_KNOWLEDGE_BUFFER_VERSION = 1;
 const FLAT_KNOWLEDGE_HEADER_BYTES = 16;
 const FLAT_KNOWLEDGE_ENTRY_U32 = 6; // idOff,idLen,qOff,qLen,aOff,aLen
 
-interface FlatKnowledgeRecordInput {
+interface FlatPackRecordEntry {
   id: string;
   question: string;
   answer: string;
 }
 
-function flatKnowledgeRecordParts(record: UnknownRecord): FlatKnowledgeRecordInput {
+function flatKnowledgeRecordParts(record: UnknownRecord): FlatPackRecordEntry {
   const id = typeof record.id === 'string' ? record.id : '';
   const question = typeof record.question === 'string' && record.question.trim()
     ? record.question
@@ -743,7 +737,7 @@ export class FlatKnowledgeBufferReader {
   }
 
   /** Decodes exactly one record — strings are only materialized for hits. */
-  get(index: number): FlatKnowledgeRecordInput {
+  get(index: number): FlatPackRecordEntry {
     if (!Number.isInteger(index) || index < 0 || index >= this.recordCount) {
       throw new RangeError('Flat knowledge buffer index ngoài phạm vi.');
     }
@@ -759,7 +753,7 @@ export class FlatKnowledgeBufferReader {
    * O(1) lookup by record id. The id→slot map is built lazily on first use so
    * sequential Top-K hydration never pays the O(n) scan.
    */
-  getById(id: string): FlatKnowledgeRecordInput | null {
+  getById(id: string): FlatPackRecordEntry | null {
     if (typeof id !== 'string' || !id) return null;
     if (!this.idIndex) {
       const map = new Map<string, number>();
