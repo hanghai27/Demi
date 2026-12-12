@@ -264,10 +264,94 @@ export function getSurrogateSafeSliceIndex(text: unknown, index: number): number
 }
 
 export function createKnowledgeSignature(data: unknown): string {
-  // A sampled signature can miss edits to any unsampled record and leave the
-  // UI serving stale knowledge. Keep the signature content-complete instead.
-  // This function is used for change detection, not as a cryptographic checksum.
-  return JSON.stringify(data) ?? 'null';
+  // Hash the complete JSON-shaped value incrementally: sampling can miss edits
+  // outside the sample, while JSON.stringify on a million-record pack creates
+  // a second, very large string in memory. This is change detection, not crypto.
+  let hashA = 0x811c9dc5;
+  let hashB = 0x9e3779b9;
+  let hashC = 0x85ebca6b;
+  let hashD = 0xc2b2ae35;
+  let length = 0;
+
+  const write = (chunk: string) => {
+    for (let index = 0; index < chunk.length; index += 1) {
+      const code = chunk.charCodeAt(index);
+      hashA = Math.imul(hashA ^ code, 0x01000193);
+      hashB = Math.imul(hashB ^ (code + length), 0x27d4eb2d);
+      hashC = Math.imul(hashC ^ (code ^ length), 0x165667b1);
+      hashD = Math.imul(hashD ^ (code + (length >>> 1)), 0x85ebca6b);
+      length += 1;
+    }
+  };
+
+  const active = new WeakSet<object>();
+  const visit = (value: unknown, inArray = false): boolean => {
+    if (value === null) {
+      write('null');
+      return true;
+    }
+    if (typeof value === 'string') {
+      write(JSON.stringify(value));
+      return true;
+    }
+    if (typeof value === 'number') {
+      write(Number.isFinite(value) ? String(value) : 'null');
+      return true;
+    }
+    if (typeof value === 'boolean') {
+      write(value ? 'true' : 'false');
+      return true;
+    }
+    if (typeof value === 'undefined' || typeof value === 'function' || typeof value === 'symbol') {
+      if (inArray) write('null');
+      return inArray;
+    }
+    if (typeof value === 'bigint') {
+      throw new TypeError('Knowledge signature không hỗ trợ BigInt.');
+    }
+
+    const objectValue = value as object;
+    if (active.has(objectValue)) {
+      throw new TypeError('Knowledge signature không hỗ trợ tham chiếu vòng.');
+    }
+    active.add(objectValue);
+    try {
+      if (Array.isArray(value)) {
+        write('[');
+        for (let index = 0; index < value.length; index += 1) {
+          if (index > 0) write(',');
+          if (!(index in value)) write('null');
+          else visit(value[index], true);
+        }
+        write(']');
+        return true;
+      }
+
+      const record = value as Record<string, unknown>;
+      const keys = Object.keys(record).sort().filter((key) => {
+        const item = record[key];
+        return typeof item !== 'undefined' &&
+          typeof item !== 'function' &&
+          typeof item !== 'symbol';
+      });
+      write('{');
+      keys.forEach((key, index) => {
+        if (index > 0) write(',');
+        write(JSON.stringify(key));
+        write(':');
+        visit(record[key]);
+      });
+      write('}');
+      return true;
+    } finally {
+      active.delete(objectValue);
+    }
+  };
+
+  visit(data, true);
+  return [hashA, hashB, hashC, hashD]
+    .map((value) => (value >>> 0).toString(16).padStart(8, '0'))
+    .join('') + ':' + length.toString(36);
 }
 
 export function canonicalizeValue(value: unknown): unknown {
