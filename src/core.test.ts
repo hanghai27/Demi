@@ -5899,7 +5899,7 @@ describe('auditRefactorEdgeCases.test.ts', () => {
     assert.deepEqual(selectTopVectorKeys(bigVec, 2), ['2000:-', '4095:+']);
   });
 
-  test('textNormalization guards __proto__, aligns surrogate slices, and produces compact signatures for large packs', () => {
+  test('textNormalization guards __proto__, aligns surrogate slices, and detects changes anywhere in large packs', () => {
     const untrusted = JSON.parse('{"a":1,"__proto__":{"polluted":true}}');
     const safe = canonicalizeValue(untrusted) as object;
     assert.equal(Object.hasOwn(safe, '__proto__'), false);
@@ -5909,13 +5909,19 @@ describe('auditRefactorEdgeCases.test.ts', () => {
     assert.equal(getSurrogateSafeSliceIndex(emojiPair, 3), 4);
     assert.equal(emojiPair.slice(0, getSurrogateSafeSliceIndex(emojiPair, 3)), 'Hi😀');
 
-    const largePack = {
+    const createPack = (changedAnswer: string) => ({
       version: 2,
-      qaData: Array.from({ length: 120 }, (_, i) => ({ id: `q-${i}`, question: `Q${i}`, answer: `A${i}` })),
+      qaData: Array.from({ length: 120 }, (_, i) => ({
+        id: `q-${i}`,
+        question: `Q${i}`,
+        answer: i === 57 ? changedAnswer : `A${i}`,
+      })),
       suggestedQuestions: [],
-    };
-    const sig = createKnowledgeSignature(largePack);
-    assert.ok(sig.includes('"qaLength":120'));
+    });
+    const original = createPack('A57');
+    const changed = createPack('edited answer');
+    assert.notEqual(createKnowledgeSignature(original), createKnowledgeSignature(changed));
+    assert.equal(createKnowledgeSignature(original), JSON.stringify(original));
   });
 
   test('slices emojis cleanly across keywords, citations, and shared-reference JSON blobs', async () => {
