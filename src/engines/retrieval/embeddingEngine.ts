@@ -110,8 +110,11 @@ export function embedTextOffline(input: unknown, dimensions = OFFLINE_EMBEDDING_
 
 export function cosineSimilarity(left: Float32Array, right: Float32Array): number {
   if (!(left instanceof Float32Array) || !(right instanceof Float32Array) ||
-    left.length === 0 || left.length !== right.length) {
-    throw new TypeError('Hai vector phải là Float32Array cùng số chiều và không rỗng.');
+    left.length !== right.length) {
+    throw new TypeError('Hai vector phải có cùng số chiều.');
+  }
+  if (left.length === 0) {
+    throw new RangeError('Vector không được rỗng.');
   }
   let leftScale = 0;
   let rightScale = 0;
