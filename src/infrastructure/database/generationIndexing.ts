@@ -311,18 +311,6 @@ function isWriteBarrierActive(barrier: unknown, now = Date.now()) {
   return Boolean(state && (!Number.isFinite(state.expiresAt) || (state.expiresAt as number) > now));
 }
 
-export async function assertWriteBarrierClear(
-  database: SqliteDatabase,
-  _metadataStore = 'metadata',
-  message = 'Knowledge writes are paused for a generation migration.',
-) {
-  void _metadataStore;
-  const barrier = sqliteGetMetadataValue(database, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY);
-  if (isWriteBarrierActive(barrier)) {
-    throw new Error(message);
-  }
-}
-
 export async function acquireLegacyKnowledgeWriteBarrier(
   database: SqliteDatabase,
   { leaseMs = DEFAULT_BARRIER_LEASE_MS }: { leaseMs?: number } = {},

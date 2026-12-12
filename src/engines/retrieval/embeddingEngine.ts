@@ -194,30 +194,47 @@ export function getOfflineVectorKeys(input: unknown, count = 6, dimensions = OFF
 export const PRETRAINED_EMBEDDING_DIMENSIONS = 384;
 export const PRETRAINED_EMBEDDING_VERSION = 1;
 
-function validateFloat32Embedding(vector: Float32Array) {
-  if (!(vector instanceof Float32Array) || vector.length !== PRETRAINED_EMBEDDING_DIMENSIONS) {
-    throw new TypeError('Vector pretrained không hợp lệ.');
-  }
+function computeScaledNormSlice(
+  vector: Float32Array,
+  offset: number,
+  length: number,
+  nonFiniteErrorMessage: string,
+): { maxAbs: number; norm: number } {
+  const end = offset + length;
   let maxAbs = 0;
-  for (const value of vector) {
+  for (let index = offset; index < end; index += 1) {
+    const value = vector[index];
     if (!Number.isFinite(value)) {
-      throw new TypeError('Vector pretrained chứa giá trị không hữu hạn.');
+      throw new TypeError(nonFiniteErrorMessage);
     }
     const abs = Math.abs(value);
     if (abs > maxAbs) maxAbs = abs;
   }
   if (maxAbs === 0) {
-    throw new RangeError('Vector pretrained không được rỗng.');
+    return { maxAbs: 0, norm: 0 };
   }
   let scaledSumSquares = 0;
-  for (const value of vector) {
-    const scaled = value / maxAbs;
+  for (let index = offset; index < end; index += 1) {
+    const scaled = vector[index] / maxAbs;
     scaledSumSquares += scaled * scaled;
   }
   const norm = maxAbs * Math.sqrt(scaledSumSquares);
   if (!Number.isFinite(norm)) {
-    throw new TypeError('Vector pretrained chứa giá trị không hữu hạn.');
+    throw new TypeError(nonFiniteErrorMessage);
   }
+  return { maxAbs, norm };
+}
+
+function validateFloat32Embedding(vector: Float32Array) {
+  if (!(vector instanceof Float32Array) || vector.length !== PRETRAINED_EMBEDDING_DIMENSIONS) {
+    throw new TypeError('Vector pretrained không hợp lệ.');
+  }
+  const { norm } = computeScaledNormSlice(
+    vector,
+    0,
+    vector.length,
+    'Vector pretrained chứa giá trị không hữu hạn.',
+  );
   if (norm === 0) throw new RangeError('Vector pretrained không được rỗng.');
 }
 
@@ -228,30 +245,17 @@ function normalizeL2VectorSlice(
   emptyErrorMessage = '',
 ): Float32Array {
   const end = offset + length;
-  let maxAbs = 0;
-  for (let index = offset; index < end; index += 1) {
-    const value = vector[index];
-    if (!Number.isFinite(value)) {
-      throw new TypeError(emptyErrorMessage || 'Vector chứa giá trị không hữu hạn.');
-    }
-    const abs = Math.abs(value);
-    if (abs > maxAbs) maxAbs = abs;
-  }
-  if (maxAbs === 0) {
+  const { maxAbs, norm } = computeScaledNormSlice(
+    vector,
+    offset,
+    length,
+    emptyErrorMessage || 'Vector chứa giá trị không hữu hạn.',
+  );
+  if (maxAbs === 0 || norm === 0) {
     if (emptyErrorMessage) throw new Error(emptyErrorMessage);
     return offset === 0 && length === vector.length ? vector : vector.subarray(offset, end);
   }
-
-  let scaledSumSquares = 0;
-  for (let index = offset; index < end; index += 1) {
-    const scaled = vector[index] / maxAbs;
-    scaledSumSquares += scaled * scaled;
-  }
-  const scaledNorm = Math.sqrt(scaledSumSquares);
-  if (!Number.isFinite(scaledNorm) || scaledNorm === 0) {
-    throw new Error(emptyErrorMessage || 'Không thể chuẩn hóa vector.');
-  }
-  const invNorm = 1 / (maxAbs * scaledNorm);
+  const invNorm = 1 / norm;
   for (let index = offset; index < end; index += 1) {
     vector[index] *= invNorm;
   }
@@ -260,6 +264,27 @@ function normalizeL2VectorSlice(
 
 function normalizeL2Vector(vector: Float32Array, emptyErrorMessage = ''): Float32Array {
   return normalizeL2VectorSlice(vector, 0, vector.length, emptyErrorMessage);
+}
+
+/**
+ * Returns a unit-norm Float32Array without mutating `vector` (reusing it as-is
+ * when already unit-length), or `null` if the input vector has zero norm.
+ */
+export function tryNormalizeQueryVectorL2(vector: Float32Array): Float32Array | null {
+  const { maxAbs, norm } = computeScaledNormSlice(
+    vector,
+    0,
+    vector.length,
+    'Vector truy vấn chứa giá trị không hữu hạn.',
+  );
+  if (maxAbs === 0 || norm === 0) return null;
+  if (Math.abs(norm - 1) < 1e-5) return vector;
+  const unit = new Float32Array(vector.length);
+  const invNorm = 1 / norm;
+  for (let index = 0; index < vector.length; index += 1) {
+    unit[index] = vector[index] * invNorm;
+  }
+  return unit;
 }
 
 interface TopKeyEntry {

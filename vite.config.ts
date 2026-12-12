@@ -173,6 +173,25 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             {
+              name: 'vendor-ui',
+              test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler|lucide-react)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-onnx',
+              test: /[\\/]node_modules[\\/](?:@huggingface|onnxruntime-web|onnxruntime-common)[\\/]/,
+              minSize: 40 * 1024,
+              maxSize: 350 * 1024,
+              priority: 20,
+            },
+            {
+              name: 'vendor-sqlite',
+              test: /[\\/]node_modules[\\/]@sqlite\.org[\\/]/,
+              minSize: 40 * 1024,
+              maxSize: 350 * 1024,
+              priority: 20,
+            },
+            {
               name: 'vendor-large',
               test: /node_modules/,
               minSize: 40 * 1024,
@@ -190,6 +209,20 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
+            {
+              name: 'worker-vendor-onnx',
+              test: /[\\/]node_modules[\\/](?:@huggingface|onnxruntime-web|onnxruntime-common)[\\/]/,
+              minSize: 40 * 1024,
+              maxSize: 350 * 1024,
+              priority: 20,
+            },
+            {
+              name: 'worker-vendor-sqlite',
+              test: /[\\/]node_modules[\\/]@sqlite\.org[\\/]/,
+              minSize: 40 * 1024,
+              maxSize: 350 * 1024,
+              priority: 20,
+            },
             {
               name: 'worker-vendor-large',
               test: /node_modules/,

@@ -34,7 +34,7 @@ import {
 import { areQuestionsEquivalent, canonicalizeValue, computeQueryCoverage, computeTextDiff, createKnowledgeSignature, extractDocumentIdentifiers, extractKeywords, foldVietnameseText, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, installWasmTextNormalizer, sliceTextHeadSafe, stampVerifiedRecord, tokenizeDemfText } from './utils/textNormalization.ts';
 import { embedTextOffline, embedTextOfflineInto, cosineSimilarity, getOfflineVectorKeys, OFFLINE_EMBEDDING_DIMENSIONS } from './engines/retrieval/embeddingEngine.ts';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/embeddingEngine.ts';
-import { selectTopVectorKeys } from './engines/retrieval/embeddingEngine.ts';
+import { selectTopVectorKeys, tryNormalizeQueryVectorL2 } from './engines/retrieval/embeddingEngine.ts';
 import { DEMF_MAGIC, DEMF_VERSION, FlatKnowledgeIndexBuffer } from './infrastructure/workers/knowledgeSearch.worker.ts';
 import { buildAlternatingChatMessages, LLM_SYSTEM_PROMPT, normalizeConversationHistory } from './engines/llm/modelCatalog.ts';
 import {
@@ -7138,6 +7138,75 @@ describe('Hybrid Search, Global BM25, 3-Tier Accuracy, and Conversational Expans
     assert.equal(jsOnlyMatch.score, 1);
     assert.equal(computeQueryCoverage('Điều 15 12/2024/NĐ-CP', 'Điều 15', 'Áp dụng 12/2024/NĐ-CP'), 1);
   });
+
+  test('8. DEMF v2 mathematical & boundary safety: zero-norm vectors, empty/punctuation queries, compact(), and strict alternation', () => {
+    // tryNormalizeQueryVectorL2 boundary cases
+    assert.equal(tryNormalizeQueryVectorL2(new Float32Array(8)), null);
+    const alreadyUnit = new Float32Array([1, 0, 0, 0]);
+    assert.equal(tryNormalizeQueryVectorL2(alreadyUnit), alreadyUnit);
+    const scaledInput = new Float32Array([3e-20, 4e-20, 0, 0]);
+    const normalizedTiny = tryNormalizeQueryVectorL2(scaledInput);
+    assert.ok(normalizedTiny !== null && normalizedTiny !== scaledInput);
+    assert.ok(Math.abs(normalizedTiny[0] - 0.6) < 1e-5);
+    assert.ok(Math.abs(normalizedTiny[1] - 0.8) < 1e-5);
+    assert.throws(() => tryNormalizeQueryVectorL2(new Float32Array([1, Number.NaN, 0])), TypeError);
+    assert.throws(() => tryNormalizeQueryVectorL2(new Float32Array([Number.POSITIVE_INFINITY, 0])), TypeError);
+
+    // Empty corpus & zero-token / punctuation queries never yield NaN/Infinity
+    const demf = new FlatKnowledgeIndexBuffer({ dimensions: 128, initialSlotCapacity: 16, initialBlobCapacity: 512 });
+    assert.equal(demf.avgDocLen, 0);
+    assert.deepEqual(demf.searchTopK('   '), []);
+    assert.deepEqual(demf.searchTopK('???!!!@@@###$$$'), []);
+    assert.deepEqual(demf.searchTopK(new Float32Array(128)), []);
+
+    // Insert punctuation-only record + published record + normal records, then delete & compact()
+    demf.upsertRecord({ id: 'punct-1', source: 'learned', question: '---', answer: '...', status: 'approved' });
+    demf.upsertRecord({ id: 'pub-1', source: 'custom', question: 'Nghị định 12/2024/NĐ-CP là gì?', answer: 'Văn bản mẫu đã phát hành.', status: 'published' });
+    demf.upsertRecord({ id: 'tmp-1', source: 'learned', question: 'Bản ghi tạm để xóa', answer: 'Sẽ bị xóa trước compact.', status: 'approved' });
+    assert.equal(demf.count, 3);
+    assert.equal(demf.deleteRecord('learned', 'tmp-1'), true);
+    demf.compact();
+
+    assert.equal(demf.count, 2);
+    assert.equal(demf.slotCount, 2);
+    assert.ok(demf.totalTokens > 0);
+    assert.ok(Number.isFinite(demf.avgDocLen));
+    assert.deepEqual(demf.searchTopK('   '), []);
+    assert.deepEqual(demf.searchTopK('!@#$%^&*()_+-='), []);
+
+    const hits = demf.searchTopK('Nghị định 12/2024/NĐ-CP', { approvedOnly: true, minScore: 0 });
+    assert.ok(hits.length >= 1);
+    assert.equal(hits[0].record.id, 'pub-1');
+    for (const hit of hits) {
+      assert.ok(Number.isFinite(hit.score));
+      assert.ok(hit.score >= 0 && hit.score <= 1);
+      if (hit.lexicalScore !== undefined) assert.ok(Number.isFinite(hit.lexicalScore));
+      if (hit.bm25Raw !== undefined) assert.ok(Number.isFinite(hit.bm25Raw));
+    }
+
+    // Strict Gemma 3 user/assistant alternation when history contains commands, empty replies, or duplicate roles
+    const normalizedHist = normalizeConversationHistory([
+      { role: 'user', content: 'Hỏi đầu tiên' },
+      { role: 'user', content: 'Hỏi nối tiếp chưa có phản hồi' },
+      { role: 'assistant', content: '   ' },
+      { role: 'assistant', content: 'Trả lời hợp lệ' },
+      { role: 'assistant', content: 'Trả lời bổ sung cùng role' },
+      { role: 'user', content: 'Câu hỏi kết bị treo chưa có assistant' },
+    ]);
+    assert.deepEqual(
+      normalizedHist.map((item) => item.role),
+      ['user', 'assistant'],
+    );
+    const alternatingPrompt = buildAlternatingChatMessages({
+      prompt: 'Hỏi tiếp theo',
+      history: normalizedHist,
+    });
+    assert.deepEqual(
+      alternatingPrompt.map((item) => item.role),
+      ['user', 'assistant', 'user'],
+    );
+  });
 });
+
 
 
