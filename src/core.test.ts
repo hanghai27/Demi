@@ -6269,9 +6269,13 @@ test('embed_text_offline parity', { skip: wasmSkipReason }, () => {
 });
 
 test('cosine_similarity parity', { skip: wasmSkipReason }, () => {
-  const a = embedTextOffline('hello world', 64);
-  const b = embedTextOffline('hello there', 64);
-  assert.equal(wasm!.cosine_similarity(a, b), cosineSimilarity(a, b));
+  const pairs: Array<[Float32Array, Float32Array]> = [
+    [embedTextOffline('hello world', 64), embedTextOffline('hello there', 64)],
+    [Float32Array.of(2, 0), Float32Array.of(10, 10)],
+  ];
+  for (const [left, right] of pairs) {
+    assert.equal(wasm!.cosine_similarity(left, right), cosineSimilarity(left, right));
+  }
 });
 
 test('select_top_vector_keys parity', { skip: wasmSkipReason }, () => {
