@@ -5941,8 +5941,10 @@ describe('auditRefactorEdgeCases.test.ts', () => {
     });
     const original = createPack('A57');
     const changed = createPack('edited answer');
-    assert.notEqual(createKnowledgeSignature(original), createKnowledgeSignature(changed));
-    assert.equal(createKnowledgeSignature(original), JSON.stringify(original));
+    const signature = createKnowledgeSignature(original);
+    assert.notEqual(signature, createKnowledgeSignature(changed));
+    assert.equal(signature, createKnowledgeSignature(createPack('A57')));
+    assert.match(signature, /^[a-f0-9]{32}:[a-z0-9]+$/);
   });
 
   test('slices emojis cleanly across keywords, citations, and shared-reference JSON blobs', async () => {
