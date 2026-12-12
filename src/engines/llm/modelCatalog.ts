@@ -3,16 +3,16 @@ import {
   sliceTextTailSafe,
 } from './../../utils/textNormalization.ts';
 
-const DEFAULT_MODEL_ID = 'onnx-community/Qwen2.5-0.5B-Instruct';
-const DEFAULT_MODEL_REVISION = '22942cb7d7ba4cc81bb4673549ca4d4614469b5e';
+const DEFAULT_MODEL_ID = 'onnx-community/gemma-3-270m-it-ONNX';
+const DEFAULT_MODEL_REVISION = 'main';
 
 const defaultModel = Object.freeze({
   id: DEFAULT_MODEL_ID,
-  shortLabel: 'Qwen 2.5 0.5B',
-  label: 'Qwen 2.5 0.5B Instruct (Qwen2.5-0.5B-Instruct) · q4 (WebGPU/WASM)',
+  shortLabel: 'Gemma 3 270M',
+  label: 'Gemma 3 270M Instruct (gemma-3-270m-it-ONNX) · q4 (WebGPU) / int8 (WASM)',
   description:
-    'Mô hình hội thoại Qwen 2.5 0.5B Instruct (onnx-community/Qwen2.5-0.5B-Instruct) dạng ONNX cho Transformers.js. ' +
-    'Ưu tiên WebGPU với q4f16 khi tương thích và tự động chuyển sang WASM/q4 khi cần.',
+    'Mô hình hội thoại Gemma 3 270M Instruct (onnx-community/gemma-3-270m-it-ONNX) dạng ONNX cho Transformers.js. ' +
+    'Tự động chọn q4 trên WebGPU và int8 trên WASM (không dùng fp32 hoặc q4f16).',
   maxNewTokens: 512,
   revision: DEFAULT_MODEL_REVISION,
   artifactFormat: 'onnx',
@@ -24,10 +24,10 @@ const defaultModel = Object.freeze({
     expectedDevices: Object.freeze(['webgpu', 'wasm']),
     browserTested: false,
   }),
-  license: 'Apache-2.0 License for the base model (Qwen/Qwen2.5-0.5B-Instruct); ONNX artifacts hosted at onnx-community/Qwen2.5-0.5B-Instruct.',
+  license: 'Gemma Terms of Use for the base model (google/gemma-3-270m-it); ONNX artifacts hosted at onnx-community/gemma-3-270m-it-ONNX.',
   provenance: Object.freeze({
     artifactRepository: DEFAULT_MODEL_ID,
-    sourceModel: 'Qwen/Qwen2.5-0.5B-Instruct',
+    sourceModel: 'google/gemma-3-270m-it',
     sourceRevisionObserved: DEFAULT_MODEL_REVISION,
     conversion:
       'ONNX artifacts from onnx-community; compatible with Transformers.js text-generation pipelines.',

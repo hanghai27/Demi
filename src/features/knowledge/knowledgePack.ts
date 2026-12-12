@@ -26,6 +26,7 @@ import {
   normalizeText,
   pickRecordVerification,
   sha256Hex,
+  sha256HexSync,
   stampVerifiedRecord,
   yieldToMainThread,
   type UnknownRecord,
@@ -353,6 +354,123 @@ export async function verifyKnowledgeExportResolution(data: UnknownRecord | null
 export const KNOWLEDGE_PACK_SCHEMA_VERSION = 1;
 export const MAX_KNOWLEDGE_PACK_BYTES = 32 * 1024 * 1024;
 const MAX_KNOWLEDGE_PACK_RECORDS = 20000;
+const PACK_PROVENANCE_TYPES = new Set([
+  'official',
+  'publication',
+  'documentation',
+  'authored',
+  'expert_review',
+]);
+
+export interface BuildKnowledgePackOptions {
+  packId?: string;
+  locale?: string;
+  categoryId?: string;
+  version?: string;
+}
+
+export function validatePackRecords<TRecord extends UnknownRecord>(
+  records: readonly TRecord[],
+  packId = '',
+): readonly TRecord[] {
+  if (!Array.isArray(records) || records.length === 0 || records.length > MAX_KNOWLEDGE_PACK_RECORDS) {
+    throw new Error(`Nguồn dữ liệu phải có từ 1 đến ${MAX_KNOWLEDGE_PACK_RECORDS} bản ghi.`);
+  }
+
+  const ids = new Set<string>();
+  const fingerprints = new Set<string>();
+
+  records.forEach((record, index) => {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+      throw new Error(`Bản ghi ${index + 1} không phải object hợp lệ.`);
+    }
+
+    const id = typeof record.id === 'string' ? record.id.trim() : '';
+    const title = typeof record.title === 'string' ? record.title.trim() :
+      (typeof record.question === 'string' ? record.question.trim() : '');
+    const content = typeof record.content === 'string' ? record.content.trim() :
+      (typeof record.answer === 'string' ? record.answer.trim() : '');
+
+    const maxRawIdLength = packId ? 159 - packId.length : 160;
+    if (!id || id.length > maxRawIdLength || ids.has(id)) {
+      throw new Error(`ID bản ghi ${index + 1} bị thiếu, quá dài hoặc trùng: "${id}".`);
+    }
+    if (!title || !content) {
+      throw new Error(`Bản ghi "${id}" cần title/question và content/answer.`);
+    }
+    if (record.status !== 'published') {
+      throw new Error(`Bản ghi "${id}" chưa có trạng thái published sau kiểm duyệt.`);
+    }
+    if (typeof record.trustLevel !== 'string' || !['curated', 'source_verified'].includes(record.trustLevel)) {
+      throw new Error(`Bản ghi "${id}" cần trustLevel curated hoặc source_verified.`);
+    }
+
+    const provenance = record.provenance as UnknownRecord | null | undefined;
+    if (
+      !provenance ||
+      typeof provenance !== 'object' ||
+      typeof provenance.type !== 'string' ||
+      !PACK_PROVENANCE_TYPES.has(provenance.type) ||
+      typeof provenance.reference !== 'string' ||
+      !provenance.reference.trim() ||
+      typeof provenance.license !== 'string' ||
+      !provenance.license.trim()
+    ) {
+      throw new Error(`Bản ghi "${id}" thiếu nguồn gốc hoặc thông tin giấy phép hợp lệ.`);
+    }
+
+    const fingerprint = sha256HexSync(`${normalizeText(title)}\n${normalizeText(content)}`);
+    if (fingerprints.has(fingerprint)) {
+      throw new Error(`Bản ghi "${id}" trùng nội dung chuẩn hóa với một bản ghi khác.`);
+    }
+
+    ids.add(id);
+    fingerprints.add(fingerprint);
+  });
+
+  return records;
+}
+
+export function buildKnowledgePack<TRecord extends UnknownRecord>(
+  records: readonly TRecord[],
+  {
+    packId,
+    locale = 'vi',
+    categoryId,
+    version = '1.0.0',
+  }: BuildKnowledgePackOptions = {},
+): {
+  manifest: KnowledgePackManifest & { schemaVersion: number; version: string; fileName: string };
+  jsonl: string;
+} {
+  if (typeof packId !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,100}$/i.test(packId)) {
+    throw new Error('packId không hợp lệ.');
+  }
+  if (typeof locale !== 'string' || !locale.trim()) throw new Error('locale không hợp lệ.');
+  if (typeof categoryId !== 'string' || !categoryId.trim()) throw new Error('categoryId không hợp lệ.');
+
+  validatePackRecords(records, packId);
+  const jsonl = `${records.map((record) => JSON.stringify({
+    ...record,
+    locale: record.locale || locale,
+    categoryId: record.categoryId || categoryId,
+  })).join('\n')}\n`;
+  const sha256 = sha256HexSync(jsonl);
+
+  const manifest = {
+    schemaVersion: KNOWLEDGE_PACK_SCHEMA_VERSION,
+    packId,
+    version,
+    locale,
+    categoryId,
+    format: 'jsonl',
+    recordCount: records.length,
+    fileName: `${packId}.jsonl`,
+    sha256,
+  };
+
+  return { manifest, jsonl };
+}
 
 function validateManifest(manifest: unknown): asserts manifest is KnowledgePackManifest {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GENERATION_INDEX_STORES, GENERATION_ACTIVE_POINTER_KEY, pretrainedUsearchIndexCache } from './infrastructure/database/generationIndexing.ts';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { buildKnowledgePack, validatePackRecords } from '../scripts/build-knowledge-pack.mjs';
+import { buildKnowledgePack, validatePackRecords } from './features/knowledge/knowledgePack.ts';
 import demiKnowledgeData from './data/demi-knowledge.json' with {
   type: 'json',
 };

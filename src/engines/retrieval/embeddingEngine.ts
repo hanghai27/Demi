@@ -3,6 +3,7 @@ import {
   extractKeywords,
   normalizeSearchText,
   normalizeText,
+  tryWasmWithFallback,
 } from './../../utils/textNormalization.ts';
 export const OFFLINE_EMBEDDING_DIMENSIONS = 128;
 
@@ -34,18 +35,9 @@ export function installWasmEmbeddingEngine(engine: WasmEmbeddingEngine | null) {
   wasmEmbeddingEngine = engine;
 }
 
-function warnEmbeddingFallback(error: unknown) {
-  console.warn('Demi: Rust/WASM embedding thất bại; dùng bộ xử lý JavaScript an toàn.', error);
-}
-
-/** Runs a WASM engine call, warning and returning undefined on failure. */
+/** Runs a WASM embedding call, warning and returning undefined on failure. */
 function tryWasm<T>(invoke: () => T): T | undefined {
-  try {
-    return invoke();
-  } catch (error) {
-    warnEmbeddingFallback(error);
-    return undefined;
-  }
+  return tryWasmWithFallback('embedding', invoke);
 }
 
 function hashFeature(value: string) {

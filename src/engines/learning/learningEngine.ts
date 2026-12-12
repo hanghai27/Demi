@@ -3,6 +3,7 @@ import {
   createUniqueId,
   extractKeywords,
   normalizeRecordKeywords,
+  tryWasmWithFallback,
   validateKnowledgeQuestionAndAnswer,
 } from './../../utils/textNormalization.ts';
 
@@ -34,18 +35,9 @@ export function installWasmLearningEngine(engine: WasmLearningEngine | null) {
   wasmLearningEngine = engine;
 }
 
-function warnLearningFallback(error: unknown) {
-  console.warn('Demi: Rust/WASM learning thất bại; dùng bộ xử lý JavaScript an toàn.', error);
-}
-
-/** Runs a WASM engine call, warning and returning undefined on failure. */
+/** Runs a WASM learning call, warning and returning undefined on failure. */
 function tryWasm<T>(invoke: () => T): T | undefined {
-  try {
-    return invoke();
-  } catch (error) {
-    warnLearningFallback(error);
-    return undefined;
-  }
+  return tryWasmWithFallback('learning', invoke);
 }
 
 /**

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import ChatWindow, { ChatSidebar, LearningManager, useLearningManagement } from './../features/chat/ChatComponents.tsx';
 import demiKnowledgeData from '../data/demi-knowledge.json';
 import { createBackupManagement, type BackupNotice, type BackupProgressState, type PendingBackup } from './../infrastructure/backup/knowledgeBackup.ts';
@@ -9,11 +9,6 @@ import { createKnowledgeSignature } from './../utils/textNormalization.ts';
 import { installWasmEngines, loadDemiWasm } from './../bindings/demiWasm.ts';
 
 const EMPTY_SUGGESTED_QUESTIONS = Object.freeze([]);
-
-// Legacy JSX modules are progressively receiving explicit TypeScript contracts.
-const ChatWindowView = ChatWindow as ComponentType<ComponentProps<typeof ChatWindow>>;
-const ChatSidebarView = ChatSidebar as ComponentType<ComponentProps<typeof ChatSidebar>>;
-const LearningManagerView = LearningManager as ComponentType<ComponentProps<typeof LearningManager>>;
 
 export default function App() {
   const [theme, setTheme] = useState(() => {
@@ -512,7 +507,7 @@ export default function App() {
 
   return (
     <div data-theme={theme} className="demi-shell flex h-dvh min-h-0 min-w-0 overflow-hidden text-[var(--text-primary)]">
-      <ChatSidebarView
+      <ChatSidebar
         onSelectQuestion={handleSendMessage}
         onNewChat={handleClearHistory}
         onOpenLearningManager={handleOpenLearningManager}
@@ -529,7 +524,7 @@ export default function App() {
         onToggleDesktopCollapse={toggleDesktopSidebar}
       />
 
-      <ChatWindowView
+      <ChatWindow
         messages={messages}
         onOpenLearningManager={handleOpenLearningManager}
         onTeachQuestion={handleTeachQuestion}
@@ -559,7 +554,7 @@ export default function App() {
         desktopSidebarCollapsed={desktopSidebarCollapsed}
         onExpandDesktopSidebar={expandDesktopSidebar}
       />
-      {showLearningManager && <LearningManagerView {...learningManagerProps} />}
+      {showLearningManager && <LearningManager {...learningManagerProps} />}
       <input
         ref={backupImportInputRef}
         id="demi-backup-import-input"

@@ -1,5 +1,6 @@
 import {
   KNOWLEDGE_SOURCES,
+  MAX_KNOWLEDGE_BATCH_SIZE,
   assertValidKnowledgeSource,
   canonicalizeValue,
   collectUniqueApprovedRecords,
@@ -22,6 +23,7 @@ import {
   selectRarestKeys,
   sha256Hex,
   uniqueTrimmedStrings,
+  validateBatchSize,
 } from './../../utils/textNormalization.ts';
 export { createUniqueId, sha256Hex };
 // Shared quota, SQLite transaction, multi-tab write-barrier and embedding-cache primitives.
@@ -474,9 +476,11 @@ function validateSqlitePutRecordsOptions(
   conflictPolicy: string,
   onProgress: unknown,
 ) {
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2000) {
-    throw new RangeError('batchSize must be between 1 and 2000.');
-  }
+  validateBatchSize(batchSize, {
+    min: 1,
+    max: MAX_KNOWLEDGE_BATCH_SIZE,
+    message: `batchSize must be between 1 and ${MAX_KNOWLEDGE_BATCH_SIZE}.`,
+  });
   if (!['replace', 'skip'].includes(conflictPolicy)) {
     throw new Error('conflictPolicy must be "replace" or "skip".');
   }
@@ -683,6 +687,20 @@ const SQLITE_LOOKUP_TABLES: Record<string, string> = Object.freeze({
   knowledgePretrainedVectorLookup: 'knowledge_pretrained_vector_lookup',
 });
 
+const SQLITE_SECONDARY_INDEX_NAMES = [
+  'idx_records_gen_source_id',
+  'idx_records_gen_nq_source',
+  'idx_versions_gen_record',
+  'idx_reviews_gen_status',
+] as const;
+
+const SQLITE_SECONDARY_INDEXES_SQL = `
+CREATE INDEX IF NOT EXISTS idx_records_gen_source_id ON knowledge_records(generationId, source, id);
+CREATE INDEX IF NOT EXISTS idx_records_gen_nq_source ON knowledge_records(generationId, normalized_question, source);
+CREATE INDEX IF NOT EXISTS idx_versions_gen_record ON knowledge_versions(generationId, source, recordId);
+CREATE INDEX IF NOT EXISTS idx_reviews_gen_status ON knowledge_reviews(generationId, status);
+`;
+
 const SQLITE_SCHEMA_SQL = `
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
@@ -769,11 +787,7 @@ CREATE TABLE IF NOT EXISTS restore_staging(
   record TEXT NOT NULL,
   PRIMARY KEY(restoreId, source, id)
 );
-CREATE INDEX IF NOT EXISTS idx_records_gen_source_id ON knowledge_records(generationId, source, id);
-CREATE INDEX IF NOT EXISTS idx_records_gen_nq_source ON knowledge_records(generationId, normalized_question, source);
-CREATE INDEX IF NOT EXISTS idx_versions_gen_record ON knowledge_versions(generationId, source, recordId);
-CREATE INDEX IF NOT EXISTS idx_reviews_gen_status ON knowledge_reviews(generationId, status);
-`;
+${SQLITE_SECONDARY_INDEXES_SQL}`;
 
 // [SQLITE] FTS5 (BM25) index over question/answer/keywords. Executed in a
 // separate try/catch so builds without FTS5 still boot the relational schema.
@@ -816,6 +830,13 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
           OpfsDb?: SqliteDbCtor;
         };
         const openSchema = (db: SqliteDatabase): SqliteDatabase => {
+          if (!sqliteTableExists(db, 'knowledge_records')) {
+            try {
+              db.exec('PRAGMA page_size=8192;');
+            } catch {
+              // page_size is best-effort on virtual filesystems.
+            }
+          }
           db.exec(SQLITE_SCHEMA_SQL);
           // [SQLITE] Additive migration for databases created before the
           // normalized_question column existed; backfill from the JSON payload.
@@ -854,7 +875,7 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
         }
         try {
           const poolUtil = typeof sqlite3.installOpfsSAHPoolVfs === 'function'
-            ? (await sqlite3.installOpfsSAHPoolVfs({ initialCapacity: 8 }) as unknown as {
+            ? (await sqlite3.installOpfsSAHPoolVfs({ initialCapacity: 64 }) as unknown as {
                 OpfsSAHPoolDb?: SqliteDbCtor;
               })
             : null;
@@ -946,6 +967,52 @@ function sqliteTransaction<T>(db: SqliteDatabase, work: () => T): T {
     }
     throw error;
   }
+}
+
+export const SQLITE_BULK_LOAD_THRESHOLD = 10_000;
+
+/**
+ * Shared high-speed bulk-load PRAGMA wrapper for both opfs-sahpool and :memory:.
+ * Temporarily switches journal_mode/synchronous OFF and allocates a 128 MiB cache
+ * during bulk inserts, then always restores locking_mode/synchronous/journal_mode
+ * back to WAL + NORMAL inside finally.
+ */
+export async function withHighSpeedBulkPragmas<T>(
+  db: SqliteDatabase,
+  work: () => T | Promise<T>,
+): Promise<T> {
+  db.exec([
+    'PRAGMA journal_mode=OFF;',
+    'PRAGMA synchronous=OFF;',
+    'PRAGMA cache_size=-131072;',
+    'PRAGMA temp_store=MEMORY;',
+    'PRAGMA locking_mode=EXCLUSIVE;',
+  ].join('\n'));
+  try {
+    return await work();
+  } finally {
+    try {
+      db.exec([
+        'PRAGMA locking_mode=NORMAL;',
+        'PRAGMA synchronous=NORMAL;',
+        'PRAGMA journal_mode=WAL;',
+      ].join('\n'));
+    } catch {
+      // Keep original work error if DB closed.
+    }
+  }
+}
+
+function sqliteDropSecondaryIndexes(db: SqliteDatabase) {
+  db.exec(
+    SQLITE_SECONDARY_INDEX_NAMES
+      .map((name) => `DROP INDEX IF EXISTS ${name};`)
+      .join('\n')
+  );
+}
+
+function sqliteCreateSecondaryIndexes(db: SqliteDatabase) {
+  db.exec(SQLITE_SECONDARY_INDEXES_SQL);
 }
 
 export function sqliteGetMetadataValue(db: SqliteDatabase, key: string): unknown {
@@ -1324,161 +1391,183 @@ export async function putKnowledgeRecordsSqlite(
   const pointer = sqliteEnsureActiveGeneration(db);
   const generationId = pointer.generationId;
   const pinnedRevision = expectedPointerRevision ?? pointer.revision;
+  const useBulkOptimizations = records.length >= SQLITE_BULK_LOAD_THRESHOLD;
 
-  const insertRecord = db.prepare(
-    'INSERT OR REPLACE INTO knowledge_records(generationId, source, id, record, normalized_question, pretrained_embedding) VALUES (?, ?, ?, ?, ?, ?)'
-  );
-  const recordExists = db.prepare(
-    'SELECT 1 AS found FROM knowledge_records WHERE generationId = ? AND source = ? AND id = ? LIMIT 1'
-  );
-  const lookupStatements = new Map<string, {
-    remove: SqliteStatement;
-    insert: SqliteStatement;
-  }>();
-  for (const [storeName, tableName] of Object.entries(SQLITE_LOOKUP_TABLES)) {
-    lookupStatements.set(storeName, {
-      remove: db.prepare(`DELETE FROM ${tableName} WHERE generationId = ? AND source = ? AND recordId = ?`),
-      insert: db.prepare(`INSERT OR REPLACE INTO ${tableName}(generationId, value, source, recordId) VALUES (?, ?, ?, ?)`),
-    });
-  }
-  // [SQLITE] FTS5 postings mirror each canonical record for BM25 search.
-  const ftsAvailable = sqliteTableExists(db, 'knowledge_fts');
-  const ftsDelete = ftsAvailable
-    ? db.prepare('DELETE FROM knowledge_fts WHERE generation_id = ? AND source = ? AND record_id = ?')
-    : null;
-  const ftsInsert = ftsAvailable
-    ? db.prepare('INSERT INTO knowledge_fts(generation_id, source, record_id, question, answer, keywords) VALUES (?, ?, ?, ?, ?, ?)')
-    : null;
+  const runIngest = async (): Promise<SqlitePutRecordsResult> => {
+    const generationInitiallyEmpty = sqliteCountWhere(db, 'knowledge_records', generationId) === 0;
+    const deferSecondaryIndexes = useBulkOptimizations;
+    if (deferSecondaryIndexes) {
+      sqliteDropSecondaryIndexes(db);
+    }
 
-  const seen = new Set<string>();
-  let written = 0;
-  let skipped = 0;
-  let batches = 0;
+    const insertRecord = db.prepare(
+      'INSERT OR REPLACE INTO knowledge_records(generationId, source, id, record, normalized_question, pretrained_embedding) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    const recordExists = generationInitiallyEmpty
+      ? null
+      : db.prepare(
+        'SELECT 1 AS found FROM knowledge_records WHERE generationId = ? AND source = ? AND id = ? LIMIT 1'
+      );
+    const lookupStatements = new Map<string, {
+      remove: SqliteStatement | null;
+      insert: SqliteStatement;
+    }>();
+    for (const [storeName, tableName] of Object.entries(SQLITE_LOOKUP_TABLES)) {
+      lookupStatements.set(storeName, {
+        remove: generationInitiallyEmpty
+          ? null
+          : db.prepare(`DELETE FROM ${tableName} WHERE generationId = ? AND source = ? AND recordId = ?`),
+        insert: db.prepare(`INSERT OR REPLACE INTO ${tableName}(generationId, value, source, recordId) VALUES (?, ?, ?, ?)`),
+      });
+    }
+    // [SQLITE] FTS5 postings mirror each canonical record for BM25 search.
+    const ftsAvailable = sqliteTableExists(db, 'knowledge_fts');
+    const ftsDelete = ftsAvailable && !generationInitiallyEmpty
+      ? db.prepare('DELETE FROM knowledge_fts WHERE generation_id = ? AND source = ? AND record_id = ?')
+      : null;
+    const ftsInsert = ftsAvailable
+      ? db.prepare('INSERT INTO knowledge_fts(generation_id, source, record_id, question, answer, keywords) VALUES (?, ?, ?, ?, ?, ?)')
+      : null;
 
-  try {
-    for (let offset = 0; offset < records.length; offset += batchSize) {
-      const chunk = records.slice(offset, offset + batchSize) as KnowledgeRecordInput[];
-      const prepared: GenerationKnowledgeRecord[] = [];
-      for (const record of chunk) {
-        if (!record || typeof record !== 'object' || Array.isArray(record)) {
-          throw new TypeError('Every generation record must be an object.');
-        }
-        const recordSource = requireNonEmptyString(record.source || source || 'pack', 'record.source');
-        const normalized = prenormalized
-          ? (record.generationId === generationId && record.source === recordSource
-            ? record
-            : { ...record, generationId, source: recordSource }) as GenerationKnowledgeRecord
-          : { ...normalizeGenerationRecord(record, recordSource, record.id), generationId };
-        const identity = JSON.stringify([recordSource, normalized.id]);
-        if (seen.has(identity)) {
-          throw new Error(`Duplicate record identity in generation batch: ${recordSource}/${normalized.id}.`);
-        }
-        seen.add(identity);
-        prepared.push(normalized);
-      }
+    const seen = new Set<string>();
+    let written = 0;
+    let skipped = 0;
+    let batches = 0;
 
-      if (!prepared.length) continue;
-
-      const pretrainedMetadata = sqliteGetPretrainedEmbeddingMetadata(db);
-      if (pretrainedMetadata?.ready) {
-        const needsEmbedding = prepared.filter((record) => !record.pretrainedEmbedding);
-        if (needsEmbedding.length) {
-          await attachCachedPretrainedEmbeddingsInBatches(
-            needsEmbedding,
-            () => Promise.resolve(pretrainedMetadata),
-            getRecordEmbeddingInput,
-            16,
-          );
-        }
-      }
-
-      sqliteTransaction(db, () => {
-        guardGenerationWritableSqlite(db, {
-          generationId,
-          allowActiveWrites: true,
-          expectedPointerRevision: pinnedRevision,
-        });
-        for (const canonical of prepared) {
-          const effectivePolicy = respectVerified
-            ? resolveRecordConflictPolicy(canonical, conflictPolicy)
-            : conflictPolicy;
-          if (effectivePolicy === 'skip') {
-            recordExists.bind([generationId, canonical.source, canonical.id]);
-            const exists = recordExists.step();
-            recordExists.reset();
-            if (exists) {
-              skipped += 1;
-              continue;
-            }
+    try {
+      for (let offset = 0; offset < records.length; offset += batchSize) {
+        const chunk = records.slice(offset, offset + batchSize) as KnowledgeRecordInput[];
+        const prepared: GenerationKnowledgeRecord[] = [];
+        for (const record of chunk) {
+          if (!record || typeof record !== 'object' || Array.isArray(record)) {
+            throw new TypeError('Every generation record must be an object.');
           }
-          const embedding = canonical.pretrainedEmbedding;
-          insertRecord.bind([
-            generationId,
-            canonical.source,
-            canonical.id,
-            sqliteSerializeRecord(canonical),
-            typeof canonical.normalizedQuestion === 'string' ? canonical.normalizedQuestion : null,
-            embedding ?? null,
-          ]);
-          insertRecord.step();
-          insertRecord.reset();
-          written += 1;
+          const recordSource = requireNonEmptyString(record.source || source || 'pack', 'record.source');
+          const normalized = prenormalized
+            ? (record.generationId === generationId && record.source === recordSource
+              ? record
+              : { ...record, generationId, source: recordSource }) as GenerationKnowledgeRecord
+            : { ...normalizeGenerationRecord(record, recordSource, record.id), generationId };
+          const identity = JSON.stringify([recordSource, normalized.id]);
+          if (seen.has(identity)) {
+            throw new Error(`Duplicate record identity in generation batch: ${recordSource}/${normalized.id}.`);
+          }
+          seen.add(identity);
+          prepared.push(normalized);
+        }
 
-          if (ftsDelete && ftsInsert) {
-            ftsDelete.bind([generationId, canonical.source, canonical.id]);
-            ftsDelete.step();
-            ftsDelete.reset();
-            ftsInsert.bind([
+        if (!prepared.length) continue;
+
+        const pretrainedMetadata = sqliteGetPretrainedEmbeddingMetadata(db);
+        if (pretrainedMetadata?.ready) {
+          const needsEmbedding = prepared.filter((record) => !record.pretrainedEmbedding);
+          if (needsEmbedding.length) {
+            await attachCachedPretrainedEmbeddingsInBatches(
+              needsEmbedding,
+              () => Promise.resolve(pretrainedMetadata),
+              getRecordEmbeddingInput,
+              16,
+            );
+          }
+        }
+
+        sqliteTransaction(db, () => {
+          guardGenerationWritableSqlite(db, {
+            generationId,
+            allowActiveWrites: true,
+            expectedPointerRevision: pinnedRevision,
+          });
+          for (const canonical of prepared) {
+            const effectivePolicy = respectVerified
+              ? resolveRecordConflictPolicy(canonical, conflictPolicy)
+              : conflictPolicy;
+            if (effectivePolicy === 'skip' && recordExists) {
+              recordExists.bind([generationId, canonical.source, canonical.id]);
+              const exists = recordExists.step();
+              recordExists.reset();
+              if (exists) {
+                skipped += 1;
+                continue;
+              }
+            }
+            const embedding = canonical.pretrainedEmbedding;
+            insertRecord.bind([
               generationId,
               canonical.source,
               canonical.id,
-              canonical.normalizedQuestion || canonical.question || '',
-              canonical.answer || '',
-              (canonical.keywords || []).join(' '),
+              sqliteSerializeRecord(canonical),
+              typeof canonical.normalizedQuestion === 'string' ? canonical.normalizedQuestion : null,
+              embedding ?? null,
             ]);
-            ftsInsert.step();
-            ftsInsert.reset();
-          }
+            insertRecord.step();
+            insertRecord.reset();
+            written += 1;
 
-          const postings = buildGenerationIndexRows(canonical, { generationId });
-          for (const storeName of Object.keys(SQLITE_LOOKUP_TABLES)) {
-            const statements = lookupStatements.get(storeName);
-            if (!statements) continue;
-            statements.remove.bind([generationId, canonical.source, canonical.id]);
-            statements.remove.step();
-            statements.remove.reset();
-            for (const row of postings[storeName] || []) {
-              statements.insert.bind([generationId, row.value, row.source, row.recordId]);
-              statements.insert.step();
-              statements.insert.reset();
+            if (ftsInsert) {
+              if (ftsDelete) {
+                ftsDelete.bind([generationId, canonical.source, canonical.id]);
+                ftsDelete.step();
+                ftsDelete.reset();
+              }
+              ftsInsert.bind([
+                generationId,
+                canonical.source,
+                canonical.id,
+                canonical.normalizedQuestion || canonical.question || '',
+                canonical.answer || '',
+                (canonical.keywords || []).join(' '),
+              ]);
+              ftsInsert.step();
+              ftsInsert.reset();
+            }
+
+            const postings = buildGenerationIndexRows(canonical, { generationId });
+            for (const storeName of Object.keys(SQLITE_LOOKUP_TABLES)) {
+              const statements = lookupStatements.get(storeName);
+              if (!statements) continue;
+              if (statements.remove) {
+                statements.remove.bind([generationId, canonical.source, canonical.id]);
+                statements.remove.step();
+                statements.remove.reset();
+              }
+              for (const row of postings[storeName] || []) {
+                statements.insert.bind([generationId, row.value, row.source, row.recordId]);
+                statements.insert.step();
+                statements.insert.reset();
+              }
             }
           }
-        }
-      });
-
-      batches += 1;
-      if (typeof onProgress === 'function') {
-        await onProgress({
-          written,
-          skipped,
-          total: records.length,
-          batchesCompleted: batches,
-          nextOffset: offset + chunk.length,
         });
+
+        batches += 1;
+        if (typeof onProgress === 'function') {
+          await onProgress({
+            written,
+            skipped,
+            total: records.length,
+            batchesCompleted: batches,
+            nextOffset: offset + chunk.length,
+          });
+        }
+      }
+    } finally {
+      insertRecord.finalize();
+      recordExists?.finalize();
+      ftsDelete?.finalize();
+      ftsInsert?.finalize();
+      for (const statements of lookupStatements.values()) {
+        statements.remove?.finalize();
+        statements.insert.finalize();
+      }
+      if (deferSecondaryIndexes) {
+        sqliteCreateSecondaryIndexes(db);
       }
     }
-  } finally {
-    insertRecord.finalize();
-    recordExists.finalize();
-    ftsDelete?.finalize();
-    ftsInsert?.finalize();
-    for (const statements of lookupStatements.values()) {
-      statements.remove.finalize();
-      statements.insert.finalize();
-    }
-  }
 
-  return { written, skipped, batches };
+    return { written, skipped, batches };
+  };
+
+  return useBulkOptimizations ? withHighSpeedBulkPragmas(db, runIngest) : runIngest();
 }
 
 function sqliteGenerationCounts(db: SqliteDatabase, generationId: string) {
@@ -2910,22 +2999,28 @@ interface SqliteRecordWriter {
  * lookup postings, version rows and review rows. Callers must wrap mutations
  * in sqliteTransaction and finalize() afterwards.
  */
-function createSqliteRecordWriter(db: SqliteDatabase, generationId: string): SqliteRecordWriter {
+function createSqliteRecordWriter(
+  db: SqliteDatabase,
+  generationId: string,
+  { skipLookupDeletes = false }: { skipLookupDeletes?: boolean } = {},
+): SqliteRecordWriter {
   const insertRecord = db.prepare(
     'INSERT OR REPLACE INTO knowledge_records(generationId, source, id, record, normalized_question, pretrained_embedding) VALUES (?, ?, ?, ?, ?, ?)'
   );
   const deleteRecordRow = db.prepare(
     'DELETE FROM knowledge_records WHERE generationId = ? AND source = ? AND id = ?'
   );
-  const lookupStatements = new Map<string, { remove: SqliteStatement; insert: SqliteStatement }>();
+  const lookupStatements = new Map<string, { remove: SqliteStatement | null; insert: SqliteStatement }>();
   for (const [storeName, tableName] of Object.entries(SQLITE_LOOKUP_TABLES)) {
     lookupStatements.set(storeName, {
-      remove: db.prepare(`DELETE FROM ${tableName} WHERE generationId = ? AND source = ? AND recordId = ?`),
+      remove: skipLookupDeletes
+        ? null
+        : db.prepare(`DELETE FROM ${tableName} WHERE generationId = ? AND source = ? AND recordId = ?`),
       insert: db.prepare(`INSERT OR REPLACE INTO ${tableName}(generationId, value, source, recordId) VALUES (?, ?, ?, ?)`),
     });
   }
   const ftsAvailable = sqliteTableExists(db, 'knowledge_fts');
-  const ftsDelete = ftsAvailable
+  const ftsDelete = ftsAvailable && !skipLookupDeletes
     ? db.prepare('DELETE FROM knowledge_fts WHERE generation_id = ? AND source = ? AND record_id = ?')
     : null;
   const ftsInsert = ftsAvailable
@@ -2940,6 +3035,7 @@ function createSqliteRecordWriter(db: SqliteDatabase, generationId: string): Sql
 
   const deletePostings = (source: string, recordId: string) => {
     for (const statements of lookupStatements.values()) {
+      if (!statements.remove) continue;
       statements.remove.bind([generationId, source, recordId]);
       statements.remove.step();
       statements.remove.reset();
@@ -2965,7 +3061,9 @@ function createSqliteRecordWriter(db: SqliteDatabase, generationId: string): Sql
       ]);
       insertRecord.step();
       insertRecord.reset();
-      deletePostings(record.source, record.id);
+      if (!skipLookupDeletes) {
+        deletePostings(record.source, record.id);
+      }
       if (ftsInsert) {
         ftsInsert.bind([
           generationId,
@@ -3025,7 +3123,7 @@ function createSqliteRecordWriter(db: SqliteDatabase, generationId: string): Sql
       insertVersion.finalize();
       upsertReview.finalize();
       for (const statements of lookupStatements.values()) {
-        statements.remove.finalize();
+        statements.remove?.finalize();
         statements.insert.finalize();
       }
     },
@@ -3978,60 +4076,85 @@ export async function sqlitePutRecordsToGeneration(
   if (!prepared.length) {
     return { written: 0, skipped: 0, batches: 0 };
   }
-  const pretrainedMetadata = sqliteGetPretrainedEmbeddingMetadata(db);
-  let written = 0;
-  let skipped = 0;
-  let batches = 0;
+  const useBulkOptimizations = prepared.length >= SQLITE_BULK_LOAD_THRESHOLD;
 
-  for (let offset = 0; offset < prepared.length; offset += batchSize) {
-    const batch = prepared.slice(offset, offset + batchSize);
-    if (pretrainedMetadata?.ready) {
-      const needsEmbedding = batch.filter((record) => !record.pretrainedEmbedding);
-      if (needsEmbedding.length) {
-        await attachCachedPretrainedEmbeddingsInBatches(
-          needsEmbedding,
-          () => Promise.resolve(pretrainedMetadata),
-          getRecordEmbeddingInput,
-          16,
-        );
-      }
+  const runIngest = async (): Promise<{ written: number; skipped: number; batches: number }> => {
+    const generationInitiallyEmpty = sqliteCountWhere(db, 'knowledge_records', generationId) === 0;
+    const deferSecondaryIndexes = useBulkOptimizations;
+    if (deferSecondaryIndexes) {
+      sqliteDropSecondaryIndexes(db);
     }
 
-    sqliteTransaction(db, () => {
-      guardGenerationWritableSqlite(db, { generationId });
-      const writer = createSqliteRecordWriter(db, generationId);
-      try {
-        for (const canonical of batch) {
-          const effectivePolicy = respectVerified
-            ? resolveRecordConflictPolicy(canonical, conflictPolicy)
-            : conflictPolicy;
-          if (effectivePolicy === 'skip') {
-            const existing = sqliteGetRecord(db, generationId, canonical.source, canonical.id);
-            if (existing) {
-              skipped += 1;
-              continue;
-            }
-          }
-          writer.upsert(canonical);
-          written += 1;
-        }
-      } finally {
-        writer.finalize();
-      }
+    const pretrainedMetadata = sqliteGetPretrainedEmbeddingMetadata(db);
+    const writer = createSqliteRecordWriter(db, generationId, {
+      skipLookupDeletes: generationInitiallyEmpty,
     });
-    batches += 1;
-    if (typeof onProgress === 'function') {
-      await onProgress({
-        written,
-        skipped,
-        total: prepared.length,
-        batchesCompleted: batches,
-        nextOffset: offset + batch.length,
-      });
-    }
-  }
+    const recordExists = generationInitiallyEmpty
+      ? null
+      : db.prepare(
+        'SELECT 1 AS found FROM knowledge_records WHERE generationId = ? AND source = ? AND id = ? LIMIT 1'
+      );
+    let written = 0;
+    let skipped = 0;
+    let batches = 0;
 
-  return { written, skipped, batches };
+    try {
+      for (let offset = 0; offset < prepared.length; offset += batchSize) {
+        const batch = prepared.slice(offset, offset + batchSize);
+        if (pretrainedMetadata?.ready) {
+          const needsEmbedding = batch.filter((record) => !record.pretrainedEmbedding);
+          if (needsEmbedding.length) {
+            await attachCachedPretrainedEmbeddingsInBatches(
+              needsEmbedding,
+              () => Promise.resolve(pretrainedMetadata),
+              getRecordEmbeddingInput,
+              16,
+            );
+          }
+        }
+
+        sqliteTransaction(db, () => {
+          guardGenerationWritableSqlite(db, { generationId });
+          for (const canonical of batch) {
+            const effectivePolicy = respectVerified
+              ? resolveRecordConflictPolicy(canonical, conflictPolicy)
+              : conflictPolicy;
+            if (effectivePolicy === 'skip' && recordExists) {
+              recordExists.bind([generationId, canonical.source, canonical.id]);
+              const exists = recordExists.step();
+              recordExists.reset();
+              if (exists) {
+                skipped += 1;
+                continue;
+              }
+            }
+            writer.upsert(canonical);
+            written += 1;
+          }
+        });
+        batches += 1;
+        if (typeof onProgress === 'function') {
+          await onProgress({
+            written,
+            skipped,
+            total: prepared.length,
+            batchesCompleted: batches,
+            nextOffset: offset + batch.length,
+          });
+        }
+      }
+    } finally {
+      writer.finalize();
+      recordExists?.finalize();
+      if (deferSecondaryIndexes) {
+        sqliteCreateSecondaryIndexes(db);
+      }
+    }
+
+    return { written, skipped, batches };
+  };
+
+  return useBulkOptimizations ? withHighSpeedBulkPragmas(db, runIngest) : runIngest();
 }
 
 /** [SQLITE] Mirror of GenerationKnowledgeRepository.putVersions for a building generation. */

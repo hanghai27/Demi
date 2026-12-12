@@ -1,4 +1,4 @@
-import { extractKeywords, normalizeText } from './../../utils/textNormalization.ts';
+import { extractKeywords, normalizeText, tryWasmWithFallback } from './../../utils/textNormalization.ts';
 
 const FALLBACK_MESSAGE =
   'Xin lỗi, mình chưa có thông tin về câu hỏi này. Bạn có muốn dạy mình không? Hãy gõ: /learn [câu hỏi] | [câu trả lời]';
@@ -52,18 +52,9 @@ export function installWasmSimilarityEngine(engine: WasmSimilarityEngine | null)
   wasmSimilarityEngine = engine;
 }
 
-function warnSimilarityFallback(error: unknown) {
-  console.warn('Demi: Rust/WASM similarity thất bại; dùng bộ xử lý JavaScript an toàn.', error);
-}
-
-/** Runs a WASM engine call, warning and returning undefined on failure. */
+/** Runs a WASM similarity call, warning and returning undefined on failure. */
 function tryWasm<T>(invoke: () => T): T | undefined {
-  try {
-    return invoke();
-  } catch (error) {
-    warnSimilarityFallback(error);
-    return undefined;
-  }
+  return tryWasmWithFallback('similarity', invoke);
 }
 
 function calculateLevenshteinFromChars(a: readonly string[], b: readonly string[]) {

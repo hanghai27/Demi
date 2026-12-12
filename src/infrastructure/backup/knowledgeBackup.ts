@@ -53,6 +53,8 @@ import {
   formatLocaleCount,
   isValidReviewProposal,
   isValidVersionRecord,
+  validateBatchSize,
+  validateReplaceSources,
 } from './../../utils/textNormalization.ts';
 import { MAX_KNOWLEDGE_PACK_BYTES } from './../../features/knowledge/knowledgePack.ts';
 import {
@@ -625,9 +627,7 @@ export async function stageKnowledgeRestore(file: ReadableBackupFile, {
 } = {}): Promise<StagedRestoreResult> {
   const remote = invokeBackup('stageKnowledgeRestore', [file, { batchSize, onProgress }]);
   if (remote) return remote;
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
-    throw new RangeError('batchSize phải nằm trong khoảng 1–1.000.');
-  }
+  validateBatchSize(batchSize, { min: 1, max: 1000 });
   const db = await requireSqliteKnowledgeDb();
   const restoreId = createUniqueId('restore');
   let totalRecords = 0;
@@ -889,14 +889,8 @@ export async function restoreKnowledgeStreamToGeneration(file: ReadableBackupFil
     { batchSize, replaceSources, retainCount, reason },
   ]);
   if (remote) return remote;
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
-    throw new RangeError('batchSize phải nằm trong khoảng 1–1.000.');
-  }
-  if (!Array.isArray(replaceSources) ||
-    replaceSources.some((source) => !KNOWLEDGE_SOURCES.includes(source)) ||
-    new Set(replaceSources).size !== replaceSources.length) {
-    throw new TypeError('Nguồn kiến thức cần thay thế không hợp lệ.');
-  }
+  validateBatchSize(batchSize, { min: 1, max: 1000 });
+  validateReplaceSources(replaceSources);
   if (!Number.isInteger(retainCount) || retainCount < 0 || retainCount > 10) {
     throw new RangeError('retainCount phải nằm trong khoảng 0–10.');
   }
@@ -1202,11 +1196,7 @@ export async function commitStagedKnowledgeRestore(restoreId: string, {
   if (typeof restoreId !== 'string' || !restoreId.startsWith('restore-')) {
     throw new TypeError('Mã phiên khôi phục không hợp lệ.');
   }
-  if (!Array.isArray(replaceSources) ||
-    replaceSources.some((source) => !KNOWLEDGE_SOURCES.includes(source)) ||
-    new Set(replaceSources).size !== replaceSources.length) {
-    throw new TypeError('Nguồn kiến thức cần thay thế không hợp lệ.');
-  }
+  validateReplaceSources(replaceSources);
   const db = await requireSqliteKnowledgeDb();
   sqliteAssertWriteBarrierClear(db);
   return commitStagedRestoreToGeneration(db, restoreId, {

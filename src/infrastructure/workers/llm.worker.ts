@@ -16,7 +16,7 @@ type TransformersModule = typeof import('@huggingface/transformers');
 
 interface TextGenerationGenerator {
   (...args: unknown[]): Promise<unknown>;
-  tokenizer?: unknown;
+  tokenizer?: ConstructorParameters<TransformersModule['TextStreamer']>[0];
   dispose?: () => Promise<unknown>;
 }
 
@@ -25,6 +25,87 @@ interface RuntimeChoice {
   dtype: string;
   reason: string;
   adapter?: GPUAdapter | null;
+}
+
+const DISALLOWED_DTYPES = new Set(['fp32', 'q4f16']);
+const LEGACY_MODEL_CACHE_TOKENS = ['qwen2.5-0.5b', 'qwen3-0.6b'];
+let legacyCachePurged = false;
+
+interface OpfsDirEntry {
+  kind?: string;
+  entries?: () => AsyncIterable<[string, OpfsDirEntry]>;
+  removeEntry?: (name: string, options?: { recursive?: boolean }) => Promise<void>;
+}
+
+function matchesLegacyModelToken(value: string): boolean {
+  const lower = value.toLowerCase();
+  return LEGACY_MODEL_CACHE_TOKENS.some((token) => lower.includes(token));
+}
+
+async function purgeLegacyOpfsDirectory(dir: OpfsDirEntry, depth = 0): Promise<number> {
+  if (typeof dir.entries !== 'function' || typeof dir.removeEntry !== 'function' || depth > 4) {
+    return 0;
+  }
+  let removed = 0;
+  for await (const [name, entry] of dir.entries()) {
+    if (matchesLegacyModelToken(name)) {
+      await dir.removeEntry(name, { recursive: entry?.kind === 'directory' }).catch(() => {});
+      removed += 1;
+      continue;
+    }
+    if (entry?.kind === 'directory') {
+      removed += await purgeLegacyOpfsDirectory(entry, depth + 1);
+    }
+  }
+  return removed;
+}
+
+export async function purgeLegacyModelCaches(): Promise<{ cacheEntriesDeleted: number; opfsEntriesDeleted: number }> {
+  let cacheEntriesDeleted = 0;
+  let opfsEntriesDeleted = 0;
+
+  if (typeof caches !== 'undefined') {
+    try {
+      const cacheNames = await caches.keys();
+      for (const cacheName of cacheNames) {
+        if (matchesLegacyModelToken(cacheName)) {
+          if (await caches.delete(cacheName)) {
+            cacheEntriesDeleted += 1;
+          }
+          continue;
+        }
+        try {
+          const cache = await caches.open(cacheName);
+          const requests = await cache.keys();
+          for (const request of requests) {
+            if (matchesLegacyModelToken(request.url)) {
+              if (await cache.delete(request)) {
+                cacheEntriesDeleted += 1;
+              }
+            }
+          }
+        } catch {
+          // Ignore individual CacheStorage access failures.
+        }
+      }
+    } catch {
+      // CacheStorage may be blocked in restricted contexts.
+    }
+  }
+
+  const getDirectory = (typeof navigator !== 'undefined'
+    ? (navigator as { storage?: { getDirectory?: () => Promise<OpfsDirEntry> } }).storage?.getDirectory
+    : undefined);
+  if (typeof getDirectory === 'function') {
+    try {
+      const root = await getDirectory.call((navigator as { storage: { getDirectory: () => Promise<OpfsDirEntry> } }).storage);
+      opfsEntriesDeleted = await purgeLegacyOpfsDirectory(root);
+    } catch {
+      // OPFS directory inspection is best-effort.
+    }
+  }
+
+  return { cacheEntriesDeleted, opfsEntriesDeleted };
 }
 
 type RuntimeProfile = ReturnType<typeof getInferenceRuntimeProfile>;
@@ -146,32 +227,39 @@ function withTimeout(promise: Promise<unknown>, timeoutMs: number, message: stri
   });
 }
 
-async function getAvailableDtypes(modelId: string, options: UnknownRecord = {}): Promise<string[]> {
+type GetAvailableDtypesOptions = NonNullable<Parameters<TransformersModule['ModelRegistry']['get_available_dtypes']>[1]>;
+type GetPipelineFilesOptions = NonNullable<Parameters<TransformersModule['ModelRegistry']['get_pipeline_files']>[2]>;
+type IsPipelineCachedOptions = NonNullable<Parameters<TransformersModule['ModelRegistry']['is_pipeline_cached']>[2]>;
+type ClearPipelineCacheOptions = NonNullable<Parameters<TransformersModule['ModelRegistry']['clear_pipeline_cache']>[2]>;
+type TextGenPipelineOptions = NonNullable<Parameters<TransformersModule['pipeline']>[2]>;
+type StoppingCriteriaListConstructor = TransformersModule['StoppingCriteriaList'];
+type StoppingCriteriaItem = ConstructorParameters<StoppingCriteriaListConstructor>[0][number];
+type TextStreamerTokenizer = ConstructorParameters<TransformersModule['TextStreamer']>[0];
+
+async function getAvailableDtypes(modelId: string, options: { revision?: string } = {}): Promise<string[]> {
   const { ModelRegistry } = await getTransformers();
-  const cached = await ModelRegistry.get_available_dtypes(modelId, {
+  const cachedOptions: GetAvailableDtypesOptions = {
     ...options,
     local_files_only: true,
-  } as never).catch(() => []);
+  };
+  const cached = await ModelRegistry.get_available_dtypes(modelId, cachedOptions).catch(() => []);
 
   if (Array.isArray(cached) && cached.length > 0) {
     return [...new Set(cached)] as string[];
   }
 
   // Khi chưa có bản cache cục bộ, tra cứu metadata từ repository với timeout ngắn để tránh treo vô hạn.
+  const remoteOptions: GetAvailableDtypesOptions = {
+    ...options,
+    local_files_only: false,
+  };
   const remote = await withTimeout(
-    ModelRegistry.get_available_dtypes(modelId, {
-      ...options,
-      local_files_only: false,
-    } as never),
+    ModelRegistry.get_available_dtypes(modelId, remoteOptions),
     REMOTE_METADATA_TIMEOUT_MS,
     'Hết thời gian kiểm tra định dạng mô hình từ máy chủ.'
   ).catch(() => []);
 
   return [...new Set([...(cached || []), ...((remote || []) as string[])])] as string[];
-}
-
-function hasShaderF16(adapter: GPUAdapter | null | undefined) {
-  return Boolean(adapter?.features && adapter.features.has('shader-f16'));
 }
 
 function getRuntimePreferences(model: CatalogModel) {
@@ -181,55 +269,57 @@ function getRuntimePreferences(model: CatalogModel) {
     expectedDevices: model.runtimeCompatibility?.expectedDevices || ['webgpu', 'wasm'],
     quantization,
     flexible,
-    preferredDtypes: flexible ? ['q4f16', 'q4', 'q8', 'int8'] : [quantization],
+    preferredWebGpuDtypes: flexible ? ['q4', 'int8', 'q8'] : [quantization],
+    preferredWasmDtypes: flexible ? ['int8', 'q8', 'q4'] : [quantization],
   };
 }
 
+function filterAllowedDtypes(dtypes: readonly string[]): string[] {
+  return dtypes.filter((item) => !DISALLOWED_DTYPES.has(item));
+}
+
 function selectWasmDtype(model: CatalogModel, dtypes: readonly string[], notFoundMessage: string) {
-  const { quantization, flexible } = getRuntimePreferences(model);
-  const preferences = flexible ? ['q4', 'q8', 'int8'] : [quantization];
-  const dtype = preferences.find((item) => dtypes.includes(item));
+  const { quantization, preferredWasmDtypes } = getRuntimePreferences(model);
+  if (DISALLOWED_DTYPES.has(quantization)) {
+    throw new Error('Không hỗ trợ định dạng lượng tử hóa nặng hoặc không tương thích: ' + quantization);
+  }
+  const allowed = filterAllowedDtypes(dtypes);
+  const dtype = preferredWasmDtypes.find((item) => allowed.includes(item));
   if (!dtype) throw new Error(notFoundMessage);
   return dtype;
 }
 
 async function chooseRuntime(model: CatalogModel): Promise<RuntimeChoice> {
-  const { expectedDevices, quantization, flexible } = getRuntimePreferences(model);
-  const dtypes = await getAvailableDtypes(model.id, { revision: model.revision });
+  const { expectedDevices, quantization, flexible, preferredWebGpuDtypes } = getRuntimePreferences(model);
+  if (!flexible && DISALLOWED_DTYPES.has(quantization)) {
+    throw new Error('Không hỗ trợ định dạng lượng tử hóa fp32 hoặc q4f16: ' + quantization);
+  }
+  const rawDtypes = await getAvailableDtypes(model.id, { revision: model.revision });
+  const dtypes = filterAllowedDtypes(rawDtypes);
   const canUseWebGPU = expectedDevices.includes('webgpu');
   const adapter = canUseWebGPU && typeof navigator !== 'undefined' && navigator.gpu
     ? await navigator.gpu.requestAdapter().catch(() => null)
     : null;
-  const supportsF16 = hasShaderF16(adapter);
 
-  // Chỉ chọn q4f16 khi adapter công bố shader-f16.
-  if (adapter && supportsF16 && dtypes.includes('q4f16') &&
-    (flexible || (quantization as string) === 'q4f16')) {
-    return { device: 'webgpu', dtype: 'q4f16', reason: 'webgpu-shader-f16', adapter };
+  if (adapter && canUseWebGPU) {
+    const webGpuDtype = preferredWebGpuDtypes.find((item) => dtypes.includes(item));
+    if (webGpuDtype) {
+      return { device: 'webgpu', dtype: webGpuDtype, reason: 'webgpu-q4', adapter };
+    }
   }
 
-  // Với model yêu cầu dtype cố định, không âm thầm đổi lượng tử hóa.
-  if (!flexible && (quantization as string) !== 'q4f16') {
-    if (adapter && dtypes.includes(quantization)) {
-      return { device: 'webgpu', dtype: quantization, reason: 'webgpu-fixed-dtype', adapter };
-    }
-    if (!dtypes.includes(quantization)) {
-      throw new Error('Model không cung cấp dtype đã cấu hình: ' + quantization);
-    }
+  if (!flexible && !dtypes.includes(quantization)) {
+    throw new Error('Model không cung cấp dtype đã cấu hình: ' + quantization);
   }
 
   if (!expectedDevices.includes('wasm')) {
-    throw new Error(
-      supportsF16
-        ? 'Model yêu cầu WebGPU nhưng không có dtype WebGPU tương thích.'
-        : 'Model yêu cầu WebGPU với shader-f16, nhưng GPU hiện tại không hỗ trợ tính năng này.'
-    );
+    throw new Error('Model yêu cầu WebGPU với định dạng q4 nhưng không khả dụng trên thiết bị hiện tại.');
   }
 
   const dtype = selectWasmDtype(
     model,
     dtypes,
-    'Model không có định dạng lượng tử hóa tương thích với WASM.',
+    'Model không có định dạng lượng tử hóa tương thích với WASM (cần int8, q8 hoặc q4).',
   );
 
   return {
@@ -249,7 +339,7 @@ async function chooseWasmRuntime(model: CatalogModel): Promise<RuntimeChoice> {
   const dtype = selectWasmDtype(
     model,
     dtypes,
-    'Model không có dtype WASM tương thích với cấu hình hiện tại.',
+    'Model không có định dạng WASM tương thích với cấu hình hiện tại (cần int8, q8 hoặc q4).',
   );
   return { device: 'wasm', dtype, reason: 'wasm-fallback' };
 }
@@ -279,8 +369,9 @@ async function checkStorage(modelId: string, options: { revision?: string }, cac
     }
 
     const { ModelRegistry } = await getTransformers();
+    const pipelineFilesOptions: GetPipelineFilesOptions = { revision: options.revision };
     const files = await ModelRegistry.get_pipeline_files(
-      'text-generation', modelId, options as never
+      'text-generation', modelId, pipelineFilesOptions
     );
     const metadata = await Promise.all(
       files.map((file) => ModelRegistry.get_file_metadata(
@@ -369,12 +460,15 @@ async function createPipeline(model: CatalogModel, options: RuntimeChoice, reque
     initializedWasmDevice = pipelineOptions.device;
   }
 
+  const createOptions: TextGenPipelineOptions = {
+    device: pipelineOptions.device as TextGenPipelineOptions['device'],
+    dtype: pipelineOptions.dtype as TextGenPipelineOptions['dtype'],
+    revision: model.revision,
+    progress_callback: progressCallback(requestId) as TextGenPipelineOptions['progress_callback'],
+  };
+
   if (pipelineOptions.device !== 'webgpu') {
-    return pipeline('text-generation', model.id, {
-      ...pipelineOptions,
-      revision: model.revision,
-      progress_callback: progressCallback(requestId),
-    } as never) as unknown as Promise<TextGenerationGenerator>;
+    return pipeline('text-generation', model.id, createOptions) as unknown as Promise<TextGenerationGenerator>;
   }
 
   // Bảo vệ khỏi trường hợp WebGPU shader/session bị treo sau khi tải tệp xong.
@@ -394,15 +488,15 @@ async function createPipeline(model: CatalogModel, options: RuntimeChoice, reque
 
   return new Promise<TextGenerationGenerator>((resolve, reject) => {
     resetStallTimer(reject);
-    pipeline('text-generation', model.id, {
-      ...pipelineOptions,
-      revision: model.revision,
-      progress_callback: (event: UnknownRecord) => {
+    const webGpuOptions: TextGenPipelineOptions = {
+      ...createOptions,
+      progress_callback: ((event: UnknownRecord) => {
         if (settled) return;
         resetStallTimer(reject);
         baseProgress(event);
-      },
-    } as never).then((instance) => {
+      }) as TextGenPipelineOptions['progress_callback'],
+    };
+    pipeline('text-generation', model.id, webGpuOptions).then((instance) => {
       if (settled) {
         instance?.dispose?.().catch?.(() => {});
         return;
@@ -427,11 +521,15 @@ async function createPipeline(model: CatalogModel, options: RuntimeChoice, reque
 
 async function checkRuntimeBudget(model: CatalogModel, options: RuntimeChoice, budgetErrorPrefix: string, causeError?: unknown) {
   const { ModelRegistry } = await getTransformers();
-  const modelOptions = { ...options, revision: model.revision };
+  const modelOptions: IsPipelineCachedOptions = {
+    device: options.device as IsPipelineCachedOptions['device'],
+    dtype: options.dtype as IsPipelineCachedOptions['dtype'],
+    revision: model.revision,
+  };
   const cached = await ModelRegistry.is_pipeline_cached(
-    'text-generation', model.id, modelOptions as never
+    'text-generation', model.id, modelOptions
   ).catch(() => false);
-  const budget = await checkStorage(model.id, modelOptions, cached);
+  const budget = await checkStorage(model.id, { revision: model.revision }, cached);
   if (!budget.sufficient) {
     throw new Error(
       `${budgetErrorPrefix}: cần khoảng ` +
@@ -477,6 +575,10 @@ async function load(
 
   await getTransformers();
   await unload();
+  if (!legacyCachePurged) {
+    legacyCachePurged = true;
+    await purgeLegacyModelCaches();
+  }
   emitStatusProgress(requestId, 'checking', 0);
 
   let options = forceWasm || initializedWasmDevice === 'wasm'
@@ -565,8 +667,8 @@ function getInferenceRuntimeProfile(device: string | null) {
 function buildGenerationOptions(
   payload: UnknownRecord,
   streamer: unknown,
-  criteria: unknown,
-  StoppingCriteriaList: new (items: never[]) => unknown,
+  criteria: StoppingCriteriaItem,
+  StoppingCriteriaList: StoppingCriteriaListConstructor,
   runtimeProfile: RuntimeProfile,
 ) {
   const modelDefault =
@@ -589,7 +691,7 @@ function buildGenerationOptions(
       : {}),
     repetition_penalty: 1.08,
     streamer,
-    stopping_criteria: new StoppingCriteriaList([criteria as never]),
+    stopping_criteria: new StoppingCriteriaList([criteria]),
   };
 }
 
@@ -647,7 +749,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
 
       const gen = generator;
       if (!gen) throw new Error('LLM generator is not loaded.');
-      const streamer = new TextStreamer(gen.tokenizer as never, {
+      const streamer = new TextStreamer(gen.tokenizer as TextStreamerTokenizer, {
         skip_prompt: true,
         skip_special_tokens: true,
         token_callback_function: () => {
@@ -666,7 +768,13 @@ async function generate(requestId: number, payload: UnknownRecord) {
 
       const generationPromise = gen(
         messages,
-        buildGenerationOptions(payload, streamer, interruptCriteria, StoppingCriteriaList, runtimeProfile)
+        buildGenerationOptions(
+          payload,
+          streamer,
+          interruptCriteria as StoppingCriteriaItem,
+          StoppingCriteriaList,
+          runtimeProfile,
+        )
       );
 
       if (firstTokenTimeoutMs && firstTokenTimeoutMs > 0) {
@@ -838,19 +946,24 @@ self.addEventListener('message', async (event) => {
 
         const dtypes = await getAvailableDtypes(modelId, {
           revision: model.revision,
-        }).catch(() => ['q4f16', 'q4', 'q8', 'int8']);
+        }).catch(() => ['q4', 'int8', 'q8']);
         const variants = dtypes?.length ? dtypes : [null];
         const results: { modelId: string; result: { filesDeleted?: number } }[] = [];
         for (const dtype of variants) {
+          const clearOptions: ClearPipelineCacheOptions = {
+            ...(dtype ? { dtype: dtype as ClearPipelineCacheOptions['dtype'] } : {}),
+            revision: model.revision,
+          };
           results.push({
             modelId,
             result: (await ModelRegistry.clear_pipeline_cache(
               'text-generation',
               modelId,
-              { ...(dtype ? { dtype } : {}), revision: model.revision } as never
+              clearOptions
             )) as { filesDeleted?: number },
           });
         }
+        const legacyPurged = await purgeLegacyModelCaches();
 
         send(requestId, {
           type: 'cache-removed',
@@ -861,6 +974,8 @@ self.addEventListener('message', async (event) => {
               (sum, item) => sum + (item.result.filesDeleted || 0),
               0
             ),
+            legacyCacheEntriesDeleted: legacyPurged.cacheEntriesDeleted,
+            legacyOpfsEntriesDeleted: legacyPurged.opfsEntriesDeleted,
             details: results,
           },
         });

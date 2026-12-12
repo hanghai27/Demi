@@ -2274,7 +2274,7 @@ const LearningManager = memo(function LearningManager({
   }, []);
 
   const handleRemoveLLMClick = useCallback(() => {
-    if (window.confirm('Xóa mô hình Qwen2.5-0.5B-Instruct khỏi trình duyệt? Mô hình tìm kiếm và kho kiến thức sẽ được giữ nguyên.')) {
+    if (window.confirm('Xóa mô hình Gemma 3 270M ONNX (gemma-3-270m-it-ONNX) khỏi trình duyệt? Mô hình tìm kiếm và kho kiến thức sẽ được giữ nguyên.')) {
       onRemoveLLM?.();
     }
   }, [onRemoveLLM]);
@@ -2365,7 +2365,7 @@ const LearningManager = memo(function LearningManager({
                     ) : (
                       <button type="button" onClick={onLoadLLM} disabled={!onLoadLLM || ['loading', 'removing'].includes(llmState.status)} className="rounded-lg bg-[var(--accent-strong)] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--accent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50">{llmState.status === 'loading' ? 'Đang nạp…' : 'Nạp mô hình AI'}</button>
                     )}
-                    <button type="button" onClick={handleRemoveLLMClick} disabled={!onRemoveLLM || ['loading', 'generating', 'removing'].includes(llmState.status)} className="rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-50">Xóa mô hình Qwen2.5-0.5B-Instruct</button>
+                    <button type="button" onClick={handleRemoveLLMClick} disabled={!onRemoveLLM || ['loading', 'generating', 'removing'].includes(llmState.status)} className="rounded-lg border border-[var(--danger-border)] bg-[var(--surface-panel)] px-3 py-2 text-xs font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-50">Xóa mô hình gemma-3-270m-it-ONNX</button>
                   </div>
                 </div>
                 <p className="mt-2.5 text-xs leading-relaxed text-[var(--text-muted)]">{LLM_MODEL_CATALOG[0].description} Model chỉ được nạp khi bạn yêu cầu. Xóa mô hình không xóa kho kiến thức hay mô hình tìm kiếm.</p>

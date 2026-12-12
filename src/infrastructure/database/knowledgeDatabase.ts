@@ -2,10 +2,12 @@ import {
   assertValidKnowledgeSource,
   collectPaginatedRecords,
   hasValidKnowledgeHistoryEntries,
+  MAX_KNOWLEDGE_BATCH_SIZE,
   mergePretrainedEmbeddingSnapshot,
   normalizeCategoryFilter,
   normalizeKnowledgeRecordBase,
   normalizeText,
+  validateBatchSize,
 } from './../../utils/textNormalization.ts';
 import { getOfflineVectorKeys } from './../../engines/retrieval/embeddingEngine.ts';
 import {
@@ -327,9 +329,7 @@ export async function putKnowledgeRecords(records: KnowledgeRecord[], {
   if (!Array.isArray(records)) {
     throw new TypeError('Danh sách kiến thức phải là một mảng.');
   }
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2000) {
-    throw new RangeError('batchSize phải nằm trong khoảng 1–2.000.');
-  }
+  validateBatchSize(batchSize, { min: 1, max: MAX_KNOWLEDGE_BATCH_SIZE });
   if (!['replace', 'skip'].includes(conflictPolicy)) {
     throw new Error('conflictPolicy phải là "replace" hoặc "skip".');
   }
@@ -757,9 +757,11 @@ export async function clearPretrainedEmbeddingIndex({
 } = {}) {
   const remoteResult = invokeKnowledge('clearPretrainedEmbeddingIndex', [{ batchSize, onProgress }]);
   if (remoteResult) return remoteResult;
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
-    throw new RangeError('Kích thước lô xóa embedding phải từ 1 đến 1000.');
-  }
+  validateBatchSize(batchSize, {
+    min: 1,
+    max: 1000,
+    message: 'Kích thước lô xóa embedding phải từ 1 đến 1000.',
+  });
   // [SQLITE] Primary embedding clear; sqlite fns self-ensure the active generation.
   const sqliteDb = await resolveSqliteKnowledgeDb();
   return sqliteClearPretrainedEmbeddingIndex(sqliteDb, { batchSize, onProgress });
