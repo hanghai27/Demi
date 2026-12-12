@@ -974,6 +974,14 @@ export function sqliteGetMetadataValue(db: SqliteDatabase, key: string): unknown
   }
 }
 
+function sqliteGetPretrainedEmbeddingMetadata(db: SqliteDatabase): PretrainedEmbeddingMetadata | null {
+  const stored = sqliteGetMetadataValue(db, 'pretrained-embedding-v1');
+  if (stored && typeof stored === 'object' && !Array.isArray(stored) && 'value' in stored) {
+    return (stored as { value?: unknown }).value as PretrainedEmbeddingMetadata | null;
+  }
+  return stored as PretrainedEmbeddingMetadata | null;
+}
+
 export function sqliteSetMetadataValue(db: SqliteDatabase, key: string, value: unknown) {
   const statement = db.prepare(
     'INSERT OR REPLACE INTO metadata(key, value, updatedAt) VALUES (?, ?, ?)'
@@ -1387,7 +1395,7 @@ export async function putKnowledgeRecordsSqlite(
 
       if (!prepared.length) continue;
 
-      const pretrainedMetadata = sqliteGetMetadataValue(db, 'pretrained-embedding-v1') as PretrainedEmbeddingMetadata | null;
+      const pretrainedMetadata = sqliteGetPretrainedEmbeddingMetadata(db);
       if (pretrainedMetadata?.ready) {
         const needsEmbedding = prepared.filter((record) => !record.pretrainedEmbedding);
         if (needsEmbedding.length) {
@@ -2699,7 +2707,7 @@ export async function sqliteSearchPretrainedKnowledgeVectors(
   query: string,
   options: VectorSearchOptions = {},
 ): Promise<KnowledgeSearchResult[] | null> {
-  const metadata = sqliteGetMetadataValue(db, 'pretrained-embedding-v1') as PretrainedEmbeddingMetadata | null;
+  const metadata = sqliteGetPretrainedEmbeddingMetadata(db);
   if (!metadata?.ready) return null;
   const [queryVector] = (await embedTextsPretrained([query])) || [];
   if (!queryVector) throw new Error('Pretrained embedding model returned no query vector.');
@@ -3078,7 +3086,7 @@ async function attachSqlitePretrainedEmbeddings(
 ): Promise<void> {
   const missing = records.filter((record) => !record.pretrainedEmbedding);
   if (!missing.length) return;
-  const metadata = sqliteGetMetadataValue(db, 'pretrained-embedding-v1') as PretrainedEmbeddingMetadata | null;
+  const metadata = sqliteGetPretrainedEmbeddingMetadata(db);
   if (!metadata?.ready) return;
   await attachCachedPretrainedEmbeddingsInBatches(
     missing,
@@ -3481,7 +3489,7 @@ async function sqliteAcceptKnowledgeReviewProposal(
       }, initialProposal.source, initialProposal.recordId),
       generationId,
     };
-    const metadata = sqliteGetMetadataValue(db, 'pretrained-embedding-v1') as PretrainedEmbeddingMetadata | null;
+    const metadata = sqliteGetPretrainedEmbeddingMetadata(db);
     if (metadata?.ready) {
       await attachCachedPretrainedEmbeddingsInBatches(
         [precomputedAccepted],
@@ -3995,7 +4003,7 @@ export async function sqlitePutRecordsToGeneration(
   if (!prepared.length) {
     return { written: 0, skipped: 0, batches: 0 };
   }
-  const pretrainedMetadata = sqliteGetMetadataValue(db, 'pretrained-embedding-v1') as PretrainedEmbeddingMetadata | null;
+  const pretrainedMetadata = sqliteGetPretrainedEmbeddingMetadata(db);
   let written = 0;
   let skipped = 0;
   let batches = 0;
