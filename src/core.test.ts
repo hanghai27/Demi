@@ -2,7 +2,7 @@ import test, { after, afterEach, before, beforeEach, describe } from 'node:test'
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GENERATION_INDEX_STORES, GENERATION_ACTIVE_POINTER_KEY } from './infrastructure/database/generationIndexing.ts';
+import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GENERATION_INDEX_STORES, GENERATION_ACTIVE_POINTER_KEY, pretrainedUsearchIndexCache } from './infrastructure/database/generationIndexing.ts';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { buildKnowledgePack, validatePackRecords } from '../scripts/build-knowledge-pack.mjs';
@@ -6395,5 +6395,28 @@ test('learn_from_command parity (ignoring generated ids/timestamps)', { skip: wa
       assert.ok(Math.abs(wasmResult.similarity - jsResult.similarity) < 1e-12);
       assert.equal(LEARN_EXISTING[wasmResult.duplicateIndex]?.id, jsResult.duplicate?.id);
     }
+  }
+});
+
+
+test('deleteKnowledgeDatabase purges HNSW snapshots and keeps the SQLite connection reusable', async () => {
+  const cacheKey = 'sqlite:purge-cache-regression';
+  let disposed = false;
+  pretrainedUsearchIndexCache.set(cacheKey, {
+    index: { dispose: () => { disposed = true; } },
+    keyToRecord: new Map(),
+    generationId: 'purge-cache-regression',
+    indexed: 1,
+  } as never);
+
+  try {
+    await deleteKnowledgeDatabase();
+    assert.equal(disposed, true, 'Purging knowledge must dispose cached native HNSW indexes.');
+    assert.equal(pretrainedUsearchIndexCache.has(cacheKey), false);
+
+    await setKnowledgeMetadata('purge-reopen-probe', { ready: true });
+    assert.deepEqual(await getKnowledgeMetadata('purge-reopen-probe'), { ready: true });
+  } finally {
+    await deleteKnowledgeDatabase();
   }
 });
