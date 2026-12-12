@@ -988,7 +988,7 @@ export function createKnowledgeDbClient() {
   function invokeStore(fn: string, args: unknown[]): Promise<unknown> {
     const { payload, callbacks } = serializeRpcArgs(args);
     return invokeRequest(
-      { type: 'db-store-invoke', fn, args: payload },
+      { type: 'db-invoke', store: true, fn, args: payload },
       callbacks as RpcCallback[],
     );
   }
