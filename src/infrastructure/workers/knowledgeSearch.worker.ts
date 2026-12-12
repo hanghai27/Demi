@@ -1,4 +1,4 @@
-import { formatErrorMessage, sliceTextHeadSafe } from './../../utils/textNormalization.ts';
+import { formatErrorMessage, sliceTextHeadSafe, type UnknownRecord } from './../../utils/textNormalization.ts';
 import { installWasmEngines, loadDemiWasm } from '../../bindings/demiWasm.ts';
 import { findBestAnswer } from './../../engines/retrieval/chatbotEngine.ts';
 import {
@@ -18,10 +18,172 @@ import {
   setKnowledgeMetadata,
   type KnowledgeProgress,
 } from './../database/knowledgeDatabase.ts';
+import * as knowledgeDatabaseModule from './../database/knowledgeDatabase.ts';
+import * as knowledgeBackupModule from './../backup/knowledgeBackup.ts';
+import * as generationIndexingModule from './../database/generationIndexing.ts';
+import {
+  deserializeRpcArgs,
+  initSqliteKnowledgeDb,
+} from './../database/generationIndexing.ts';
 
 const wasmRuntimeReady = loadDemiWasm().then((wasm) => {
   installWasmEngines(wasm);
 });
+
+// ---------------------------------------------------------------------------
+// SQLite RPC host.
+//
+// This worker owns the OPFS-backed SQLite store (createSyncAccessHandle only
+// exists inside workers). The browser main thread proxies every knowledgeDatabase
+// / knowledgeBackup call here via {type:'db-invoke'|'db-store-invoke'} messages;
+// stream-producing exports use the pull-based db-stream-* protocol so
+// ReadableStream results never cross postMessage.
+// ---------------------------------------------------------------------------
+
+const RPC_MODULES: Record<string, Record<string, unknown>> = {
+  knowledgeDatabase: knowledgeDatabaseModule as unknown as Record<string, unknown>,
+  knowledgeBackup: knowledgeBackupModule as unknown as Record<string, unknown>,
+};
+
+const rpcStreamReaders = new Map<number, ReadableStreamDefaultReader<unknown>>();
+
+function serializeRpcError(error: unknown): UnknownRecord {
+  const record = (error && typeof error === 'object' ? error : {}) as Record<string, unknown>;
+  return {
+    name: typeof record.name === 'string' ? record.name : 'Error',
+    message: typeof record.message === 'string' ? record.message : String(error),
+    code: typeof record.code === 'string' ? record.code : undefined,
+    stack: typeof record.stack === 'string' ? record.stack : undefined,
+  };
+}
+
+type RpcCallbackFactory = (index: number) => (...callbackArgs: unknown[]) => void;
+
+function makeRpcCallbackFactory(channelId: number, useStreamId: boolean): RpcCallbackFactory {
+  return (index: number) => (...callbackArgs: unknown[]) => {
+    self.postMessage(
+      useStreamId
+        ? { streamId: channelId, cb: index, data: callbackArgs[0] }
+        : { requestId: channelId, cb: index, data: callbackArgs[0] },
+    );
+  };
+}
+
+async function resolveRpcCallable(
+  moduleName: string | undefined,
+  store: boolean,
+  fn: string,
+): Promise<{ callable: (...args: unknown[]) => unknown }> {
+  if (store) {
+    const db = await initSqliteKnowledgeDb();
+    if (!db) throw new Error('Kho kiến thức không khả dụng trong môi trường này.');
+    const target = (generationIndexingModule as unknown as Record<string, unknown>)[fn];
+    if (typeof target !== 'function') {
+      throw new Error(`Thao tác kho kiến thức không hợp lệ: ${fn}.`);
+    }
+    return {
+      callable: (target as (database: unknown, ...args: unknown[]) => unknown).bind(null, db),
+    };
+  }
+  const moduleRecord = RPC_MODULES[String(moduleName || 'knowledgeDatabase')];
+  if (!moduleRecord) {
+    throw new Error(`Module kho kiến thức không hợp lệ: ${String(moduleName)}.`);
+  }
+  const target = moduleRecord[fn];
+  if (typeof target !== 'function') {
+    throw new Error(`Thao tác kho kiến thức không hợp lệ: ${fn}.`);
+  }
+  return { callable: target as (...args: unknown[]) => unknown };
+}
+
+async function handleDbInvoke(message: UnknownRecord) {
+  const requestId = message.requestId as number;
+  const fn = String(message.fn || '');
+  const args = Array.isArray(message.args) ? message.args : [];
+  try {
+    const { callable } = await resolveRpcCallable(
+      message.module as string | undefined,
+      message.store === true,
+      fn,
+    );
+    const preparedArgs = deserializeRpcArgs(args, makeRpcCallbackFactory(requestId, false));
+    const result = await callable(...preparedArgs);
+    self.postMessage({ requestId, result });
+  } catch (error) {
+    self.postMessage({ requestId, error: serializeRpcError(error) });
+  }
+}
+
+async function handleDbStreamOpen(message: UnknownRecord) {
+  const streamId = message.streamId as number;
+  const fn = String(message.fn || '');
+  const args = Array.isArray(message.args) ? message.args : [];
+  try {
+    const { callable } = await resolveRpcCallable(
+      message.module as string | undefined,
+      message.store === true,
+      fn,
+    );
+    const preparedArgs = deserializeRpcArgs(args, makeRpcCallbackFactory(streamId, true));
+    const result = await callable(...preparedArgs);
+    if (!(result instanceof ReadableStream)) {
+      throw new TypeError(`Thao tác ${fn} không trả về ReadableStream.`);
+    }
+    rpcStreamReaders.set(streamId, result.getReader());
+    self.postMessage({ streamId, ready: true });
+  } catch (error) {
+    self.postMessage({ streamId, error: serializeRpcError(error) });
+  }
+}
+
+async function handleDbStreamNext(message: UnknownRecord) {
+  const streamId = message.streamId as number;
+  const reader = rpcStreamReaders.get(streamId);
+  if (!reader) {
+    self.postMessage({ streamId, error: { name: 'Error', message: `Luồng ${streamId} không tồn tại.` } });
+    return;
+  }
+  try {
+    const { done, value } = await reader.read();
+    if (done) {
+      rpcStreamReaders.delete(streamId);
+      self.postMessage({ streamId, done: true });
+    } else {
+      self.postMessage({ streamId, chunk: value });
+    }
+  } catch (error) {
+    rpcStreamReaders.delete(streamId);
+    self.postMessage({ streamId, error: serializeRpcError(error) });
+  }
+}
+
+function handleDbStreamCancel(message: UnknownRecord) {
+  const streamId = message.streamId as number;
+  const reader = rpcStreamReaders.get(streamId);
+  rpcStreamReaders.delete(streamId);
+  if (reader) {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+async function handleDbRequest(message: UnknownRecord) {
+  switch (message.type) {
+    case 'db-invoke':
+      await handleDbInvoke(message);
+      return;
+    case 'db-stream-open':
+      await handleDbStreamOpen(message);
+      return;
+    case 'db-stream-next':
+      await handleDbStreamNext(message);
+      return;
+    case 'db-stream-cancel':
+      handleDbStreamCancel(message);
+      return;
+    default:
+      return;
+  }
+}
 
 const SUPPORTED_WORKER_TYPES = new Set([
   'search',
@@ -46,6 +208,10 @@ self.addEventListener('message', async (event) => {
     choices,
     precomputedReport,
   } = event.data || {};
+  if (typeof type === 'string' && type.startsWith('db-')) {
+    await handleDbRequest(event.data || {});
+    return;
+  }
   if (!Number.isSafeInteger(requestId) || requestId < 1) return;
   if (!SUPPORTED_WORKER_TYPES.has(type)) {
     self.postMessage({ requestId, error: 'Loại yêu cầu worker không hợp lệ.' });

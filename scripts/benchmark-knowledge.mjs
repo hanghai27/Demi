@@ -111,6 +111,8 @@ try {
   }
 
   const result = await page.evaluate(async ({ total, defaultQuota, benchmarkBackup }) => {
+    // Registers the remote SQLite transport (knowledge calls proxy to the worker).
+    await import('/src/infrastructure/workers/workerClients.ts');
     const db = await import('/src/infrastructure/database/knowledgeDatabase.ts');
     await db.deleteKnowledgeDatabase();
     const memory = () => performance.memory?.usedJSHeapSize ?? null;
@@ -196,9 +198,13 @@ try {
 
       const restoreStart = performance.now();
       const stageStart = performance.now();
-      const staged = await backupModule.stageKnowledgeRestore({
-        stream: () => backupModule.createKnowledgeBackupStream(),
-      }, { batchSize: 1000 });
+      const backupBytes = await new Response(
+        backupModule.createKnowledgeBackupStream()
+      ).arrayBuffer();
+      const backupFile = new File([backupBytes], 'demi-backup.ndjson', {
+        type: 'application/x-ndjson',
+      });
+      const staged = await backupModule.stageKnowledgeRestore(backupFile, { batchSize: 1000 });
       const stageMs = performance.now() - stageStart;
       const commitStart = performance.now();
       await backupModule.commitStagedKnowledgeRestore(staged.restoreId);
@@ -342,6 +348,7 @@ try {
   await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
 
   const online = await page.evaluate(async () => {
+    await import('/src/infrastructure/workers/workerClients.ts');
     const model = await import('/src/engines/retrieval/embeddingEngine.ts');
     let lastProgressBucket = -1;
     const installed = await model.installPretrainedEmbeddingModel((event) => {
@@ -389,16 +396,14 @@ try {
     ], { source: 'learned' });
 
     // Exercise the twelfth legacy writer with the actual pretrained model loaded.
-    const barrierModule = await import('/src/infrastructure/database/generationIndexing.ts');
-    const barrierDatabase = await database.openKnowledgeDatabase();
-    const barrierToken = await barrierModule.acquireLegacyKnowledgeWriteBarrier(barrierDatabase);
+    const barrierToken = await database.acquireKnowledgeWriteBarrier();
     let rebuildBlockedByBarrier = false;
     try {
       await database.rebuildPretrainedEmbeddingIndex({ batchSize: 16 });
     } catch (error) {
       rebuildBlockedByBarrier = /writes are paused/i.test(error?.message || '');
     } finally {
-      await barrierModule.releaseLegacyKnowledgeWriteBarrier(barrierDatabase, barrierToken);
+      await database.releaseKnowledgeWriteBarrier(barrierToken);
     }
     if (!rebuildBlockedByBarrier) {
       throw new Error('Pretrained embedding rebuild bypassed the legacy write barrier.');
@@ -449,6 +454,7 @@ try {
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
   const offline = await page.evaluate(async () => {
+    await import('/src/infrastructure/workers/workerClients.ts');
     const model = await import('/src/engines/retrieval/embeddingEngine.ts');
     const vectors = await model.embedTextsPretrained([
       'Hàm đệ quy tự gọi lại để giải quyết bài toán nhỏ hơn.',
@@ -524,13 +530,15 @@ try {
   await page.goto(url + '/benchmark.html', { waitUntil: 'domcontentloaded' });
 
   const result = await page.evaluate(async () => {
+    // Registers the remote SQLite transport (knowledge calls proxy to the worker).
+    await import('/src/infrastructure/workers/workerClients.ts');
     const databaseModule = await import('/src/infrastructure/database/knowledgeDatabase.ts');
     const backupModule = await import('/src/infrastructure/backup/knowledgeBackup.ts');
     const storageModule = await import('/src/utils/chatStorage.ts');
     const barrierModule = await import('/src/infrastructure/database/generationIndexing.ts');
 
     await databaseModule.deleteKnowledgeDatabase();
-    const sqliteDb = await databaseModule.openKnowledgeDatabase();
+    await databaseModule.openKnowledgeDatabase();
 
     // A fresh SQLite store must bootstrap generation mode cleanly.
     const freshStatus = await databaseModule.getGenerationCutoverStatus({ verifyChecksum: true });
@@ -539,7 +547,7 @@ try {
     }
 
     // The durable write barrier must fence knowledge writes on the SQLite store.
-    const barrierToken = await barrierModule.acquireLegacyKnowledgeWriteBarrier(sqliteDb);
+    const barrierToken = await databaseModule.acquireKnowledgeWriteBarrier();
     let nativeWriterBlocked = false;
     try {
       try {
@@ -552,7 +560,7 @@ try {
         nativeWriterBlocked = /writes are paused/i.test(error?.message || '');
       }
     } finally {
-      await barrierModule.releaseLegacyKnowledgeWriteBarrier(sqliteDb, barrierToken);
+      await databaseModule.releaseKnowledgeWriteBarrier(barrierToken);
     }
     if (!nativeWriterBlocked) {
       throw new Error('A knowledge write bypassed the durable migration barrier.');
@@ -671,17 +679,14 @@ try {
     };
     await databaseModule.putKnowledgeRecord(rollbackRecord, { source: 'learned' });
     const beforeRollback = storage.getItem(storageModule.LEARNING_SETTINGS_KEY);
-    // Inject a failure into the first knowledge_records INSERT so the restore
-    // transaction aborts mid-commit, mirroring the retired IDBObjectStore hook.
-    const originalPrepare = sqliteDb.prepare.bind(sqliteDb);
-    let injectedFailure = false;
-    sqliteDb.prepare = (sql) => {
-      if (!injectedFailure && /INSERT OR REPLACE INTO knowledge_records/i.test(sql)) {
-        injectedFailure = true;
-        throw new Error('Injected restore commit failure.');
-      }
-      return originalPrepare(sql);
-    };
+    // Inject a failure into the first knowledge_records INSERT inside the
+    // SQLite worker so the restore transaction aborts mid-commit.
+    await barrierModule.remoteKnowledgeStoreInvoke('sqliteArmStatementFailure', [{
+      pattern: 'INSERT OR REPLACE INTO knowledge_records',
+      times: 1,
+      message: 'Injected restore commit failure.',
+    }]);
+    let injectedFailure = true;
     let restoreRejected = false;
     try {
       await backupModule.restoreFullBackupData(
@@ -692,7 +697,7 @@ try {
     } catch {
       restoreRejected = true;
     } finally {
-      sqliteDb.prepare = originalPrepare;
+      await barrierModule.remoteKnowledgeStoreInvoke('sqliteDisarmStatementFailure', []);
     }
     if (!restoreRejected || !injectedFailure) {
       throw new Error('SQLite transaction abort did not reject the restore.');

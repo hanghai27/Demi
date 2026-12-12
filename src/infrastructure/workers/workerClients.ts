@@ -1,5 +1,9 @@
 import { normalizeConversationHistory } from './../../engines/llm/modelCatalog.ts';
 import {
+  registerKnowledgeRemoteTransport,
+  serializeRpcArgs,
+} from './../database/generationIndexing.ts';
+import {
   createAbortError,
   formatErrorMessage,
   type UnknownRecord,
@@ -686,3 +690,282 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged }: LLMCl
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// Dedicated SQLite worker client.
+//
+// The knowledge store lives inside knowledgeSearch.worker.ts (OPFS SAH pool
+// VFS requires createSyncAccessHandle, which only exists in workers). This
+// client spawns a dedicated instance of that worker and proxies every storage
+// call as {type:'db-invoke'|'db-store-invoke'|'db-stream-*'} messages. It is
+// registered as the remote transport consumed by generationIndexing.ts on the
+// browser main thread; Node/jsdom never reach this code path.
+// ---------------------------------------------------------------------------
+
+type RpcCallback = (...callbackArgs: unknown[]) => void;
+
+interface DbInvokePending {
+  resolve: (value: unknown) => void;
+  reject: (reason: unknown) => void;
+  callbacks: RpcCallback[];
+}
+
+interface DbStreamReadPending {
+  resolve: (message: UnknownRecord) => void;
+  reject: (reason: unknown) => void;
+}
+
+interface DbStreamState {
+  callbacks: RpcCallback[];
+  controller: ReadableStreamDefaultController<unknown> | null;
+  openError: Error | null;
+  done: boolean;
+}
+
+function rebuildRpcError(payload: unknown): Error {
+  const record = (payload && typeof payload === 'object' ? payload : {}) as UnknownRecord;
+  const error = new Error(typeof record.message === 'string' ? record.message : 'Worker báo lỗi không xác định.') as Error & { code?: string };
+  if (typeof record.name === 'string' && record.name) error.name = record.name;
+  if (typeof record.code === 'string' && record.code) error.code = record.code;
+  return error;
+}
+
+export function createKnowledgeDbClient() {
+  let worker: Worker | null = null;
+  let nextRequestId = 0;
+  let nextStreamId = 0;
+  const pendingInvokes = new Map<number, DbInvokePending>();
+  const streams = new Map<number, DbStreamState>();
+  const pendingStreamReads = new Map<number, DbStreamReadPending>();
+
+  function settleInvokeError(error: unknown) {
+    for (const [requestId, entry] of pendingInvokes) {
+      pendingInvokes.delete(requestId);
+      entry.reject(error);
+    }
+    for (const [streamId, state] of streams) {
+      streams.delete(streamId);
+      state.controller?.error(error);
+    }
+    for (const [streamId, entry] of pendingStreamReads) {
+      pendingStreamReads.delete(streamId);
+      entry.reject(error);
+    }
+  }
+
+  function ensureWorker() {
+    if (worker) return worker;
+    if (typeof Worker === 'undefined') {
+      throw new Error('Trình duyệt không hỗ trợ Web Worker.');
+    }
+    const created = new Worker(
+      new URL('./knowledgeSearch.worker.ts', import.meta.url),
+      { type: 'module', name: 'demi-knowledge-db' }
+    );
+    worker = created;
+    created.addEventListener('message', (event) => {
+      const message = (event.data || {}) as UnknownRecord;
+      const requestId = typeof message.requestId === 'number' ? message.requestId : null;
+      const streamId = typeof message.streamId === 'number' ? message.streamId : null;
+
+      // Progress/callback forwarding from the worker.
+      if (typeof message.cb === 'number') {
+        const targetId = requestId ?? streamId;
+        if (targetId === null) return;
+        const callbacks = requestId !== null
+          ? pendingInvokes.get(requestId)?.callbacks
+          : streams.get(streamId as number)?.callbacks;
+        const callback = callbacks?.[message.cb as number];
+        if (callback) {
+          try {
+            callback(message.data);
+          } catch {
+            // Progress callback failures must not break the RPC channel.
+          }
+        }
+        return;
+      }
+
+      if (streamId !== null) {
+        const state = streams.get(streamId);
+        const readEntry = pendingStreamReads.get(streamId);
+        if (message.error !== undefined) {
+          const error = rebuildRpcError(message.error);
+          if (readEntry) {
+            pendingStreamReads.delete(streamId);
+            readEntry.reject(error);
+          }
+          if (state) {
+            streams.delete(streamId);
+            state.controller?.error(error);
+          }
+          return;
+        }
+        if (message.ready === true) {
+          if (readEntry) {
+            pendingStreamReads.delete(streamId);
+            readEntry.resolve(message);
+          }
+          return;
+        }
+        if (message.done === true) {
+          if (readEntry) {
+            pendingStreamReads.delete(streamId);
+            readEntry.resolve(message);
+          }
+          if (state && !state.done) {
+            state.done = true;
+            state.controller?.close();
+          }
+          return;
+        }
+        if ('chunk' in message) {
+          if (readEntry) {
+            pendingStreamReads.delete(streamId);
+            readEntry.resolve(message);
+          }
+          return;
+        }
+        return;
+      }
+
+      if (requestId === null) return;
+      const entry = pendingInvokes.get(requestId);
+      if (!entry) return;
+      pendingInvokes.delete(requestId);
+      if (message.error !== undefined) {
+        entry.reject(rebuildRpcError(message.error));
+      } else {
+        entry.resolve(message.result);
+      }
+    });
+    const failWorker = (message: string) => {
+      worker = null;
+      settleInvokeError(new Error(message));
+    };
+    created.addEventListener('error', (event) => failWorker(event.message || 'Worker kho kiến thức gặp lỗi.'));
+    created.addEventListener('messageerror', () => failWorker('Không thể giải mã phản hồi từ Worker kho kiến thức.'));
+    return created;
+  }
+
+  function invokeRequest(
+    payload: UnknownRecord,
+    callbacks: RpcCallback[],
+  ): Promise<unknown> {
+    const activeWorker = ensureWorker();
+    const requestId = ++nextRequestId;
+    return new Promise((resolve, reject) => {
+      pendingInvokes.set(requestId, { resolve, reject, callbacks });
+      try {
+        activeWorker.postMessage({ requestId, ...payload });
+      } catch (error) {
+        pendingInvokes.delete(requestId);
+        reject(error);
+      }
+    });
+  }
+
+  function invoke(module: string, fn: string, args: unknown[]): Promise<unknown> {
+    const { payload, callbacks } = serializeRpcArgs(args);
+    return invokeRequest(
+      { type: 'db-invoke', module, fn, args: payload },
+      callbacks as RpcCallback[],
+    );
+  }
+
+  function invokeStore(fn: string, args: unknown[]): Promise<unknown> {
+    const { payload, callbacks } = serializeRpcArgs(args);
+    return invokeRequest(
+      { type: 'db-store-invoke', fn, args: payload },
+      callbacks as RpcCallback[],
+    );
+  }
+
+  function requestStreamMessage(streamId: number, payload: UnknownRecord): Promise<UnknownRecord> {
+    const activeWorker = ensureWorker();
+    return new Promise((resolve, reject) => {
+      pendingStreamReads.set(streamId, { resolve, reject });
+      try {
+        activeWorker.postMessage({ streamId, ...payload });
+      } catch (error) {
+        pendingStreamReads.delete(streamId);
+        reject(error);
+      }
+    });
+  }
+
+  function requestStreamNext(streamId: number): Promise<UnknownRecord> {
+    return requestStreamMessage(streamId, { type: 'db-stream-next' });
+  }
+
+  function openStream(module: string, fn: string, args: unknown[]): ReadableStream {
+    const { payload, callbacks } = serializeRpcArgs(args);
+    const streamId = ++nextStreamId;
+    const state: DbStreamState = { callbacks: callbacks as RpcCallback[], controller: null, openError: null, done: false };
+    streams.set(streamId, state);
+    const activeWorker = ensureWorker();
+
+    const cleanup = () => {
+      streams.delete(streamId);
+      pendingStreamReads.delete(streamId);
+    };
+
+    return new ReadableStream({
+      async start(controller) {
+        state.controller = controller;
+        try {
+          await requestStreamMessage(streamId, {
+            type: 'db-stream-open',
+            module,
+            fn,
+            args: payload,
+          });
+        } catch (error) {
+          cleanup();
+          controller.error(error);
+        }
+      },
+      async pull(controller) {
+        if (state.done) {
+          controller.close();
+          return;
+        }
+        try {
+          const message = await requestStreamNext(streamId);
+          if (message.done === true) {
+            state.done = true;
+            controller.close();
+            return;
+          }
+          controller.enqueue(message.chunk);
+        } catch (error) {
+          cleanup();
+          controller.error(error);
+        }
+      },
+      cancel() {
+        cleanup();
+        try {
+          activeWorker.postMessage({ type: 'db-stream-cancel', streamId });
+        } catch {
+          // Worker already gone; nothing to cancel.
+        }
+      },
+    });
+  }
+
+  return { invoke, invokeStore, openStream };
+}
+
+const knowledgeDbClient = createKnowledgeDbClient();
+
+registerKnowledgeRemoteTransport({
+  call: (request) => request.store
+    ? knowledgeDbClient.invokeStore(request.fn, request.args)
+    : knowledgeDbClient.invoke(request.module || 'knowledgeDatabase', request.fn, request.args),
+  openStream: (request) => knowledgeDbClient.openStream(
+    request.module || 'knowledgeBackup',
+    request.fn,
+    request.args,
+  ),
+});

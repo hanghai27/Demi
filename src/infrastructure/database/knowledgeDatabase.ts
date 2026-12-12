@@ -11,6 +11,12 @@ import { getOfflineVectorKeys } from './../../engines/retrieval/embeddingEngine.
 import {
   initSqliteKnowledgeDb,
   closeSqliteKnowledgeDb,
+  isRemoteKnowledgeStore,
+  remoteKnowledgeInvoke,
+  remoteKnowledgeStoreInvoke,
+  acquireLegacyKnowledgeWriteBarrier,
+  renewLegacyKnowledgeWriteBarrier,
+  releaseLegacyKnowledgeWriteBarrier,
   putKnowledgeRecordsSqlite,
   enableGenerationCutoverSqlite,
   switchActiveGenerationSqlite,
@@ -52,6 +58,7 @@ import type {
   GenerationKnowledgeRecord,
   HybridSearchOptions,
   SqliteDatabase,
+  WriteBarrierToken,
 } from './generationIndexing.ts';
 
 const KNOWLEDGE_BATCH_SIZE = 250;
@@ -190,6 +197,12 @@ function emitGenerationBroadcast(message: GenerationMessage) {
  * store opener: callers share one handle and init failures reset it.
  */
 export function openKnowledgeDatabase(): Promise<SqliteDatabase> {
+  if (isRemoteKnowledgeStore()) {
+    // Remote mode: the worker owns the real SqliteDatabase handle which cannot
+    // cross postMessage. Ping the store and return an opaque token; callers
+    // only await this for readiness.
+    return remoteKnowledgeStoreInvoke('sqliteEnsureActiveGeneration', []);
+  }
   if (!databasePromise) {
     databasePromise = resolveSqliteKnowledgeDb().then((db) => {
       sqliteEnsureActiveGeneration(db);
@@ -258,6 +271,16 @@ export async function putKnowledgeRecords(records: KnowledgeRecord[], {
   }) => void | Promise<void>;
   prenormalized?: boolean;
 } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('putKnowledgeRecords', [records, {
+      source,
+      batchSize,
+      conflictPolicy,
+      respectVerified,
+      onProgress,
+      prenormalized,
+    }]);
+  }
   if (!Array.isArray(records)) {
     throw new TypeError('Danh sách kiến thức phải là một mảng.');
   }
@@ -308,6 +331,13 @@ export async function getKnowledgeRecordsByIds(ids: string[], {
   expectedGenerationId?: string | null;
   expectedPointerRevision?: number | null;
 } = {}): Promise<GenerationKnowledgeRecord[]> {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('getKnowledgeRecordsByIds', [ids, {
+      source,
+      expectedGenerationId,
+      expectedPointerRevision,
+    }]);
+  }
   assertKnowledgeSource(source);
   if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !id.trim())) {
     throw new TypeError('Danh sách ID kiến thức không hợp lệ.');
@@ -319,6 +349,9 @@ export async function getKnowledgeRecordsByIds(ids: string[], {
 }
 
 export async function getKnowledgeMetadata(key: string) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('getKnowledgeMetadata', [key]);
+  }
   if (typeof key !== 'string' || !key.trim()) {
     throw new TypeError('Khóa metadata không hợp lệ.');
   }
@@ -335,6 +368,9 @@ export async function getKnowledgeMetadata(key: string) {
 }
 
 export async function setKnowledgeMetadata(key: string, value: unknown) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('setKnowledgeMetadata', [key, value]);
+  }
   if (typeof key !== 'string' || !key.trim()) {
     throw new TypeError('Khóa metadata không hợp lệ.');
   }
@@ -348,6 +384,9 @@ export async function setKnowledgeMetadata(key: string, value: unknown) {
 }
 
 export async function putKnowledgeRecord(record: KnowledgeRecord, { source = 'learned' }: { source?: string } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('putKnowledgeRecord', [record, { source }]);
+  }
   const normalized = normalizeKnowledgeRecord(record, source);
   // [SQLITE] Primary single-record write; sqlite fns self-ensure the active generation.
   const sqliteDb = await resolveSqliteKnowledgeDb();
@@ -355,6 +394,9 @@ export async function putKnowledgeRecord(record: KnowledgeRecord, { source = 'le
 }
 
 export async function getKnowledgeVersions(recordId: string, { source = 'learned' }: { source?: string } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('getKnowledgeVersions', [recordId, { source }]);
+  }
   if (typeof recordId !== 'string' || !recordId.trim()) {
     throw new TypeError('ID kiến thức cần xem phiên bản không hợp lệ.');
   }
@@ -374,6 +416,9 @@ export async function getKnowledgeVersionPage({
   expectedGenerationId?: string | null;
   expectedPointerRevision?: number | null;
 } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('getKnowledgeVersionPage', [{ afterKey, limit, expectedGenerationId, expectedPointerRevision }]);
+  }
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
     (afterKey !== null && (!Array.isArray(afterKey) || afterKey.length !== 3 ||
       afterKey.some((part) => typeof part !== 'string')))) {
@@ -384,6 +429,9 @@ export async function getKnowledgeVersionPage({
 }
 
 export async function getKnowledgeReviewProposals({ status = 'pending_review' }: { status?: string } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('getKnowledgeReviewProposals', [{ status }]);
+  }
   const sqliteTarget = await resolveSqliteReadDb();
   return sqliteGetReviewProposals(sqliteTarget.db, sqliteTarget.generationId, { status });
 }
@@ -399,6 +447,9 @@ export async function getKnowledgeReviewPage({
   expectedGenerationId?: string | null;
   expectedPointerRevision?: number | null;
 } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('getKnowledgeReviewPage', [{ afterId, limit, expectedGenerationId, expectedPointerRevision }]);
+  }
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
     (afterId !== null && typeof afterId !== 'string')) {
     throw new RangeError('Trang đề xuất rà soát không hợp lệ.');
@@ -411,6 +462,9 @@ export async function getKnowledgeReviewPage({
  * @param {{ versions?: Record<string, unknown>[], reviews?: Record<string, unknown>[] }} [history]
  */
 export async function mergeKnowledgeHistory({ versions = [], reviews = [] }: { versions?: Record<string, unknown>[]; reviews?: Record<string, unknown>[] } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('mergeKnowledgeHistory', [{ versions, reviews }]);
+  }
   if (!hasValidKnowledgeHistoryEntries(versions, reviews)) {
     throw new TypeError('Lịch sử kiến thức trong backup không hợp lệ.');
   }
@@ -444,6 +498,9 @@ export async function createKnowledgeReviewProposal({
   proposedRecord: KnowledgeRecord;
   similarity?: number | null;
 }) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('createKnowledgeReviewProposal', [{ recordId, source, proposedRecord, similarity }]);
+  }
   if (typeof recordId !== 'string' || !recordId.trim()) {
     throw new TypeError('ID kiến thức cần rà soát không hợp lệ.');
   }
@@ -462,6 +519,9 @@ export async function createKnowledgeReviewProposal({
  * >}
  */
 export async function resolveKnowledgeReviewProposal(proposalId: string, decision: string) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('resolveKnowledgeReviewProposal', [proposalId, decision]);
+  }
   if (typeof proposalId !== 'string' || !proposalId.trim() ||
     !['accept', 'reject'].includes(decision)) {
     throw new TypeError('Quyết định rà soát kiến thức không hợp lệ.');
@@ -472,6 +532,9 @@ export async function resolveKnowledgeReviewProposal(proposalId: string, decisio
 }
 
 export async function deleteKnowledgeRecord(id: string, { source = 'learned' }: { source?: string } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('deleteKnowledgeRecord', [id, { source }]);
+  }
   if (typeof id !== 'string' || !id.trim()) {
     throw new TypeError('ID kiến thức cần xóa không hợp lệ.');
   }
@@ -482,6 +545,9 @@ export async function deleteKnowledgeRecord(id: string, { source = 'learned' }: 
 }
 
 export async function replaceKnowledgeSource(source: string, records: unknown[]) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('replaceKnowledgeSource', [source, records]);
+  }
   assertKnowledgeSource(source);
   if (!Array.isArray(records)) {
     throw new TypeError('Danh sách kiến thức phải là một mảng.');
@@ -500,6 +566,9 @@ export async function replaceKnowledgeSource(source: string, records: unknown[])
 }
 
 export async function replaceKnowledgePack(packId: string, records: unknown[]) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('replaceKnowledgePack', [packId, records]);
+  }
   if (typeof packId !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,100}$/i.test(packId)) {
     throw new Error('Mã gói kiến thức không hợp lệ.');
   }
@@ -522,6 +591,9 @@ export async function replaceKnowledgePack(packId: string, records: unknown[]) {
 }
 
 export async function removeKnowledgePack(packId: string) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('removeKnowledgePack', [packId]);
+  }
   if (typeof packId !== 'string' || !packId.trim()) return false;
   // [SQLITE] Primary pack removal; sqlite fns self-ensure the active generation.
   const sqliteDb = await resolveSqliteKnowledgeDb();
@@ -544,6 +616,14 @@ export async function searchKnowledgeCandidates(query: string, options: {
     maxIndexedTerms = 6,
     source = null,
   } = options;
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('searchKnowledgeCandidates', [query, {
+      limitPerTerm,
+      maxCandidates,
+      maxIndexedTerms,
+      source,
+    }]);
+  }
   const normalizedQuery = normalizeText(query);
   if (!normalizedQuery) return [];
   if (source !== null) assertKnowledgeSource(source);
@@ -578,6 +658,14 @@ export async function searchPretrainedKnowledgeVectors(query: string, {
   candidateLimit?: number;
   minScore?: number;
 } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('searchPretrainedKnowledgeVectors', [query, {
+      source,
+      limit,
+      candidateLimit,
+      minScore,
+    }]);
+  }
   if (typeof query !== 'string' || !query.trim()) return null;
   if (source !== null) assertKnowledgeSource(source);
   if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
@@ -613,6 +701,14 @@ export async function searchKnowledgeVectors(query: string, {
   candidateLimit?: number;
   minScore?: number;
 } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('searchKnowledgeVectors', [query, {
+      source,
+      limit,
+      candidateLimit,
+      minScore,
+    }]);
+  }
   if (typeof query !== 'string' || !query.trim()) return [];
   if (source !== null) assertKnowledgeSource(source);
   if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
@@ -639,6 +735,9 @@ export async function rebuildPretrainedEmbeddingIndex({
   batchSize?: number;
   onProgress?: ProgressCallback;
 } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('rebuildPretrainedEmbeddingIndex', [{ batchSize, onProgress }]);
+  }
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 128) {
     throw new RangeError('Kích thước lô embedding phải từ 1 đến 128.');
   }
@@ -654,6 +753,9 @@ export async function clearPretrainedEmbeddingIndex({
   batchSize?: number;
   onProgress?: ProgressCallback;
 } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('clearPretrainedEmbeddingIndex', [{ batchSize, onProgress }]);
+  }
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
     throw new RangeError('Kích thước lô xóa embedding phải từ 1 đến 1000.');
   }
@@ -666,6 +768,9 @@ export async function searchKnowledgeHybridCandidates(
   query: string,
   options: HybridSearchOptions = {},
 ): Promise<GenerationKnowledgeRecord[]> {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('searchKnowledgeHybridCandidates', [query, options]);
+  }
   // [SQLITE] Primary hybrid search when SQLite owns the active generation.
   const sqliteTarget = await resolveSqliteReadDb();
   return sqliteSearchHybridCandidates(sqliteTarget.db, sqliteTarget.generationId, query, options);
@@ -699,6 +804,17 @@ export async function getKnowledgePage({
   expectedGenerationId?: string | null;
   expectedPointerRevision?: number | null;
 } = {}): Promise<{ records: GenerationKnowledgeRecord[]; hasMore: boolean; nextCursor: string | null }> {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('getKnowledgePage', [{
+      source,
+      afterId,
+      limit,
+      query,
+      categoryId,
+      expectedGenerationId,
+      expectedPointerRevision,
+    }]);
+  }
   assertKnowledgeSource(source);
   if (afterId !== null && (typeof afterId !== 'string' || !afterId.trim())) {
     throw new TypeError('Con trỏ phân trang không hợp lệ.');
@@ -730,6 +846,9 @@ export async function listKnowledgeRecords({
   limit?: number;
   query?: string;
 } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('listKnowledgeRecords', [{ source, offset, limit, query }]);
+  }
   assertKnowledgeSource(source);
   if (!Number.isInteger(offset) || offset < 0 ||
     !Number.isInteger(limit) || limit < 1 || limit > 200) {
@@ -745,6 +864,9 @@ export async function listKnowledgeRecords({
  * @param {'bundled' | 'custom' | 'learned' | 'pack' | null} [source]
  */
 export async function countKnowledgeRecords(source: string | null = null) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('countKnowledgeRecords', [source]);
+  }
   if (source !== null) assertKnowledgeSource(source);
   // [SQLITE] Primary count when SQLite owns the active generation.
   const sqliteTarget = await resolveSqliteReadDb();
@@ -752,6 +874,11 @@ export async function countKnowledgeRecords(source: string | null = null) {
 }
 
 export async function getGenerationCutoverConfig(databaseArg: SqliteDatabase | null = null) {
+  if (isRemoteKnowledgeStore()) {
+    // A remote SqliteDatabase handle cannot cross postMessage; the worker
+    // resolves its own store when the argument is null.
+    return remoteKnowledgeInvoke('getGenerationCutoverConfig', [null]);
+  }
   // [SQLITE] Mirror the open-time bootstrap: ensure gen-initial exists so
   // status/config readers observe an initialized generation mode.
   const sqliteDb = databaseArg ?? await resolveSqliteKnowledgeDb();
@@ -775,6 +902,9 @@ export async function enableGenerationCutover({
   verifyChecksum?: boolean;
   onProgress?: ProgressCallback;
 } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('enableGenerationCutover', [{ generationId, verifyChecksum, onProgress }]);
+  }
   // [SQLITE] Bootstrap gen-initial on a fresh store so cutover always has an
   // active snapshot to clone, mirroring the retired open-time initialization.
   const sqliteDb = await resolveSqliteKnowledgeDb();
@@ -790,6 +920,9 @@ export async function enableGenerationCutover({
  * @param {string | null} [targetGenerationId]
  */
 export async function rollbackActiveGeneration(targetGenerationId: string | null = null) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('rollbackActiveGeneration', [targetGenerationId]);
+  }
   // [SQLITE] Primary rollback when SQLite owns the knowledge store.
   const sqliteDb = await resolveSqliteKnowledgeDb();
   const manifests = sqliteListGenerations(sqliteDb);
@@ -831,6 +964,9 @@ export async function rollbackActiveGeneration(targetGenerationId: string | null
 }
 
 export async function getGenerationCutoverStatus({ verifyChecksum = false }: { verifyChecksum?: boolean } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('getGenerationCutoverStatus', [{ verifyChecksum }]);
+  }
   // [SQLITE] Primary status when SQLite owns the knowledge store.
   const sqliteDb = await resolveSqliteKnowledgeDb();
   // [SQLITE] Mirror the IDB open-time bootstrap so a fresh store reports a
@@ -850,6 +986,9 @@ export async function getGenerationCutoverStatus({ verifyChecksum = false }: { v
 }
 
 export async function deleteKnowledgeDatabase() {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeInvoke('deleteKnowledgeDatabase', []);
+  }
   closeGenerationBroadcastListener();
   databasePromise = undefined;
   // [SQLITE] Purge the SQLite store when it is initialized, then drop the
@@ -1118,4 +1257,34 @@ export async function replaceAllLearnedKnowledge(entries: KnowledgeRecord[]) {
     throw new TypeError('Danh sách kiến thức đã học phải là một mảng.');
   }
   return replaceKnowledgeSource('learned', entries);
+}
+
+// ---- Legacy write barrier helpers (remote-aware) ----
+
+/**
+ * Acquires the cross-tab legacy write barrier. On the browser main thread the
+ * call is proxied to the SQLite worker; elsewhere it runs in-process.
+ */
+export async function acquireKnowledgeWriteBarrier({ leaseMs }: { leaseMs?: number } = {}) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeStoreInvoke('acquireLegacyKnowledgeWriteBarrier', [{ leaseMs }]);
+  }
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return acquireLegacyKnowledgeWriteBarrier(sqliteDb, { leaseMs });
+}
+
+export async function renewKnowledgeWriteBarrier(token: WriteBarrierToken) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeStoreInvoke('renewLegacyKnowledgeWriteBarrier', [token]);
+  }
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return renewLegacyKnowledgeWriteBarrier(sqliteDb, token);
+}
+
+export async function releaseKnowledgeWriteBarrier(token: WriteBarrierToken) {
+  if (isRemoteKnowledgeStore()) {
+    return remoteKnowledgeStoreInvoke('releaseLegacyKnowledgeWriteBarrier', [token]);
+  }
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return releaseLegacyKnowledgeWriteBarrier(sqliteDb, token);
 }

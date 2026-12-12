@@ -679,6 +679,7 @@ const SQLITE_LOOKUP_TABLES: Record<string, string> = Object.freeze({
 const SQLITE_SCHEMA_SQL = `
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
+PRAGMA busy_timeout=10000;
 CREATE TABLE IF NOT EXISTS knowledge_generations(
   generationId TEXT PRIMARY KEY,
   parentGenerationId TEXT,
@@ -789,14 +790,23 @@ const SQLITE_MEMORY_FILE_NAME = ':memory:';
  * [SQLITE] Lazily boots the SQLite WASM engine.
  * - Node.js / non-window runtimes (unit tests): `sqlite3.oo1.DB(':memory:')`
  *   on the WASM linear memory — no OPFS required.
- * - Browser: `OpfsSAHPoolDb` (opfs-sahpool VFS) for persistent on-disk storage.
- *   When OPFS is denied (Incognito tab, locked-down embedder) the error is
- *   caught and the engine transparently falls back to `:memory:` so the app
- *   keeps working with data held purely in RAM.
+ * - Browser (main thread or Dedicated Worker): `OpfsSAHPoolDb`
+ *   (opfs-sahpool VFS) for persistent on-disk storage. OPFS failures throw an
+ *   OPFS_UNAVAILABLE error — there is intentionally no silent :memory:
+ *   fallback in the browser because it would lose all data on reload.
+ * - Node.js / jsdom tests: `sqlite3.oo1.DB(':memory:')` on the WASM linear
+ *   memory — no OPFS required.
  * Returns null only when the WASM module itself cannot be instantiated.
  */
 export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
   if (!sqliteKnowledgePromise) {
+    // OPFS sync access handles exist only inside Dedicated Web Workers, so
+    // every real browser context (main thread or worker) must persist via
+    // OPFS or fail loudly — a silent :memory: fallback would lose all data
+    // on reload. Only Node.js and DOM-less test environments (jsdom has no
+    // Worker) may use the in-memory database.
+    const requireOpfs = isDedicatedWorkerScope() ||
+      (typeof window !== 'undefined' && typeof window.Worker === 'function');
     sqliteKnowledgePromise = (async () => {
       try {
         const sqlite3Init = (await import('@sqlite.org/sqlite-wasm')).default;
@@ -841,7 +851,7 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
           if (typeof MemoryDb !== 'function') return null;
           return openSchema(new MemoryDb(SQLITE_MEMORY_FILE_NAME, 'c'));
         };
-        if (typeof window === 'undefined') {
+        if (!requireOpfs) {
           return openMemoryDb();
         }
         try {
@@ -849,15 +859,23 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
             await sqlite3.installOpfsSAHPoolVfs({ initialCapacity: 8 });
           }
           const DbCtor = oo1.OpfsSAHPoolDb ?? oo1.OpfsDb;
-          if (typeof DbCtor !== 'function') return openMemoryDb();
+          if (typeof DbCtor !== 'function') {
+            throw new Error('OPFS SQLite VFS is unavailable in this browser.');
+          }
           return openSchema(new DbCtor(SQLITE_FILE_NAME));
         } catch (error) {
-          console.warn('Demi: OPFS SQLite không khả dụng; chuyển sang SQLite :memory:.', error);
-          return openMemoryDb();
+          const opfsError = new Error(
+            `OPFS SQLite không khả dụng: ${error instanceof Error ? error.message : String(error)}`
+          ) as Error & { code?: string };
+          opfsError.code = 'OPFS_UNAVAILABLE';
+          throw opfsError;
         }
       } catch (error) {
-        console.warn('Demi: SQLite WASM không khả dụng.', error);
         sqliteKnowledgePromise = null;
+        if ((error as { code?: string } | null)?.code === 'OPFS_UNAVAILABLE') {
+          throw error;
+        }
+        console.warn('Demi: SQLite WASM không khả dụng.', error);
         return null;
       }
     })();
@@ -4488,4 +4506,230 @@ export function sqliteListMetadataEntries(db: SqliteDatabase): SqliteMetadataEnt
     entries.push({ key: String(row.key), value });
   }
   return entries;
+}
+
+// ---------------------------------------------------------------------------
+// [SQLITE-REMOTE] Browser main-thread transport.
+//
+// OPFS sync access handles (createSyncAccessHandle) only exist inside Dedicated
+// Web Workers, so the SQLite store can only live in a worker on the web. On the
+// browser main thread every storage call is proxied over postMessage to the
+// dedicated knowledge worker hosted by knowledgeSearch.worker.ts. Node.js and
+// DOM-less test environments keep the in-process :memory: database.
+// ---------------------------------------------------------------------------
+
+export function isDedicatedWorkerScope(): boolean {
+  const ctor = (globalThis as { DedicatedWorkerGlobalScope?: new () => object })
+    .DedicatedWorkerGlobalScope;
+  return typeof ctor === 'function' && globalThis instanceof ctor;
+}
+
+export function isBrowserMainThread(): boolean {
+  return !isDedicatedWorkerScope() &&
+    typeof window !== 'undefined' &&
+    typeof window.Worker === 'function';
+}
+
+/**
+ * True when storage calls must be proxied to the dedicated SQLite worker.
+ * Workers (search/install workers) and Node tests always run the store
+ * in-process; only the browser main thread goes remote.
+ */
+export function isRemoteKnowledgeStore(): boolean {
+  return isBrowserMainThread();
+}
+
+export interface KnowledgeRemoteRequest {
+  /** Module namespace to dispatch on the worker: 'knowledgeDatabase' | 'knowledgeBackup'. */
+  module?: string;
+  /** When true the worker injects its own SqliteDatabase as first argument. */
+  store?: boolean;
+  fn: string;
+  args: unknown[];
+}
+
+export interface KnowledgeRemoteTransport {
+  call(request: KnowledgeRemoteRequest): Promise<unknown>;
+  openStream(request: KnowledgeRemoteRequest): ReadableStream;
+}
+
+let knowledgeRemoteTransport: KnowledgeRemoteTransport | null = null;
+
+export function registerKnowledgeRemoteTransport(transport: KnowledgeRemoteTransport | null) {
+  knowledgeRemoteTransport = transport;
+}
+
+function requireRemoteTransport(): KnowledgeRemoteTransport {
+  if (!knowledgeRemoteTransport) {
+    throw new Error(
+      'Kho kiến thức từ xa chưa được khởi tạo. Hãy tải workerClients trước khi dùng kho kiến thức.'
+    );
+  }
+  return knowledgeRemoteTransport;
+}
+
+/**
+ * Invokes an exported storage function on the dedicated worker.
+ * Typed as Promise<never> so it can be returned from any async signature.
+ */
+export function remoteKnowledgeInvoke(
+  fn: string,
+  args: unknown[] = [],
+  module = 'knowledgeDatabase',
+): Promise<never> {
+  if (!isRemoteKnowledgeStore()) {
+    return Promise.reject(new Error('remoteKnowledgeInvoke chỉ dùng trên main thread trình duyệt.'));
+  }
+  return requireRemoteTransport().call({ module, fn, args }) as Promise<never>;
+}
+
+/** Invokes a generationIndexing store function; the worker injects its db handle. */
+export function remoteKnowledgeStoreInvoke(fn: string, args: unknown[] = []): Promise<never> {
+  if (!isRemoteKnowledgeStore()) {
+    return Promise.reject(new Error('remoteKnowledgeStoreInvoke chỉ dùng trên main thread trình duyệt.'));
+  }
+  return requireRemoteTransport().call({ store: true, fn, args }) as Promise<never>;
+}
+
+/** Opens a pull-based ReadableStream backed by a worker-side stream. */
+export function remoteKnowledgeOpenStream(
+  fn: string,
+  args: unknown[] = [],
+  module = 'knowledgeBackup',
+): ReadableStream {
+  if (!isRemoteKnowledgeStore()) {
+    throw new Error('remoteKnowledgeOpenStream chỉ dùng trên main thread trình duyệt.');
+  }
+  return requireRemoteTransport().openStream({ module, fn, args });
+}
+
+// ---------------------------------------------------------------------------
+// RPC argument (de)serialization: function values cannot cross postMessage,
+// so callbacks are extracted and re-injected on the worker side.
+// ---------------------------------------------------------------------------
+
+const RPC_CALLBACK_TAG = '__demiRpcCallback__';
+
+interface RpcCallbackMarker {
+  [RPC_CALLBACK_TAG]: number;
+}
+
+function isPlainRpcObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Deep-copies args for postMessage: functions become {__demiRpcCallback__: n}
+ * markers and are returned separately in traversal order.
+ */
+export function serializeRpcArgs(args: unknown[]): { payload: unknown[]; callbacks: unknown[] } {
+  const callbacks: unknown[] = [];
+  const seen = new WeakSet<object>();
+  const walk = (value: unknown, depth: number): unknown => {
+    if (typeof value === 'function') {
+      const index = callbacks.length;
+      callbacks.push(value);
+      return { [RPC_CALLBACK_TAG]: index } satisfies RpcCallbackMarker;
+    }
+    if (value === null || typeof value !== 'object') return value;
+    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return value;
+    if (depth > 24) throw new TypeError('Tham số RPC vượt quá độ sâu cho phép.');
+    if (seen.has(value)) throw new TypeError('Tham số RPC chứa tham chiếu vòng.');
+    seen.add(value);
+    if (Array.isArray(value)) {
+      return value.map((item) => walk(item, depth + 1));
+    }
+    if (!isPlainRpcObject(value)) return value;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      out[key] = walk((value as Record<string, unknown>)[key], depth + 1);
+    }
+    return out;
+  };
+  return { payload: args.map((arg) => walk(arg, 0)), callbacks };
+}
+
+/** Rebuilds args on the worker: markers become progress-forwarding callbacks. */
+export function deserializeRpcArgs(
+  payload: unknown[],
+  makeCallback: (index: number) => (...callbackArgs: unknown[]) => void,
+): unknown[] {
+  const walk = (value: unknown, depth: number): unknown => {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) {
+      if (depth > 24) return value;
+      return value.map((item) => walk(item, depth + 1));
+    }
+    if (!isPlainRpcObject(value)) return value;
+    const marker = (value as Record<string, unknown>)[RPC_CALLBACK_TAG];
+    if (typeof marker === 'number' && Object.keys(value).length === 1) {
+      return makeCallback(marker);
+    }
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      out[key] = walk((value as Record<string, unknown>)[key], depth + 1);
+    }
+    return out;
+  };
+  return payload.map((arg) => walk(arg, 0));
+}
+
+// ---------------------------------------------------------------------------
+// [SQLITE-TESTHOOK] Statement-failure injection used by browser storage tests.
+// The DB lives in a worker, so tests cannot monkeypatch db.prepare directly;
+// they arm/disarm this hook over the store RPC channel instead.
+// ---------------------------------------------------------------------------
+
+interface SqliteFailurePatch {
+  originalPrepare: SqliteDatabase['prepare'] | null;
+  pattern: RegExp | null;
+  remaining: number;
+  message: string;
+}
+
+const sqliteFailurePatch: SqliteFailurePatch = {
+  originalPrepare: null,
+  pattern: null,
+  remaining: 0,
+  message: '',
+};
+
+/** Arms a one-shot/per-pattern prepare() failure injector on the open DB. */
+export function sqliteArmStatementFailure(
+  db: SqliteDatabase,
+  { pattern, times = 1, message = 'Injected statement failure.' }: {
+    pattern: string;
+    times?: number;
+    message?: string;
+  },
+): boolean {
+  if (sqliteFailurePatch.originalPrepare) return false;
+  const regex = new RegExp(pattern, 'i');
+  const original = db.prepare.bind(db);
+  sqliteFailurePatch.originalPrepare = original;
+  sqliteFailurePatch.pattern = regex;
+  sqliteFailurePatch.remaining = Math.max(1, Math.floor(times));
+  sqliteFailurePatch.message = message;
+  db.prepare = (sql: string) => {
+    if (sqliteFailurePatch.pattern && sqliteFailurePatch.remaining > 0 &&
+      regex.test(sql)) {
+      sqliteFailurePatch.remaining -= 1;
+      throw new Error(sqliteFailurePatch.message);
+    }
+    return original(sql);
+  };
+  return true;
+}
+
+/** Restores the original prepare() implementation. */
+export function sqliteDisarmStatementFailure(db: SqliteDatabase): boolean {
+  if (!sqliteFailurePatch.originalPrepare) return false;
+  db.prepare = sqliteFailurePatch.originalPrepare;
+  sqliteFailurePatch.originalPrepare = null;
+  sqliteFailurePatch.pattern = null;
+  sqliteFailurePatch.remaining = 0;
+  sqliteFailurePatch.message = '';
+  return true;
 }
