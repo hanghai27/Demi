@@ -1,0 +1,1085 @@
+export type UnknownRecord = Record<string, unknown>;
+
+function asUnknownRecord(value: unknown): UnknownRecord | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as UnknownRecord
+    : null;
+}
+
+interface WasmTextNormalizer {
+  normalizeText: (value: string) => string;
+  normalizeSearchText: (value: string) => string;
+  rankLexicalCandidates?: (recordsJson: string, queryTokensJson: string, normalizedQuery: string, source: string | null, maxCandidates: number) => string;
+  extractKeywords?: (value: string) => string[];
+  normalizeRecordKeywords?: (keywordSourcesJson: string, fallbackText: string, maxItems: number, maxLength: number, truncateLong: boolean) => string;
+  areQuestionsEquivalent?: (left: string | null, right: string | null) => boolean;
+  computeTextDiff?: (beforeText: string, afterText: string) => string;
+}
+
+let wasmTextNormalizer: WasmTextNormalizer | null = null;
+
+/**
+ * Install the verified Rust/WASM text normalizers. Passing null restores the
+ * legacy JavaScript implementation, which remains the safe fallback.
+ */
+export function installWasmTextNormalizer(normalizer: WasmTextNormalizer | null) {
+  if (normalizer === null) {
+    wasmTextNormalizer = null;
+    return;
+  }
+  if (
+    typeof normalizer.normalizeText !== 'function' ||
+    typeof normalizer.normalizeSearchText !== 'function'
+  ) {
+    throw new TypeError('Demi WASM normalizer không tương thích.');
+  }
+  wasmTextNormalizer = normalizer;
+}
+
+function warnWasmFallback(scope: string, error: unknown) {
+  console.warn(`Demi: Rust/WASM ${scope} thất bại; dùng bộ xử lý JavaScript an toàn.`, error);
+}
+
+export function normalizeText(text: unknown): string {
+  if (typeof text !== 'string') return '';
+  if (wasmTextNormalizer) return wasmTextNormalizer.normalizeText(text);
+  return text
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[\p{P}\p{S}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeSearchText(text: unknown): string {
+  if (typeof text !== 'string') return '';
+  if (wasmTextNormalizer) return wasmTextNormalizer.normalizeSearchText(text);
+  return normalizeText(text)
+    .normalize('NFD')
+    .replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
+    .normalize('NFC');
+}
+
+export function extractKeywords(text: unknown): string[] {
+  if (wasmTextNormalizer?.extractKeywords) {
+    try {
+      const keywords = wasmTextNormalizer.extractKeywords(text as string);
+      if (Array.isArray(keywords) && keywords.every((item) => typeof item === 'string')) {
+        return [...new Set(keywords)];
+      }
+    } catch (error) {
+      warnWasmFallback('extractKeywords', error);
+    }
+  }
+  const value = normalizeText(text);
+  if (!value) return [];
+  return [...new Set(value.match(/[\p{L}\p{M}\p{N}]+/gu) || [])];
+}
+
+export function uniqueTrimmedStrings(values: unknown, maxItems = Infinity): string[] {
+  if (!Array.isArray(values)) return [];
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+    if (result.length >= maxItems) break;
+  }
+  return result;
+}
+
+/**
+ * @param {unknown} keywordSources
+ * @param {{ fallbackText?: string, maxItems?: number, maxLength?: number, truncateLong?: boolean }} [options]
+ */
+export function normalizeRecordKeywords(
+  keywordSources: unknown[] = [],
+  {
+    fallbackText = '',
+    maxItems = KNOWLEDGE_RECORD_LIMITS.maxKeywordsPerEntry,
+    maxLength = KNOWLEDGE_RECORD_LIMITS.maxKeywordLength,
+    truncateLong = false,
+  } = {},
+) {
+  if (wasmTextNormalizer?.normalizeRecordKeywords && Array.isArray(keywordSources)) {
+    try {
+      const keywords = JSON.parse(wasmTextNormalizer.normalizeRecordKeywords(
+        JSON.stringify(keywordSources),
+        typeof fallbackText === 'string' ? fallbackText : '',
+        maxItems,
+        maxLength,
+        Boolean(truncateLong),
+      )) as unknown;
+      if (Array.isArray(keywords) && keywords.every((item) => typeof item === 'string')) {
+        return [...new Set(keywords as string[])];
+      }
+    } catch (error) {
+      warnWasmFallback('normalizeRecordKeywords', error);
+    }
+  }
+  const result: string[] = [];
+  const seenLower = new Set<string>();
+  const tryAdd = (rawValue: unknown) => {
+    if (result.length >= maxItems || typeof rawValue !== 'string') return;
+    let trimmed = rawValue.trim();
+    if (!trimmed) return;
+    if (trimmed.length > maxLength) {
+      if (!truncateLong) return;
+      trimmed = sliceTextHeadSafe(trimmed, maxLength).trim();
+      if (!trimmed) return;
+    }
+    const dedupeKey = trimmed.normalize('NFC').toLowerCase();
+    if (seenLower.has(dedupeKey)) return;
+    seenLower.add(dedupeKey);
+    result.push(trimmed);
+  };
+
+  if (Array.isArray(keywordSources)) {
+    for (const item of keywordSources) {
+      tryAdd(item);
+      if (result.length >= maxItems) break;
+    }
+  }
+
+  if (result.length === 0 && typeof fallbackText === 'string' && fallbackText.trim()) {
+    for (const token of extractKeywords(fallbackText)) {
+      tryAdd(token);
+      if (result.length >= maxItems) break;
+    }
+    if (result.length === 0) {
+      const bounded = sliceTextHeadSafe(fallbackText.trim(), maxLength).trim();
+      tryAdd(bounded);
+    }
+  }
+
+  return result;
+}
+
+export function areQuestionsEquivalent(left: unknown, right: unknown) {
+  const wasmCompatible = (value: unknown) => value == null || typeof value === 'string';
+  if (
+    wasmTextNormalizer?.areQuestionsEquivalent &&
+    wasmCompatible(left) && wasmCompatible(right)
+  ) {
+    try {
+      return wasmTextNormalizer.areQuestionsEquivalent(
+        typeof left === 'string' ? left : null,
+        typeof right === 'string' ? right : null,
+      ) === true;
+    } catch (error) {
+      warnWasmFallback('areQuestionsEquivalent', error);
+    }
+  }
+  const normLeft = normalizeText(left);
+  const normRight = normalizeText(right);
+  if (normLeft || normRight) return normLeft === normRight;
+  return String(left ?? '').trim() === String(right ?? '').trim();
+}
+
+export function getRecordDisplayQuestion(record: UnknownRecord | null | undefined): string {
+  if (!record || typeof record !== 'object') return '';
+  const keywords = Array.isArray(record.keywords)
+    ? record.keywords
+        .filter((word): word is string => typeof word === 'string' && Boolean(word.trim()))
+        .map((word) => word.trim())
+    : [];
+  const rawQuestion = typeof record.question === 'string' ? record.question.trim() : '';
+  if (rawQuestion) {
+    // Heal records whose stored question was previously synthesized by joining all keywords.
+    if (keywords.length > 1 && rawQuestion === keywords.join(' ')) {
+      return keywords[0];
+    }
+    return rawQuestion;
+  }
+  const rawTitle = typeof record.title === 'string' ? record.title.trim() : '';
+  if (rawTitle) return rawTitle;
+  return keywords[0] || '';
+}
+
+export function sliceTextHeadSafe(text: unknown, maxLength: number): string {
+  if (typeof text !== 'string' || maxLength <= 0) return '';
+  if (text.length <= maxLength) {
+    return typeof text.toWellFormed === 'function' ? text.toWellFormed() : text;
+  }
+  let sliced = text.slice(0, maxLength);
+  if (sliced.length > 0) {
+    const lastCode = sliced.charCodeAt(sliced.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      sliced = sliced.slice(0, -1);
+    }
+  }
+  return typeof sliced.toWellFormed === 'function' ? sliced.toWellFormed() : sliced;
+}
+
+export function sliceTextTailSafe(text: unknown, maxLength: number): string {
+  if (typeof text !== 'string' || maxLength <= 0) return '';
+  if (text.length <= maxLength) {
+    return typeof text.toWellFormed === 'function' ? text.toWellFormed() : text;
+  }
+  let sliced = text.slice(-maxLength);
+  if (sliced.length > 0) {
+    const firstCode = sliced.charCodeAt(0);
+    if (firstCode >= 0xdc00 && firstCode <= 0xdfff) {
+      sliced = sliced.slice(1);
+    }
+  }
+  return typeof sliced.toWellFormed === 'function' ? sliced.toWellFormed() : sliced;
+}
+
+export function getSurrogateSafeSliceIndex(text: unknown, index: number): number {
+  if (typeof text !== 'string' || index <= 0) return 0;
+  if (index >= text.length) return text.length;
+  const prevCode = text.charCodeAt(index - 1);
+  if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+    return index + 1;
+  }
+  return index;
+}
+
+export function createKnowledgeSignature(data: unknown): string {
+  const record = asUnknownRecord(data);
+  const qaData = Array.isArray(record?.qaData) ? record.qaData : [];
+  const suggestedQuestions = Array.isArray(record?.suggestedQuestions) ? record.suggestedQuestions : [];
+  if (qaData.length <= 100 && suggestedQuestions.length <= 50) {
+    return JSON.stringify(data);
+  }
+  const firstQa = qaData[0];
+  const midQa = qaData[Math.floor(qaData.length / 2)];
+  const lastQa = qaData[qaData.length - 1];
+  const firstSuggested = suggestedQuestions[0];
+  const lastSuggested = suggestedQuestions[suggestedQuestions.length - 1];
+  return JSON.stringify({
+    version: record?.version ?? record?.schemaVersion ?? null,
+    qaLength: qaData.length,
+    suggestedLength: suggestedQuestions.length,
+    qaSamples: [firstQa, midQa, lastQa].map((item) => ({
+      id: item?.id ?? null,
+      question: item?.question ?? null,
+      answerLength: typeof item?.answer === 'string' ? item.answer.length : 0,
+    })),
+    suggestedSamples: [firstSuggested, lastSuggested].map((item) => item?.id ?? item?.question ?? null),
+  });
+}
+
+export function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeValue);
+  const record = asUnknownRecord(value);
+  if (!record) return value;
+  return Object.fromEntries(
+    Object.keys(record)
+      .filter((key) => key !== '__proto__')
+      .sort()
+      .map((key) => [key, canonicalizeValue(record[key])])
+  );
+}
+
+export function formatErrorMessage(error: unknown, fallback = 'Lỗi không xác định.'): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+export function formatLocaleCount(value: unknown, locale = 'vi-VN'): string {
+  const numeric = Number(value);
+  return (Number.isFinite(numeric) ? numeric : 0).toLocaleString(locale);
+}
+
+export function createAbortError(message = 'Thao tác đã bị hủy.'): Error {
+  const error = new Error(message);
+  error.name = 'AbortError';
+  return error;
+}
+
+export const KNOWLEDGE_SOURCES = Object.freeze(['bundled', 'custom', 'learned', 'pack']);
+const KNOWLEDGE_VERSION_STATUSES = Object.freeze(['active', 'superseded']);
+const KNOWLEDGE_REVIEW_STATUSES = Object.freeze(['pending_review', 'accepted', 'rejected', 'stale']);
+
+export const KNOWLEDGE_RECORD_LIMITS = Object.freeze({
+  maxEntries: 1000000,
+  maxKeywordsPerEntry: 30,
+  maxKeywordLength: 120,
+  maxQuestionLength: 500,
+  maxAnswerLength: 10000,
+});
+
+function isValidKnowledgeSource(source: unknown): source is string {
+  return typeof source === 'string' && KNOWLEDGE_SOURCES.includes(source);
+}
+
+export function assertValidKnowledgeSource(source: unknown, message = `Invalid knowledge source: ${source}.`): string {
+  if (!isValidKnowledgeSource(source)) {
+    throw new Error(message);
+  }
+  return source;
+}
+
+export function validateKnowledgeQuestionAndAnswer(entry: UnknownRecord | null | undefined): { valid: boolean; error?: string } {
+  if (!entry || typeof entry.question !== 'string' || !entry.question.trim()) {
+    return { valid: false, error: 'Câu hỏi không được để trống.' };
+  }
+  if (entry.question.trim().length > KNOWLEDGE_RECORD_LIMITS.maxQuestionLength) {
+    return { valid: false, error: `Câu hỏi tối đa ${KNOWLEDGE_RECORD_LIMITS.maxQuestionLength} ký tự.` };
+  }
+  if (typeof entry.answer !== 'string' || !entry.answer.trim()) {
+    return { valid: false, error: 'Câu trả lời không được để trống.' };
+  }
+  if (entry.answer.trim().length > KNOWLEDGE_RECORD_LIMITS.maxAnswerLength) {
+    return { valid: false, error: 'Câu trả lời tối đa 10.000 ký tự.' };
+  }
+  return { valid: true };
+}
+
+export function isValidVersionRecord(version: unknown): boolean {
+  const record = asUnknownRecord(version);
+  const content = asUnknownRecord(record?.content);
+  return Boolean(
+    record &&
+    isValidKnowledgeSource(record.source) &&
+    typeof record.recordId === 'string' && record.recordId.trim() &&
+    typeof record.versionId === 'string' && record.versionId.trim() &&
+    content &&
+    content.id === record.recordId &&
+    typeof content.question === 'string' &&
+    typeof content.answer === 'string' &&
+    typeof record.status === 'string' &&
+    (KNOWLEDGE_VERSION_STATUSES as readonly string[]).includes(record.status) &&
+    typeof record.createdAt === 'string' && !Number.isNaN(Date.parse(record.createdAt)) &&
+    typeof record.recordedAt === 'string' && !Number.isNaN(Date.parse(record.recordedAt))
+  );
+}
+
+export function isValidReviewProposal(proposal: unknown): boolean {
+  const record = asUnknownRecord(proposal);
+  const originalRecord = asUnknownRecord(record?.originalRecord);
+  const proposedRecord = asUnknownRecord(record?.proposedRecord);
+  return Boolean(
+    record &&
+    typeof record.proposalId === 'string' && record.proposalId.trim() &&
+    isValidKnowledgeSource(record.source) &&
+    typeof record.recordId === 'string' && record.recordId.trim() &&
+    originalRecord && proposedRecord &&
+    originalRecord.id === record.recordId &&
+    typeof originalRecord.question === 'string' &&
+    typeof originalRecord.answer === 'string' &&
+    proposedRecord.id === record.recordId &&
+    typeof proposedRecord.question === 'string' &&
+    typeof proposedRecord.answer === 'string' &&
+    typeof record.basedOnVersionId === 'string' && record.basedOnVersionId &&
+    typeof record.status === 'string' &&
+    (KNOWLEDGE_REVIEW_STATUSES as readonly string[]).includes(record.status) &&
+    typeof record.createdAt === 'string' && !Number.isNaN(Date.parse(record.createdAt))
+  );
+}
+
+export function getRecordEmbeddingInput(record: UnknownRecord | null | undefined): string {
+  return [
+    record?.question || '',
+    record?.answer || '',
+    ...(Array.isArray(record?.aliases) ? record.aliases : []),
+    ...(Array.isArray(record?.keywords) ? record.keywords : []),
+  ].join(' ');
+}
+
+export function stripDerivedRecordFields(record: UnknownRecord, extraKeys: string[] = []): UnknownRecord {
+  const snapshot: UnknownRecord = { ...record };
+  delete snapshot.tokens;
+  delete snapshot.sourceTokenIds;
+  for (const key of extraKeys) {
+    delete snapshot[key];
+  }
+  return snapshot;
+}
+
+const DERIVED_VERSION_SNAPSHOT_FIELDS = new Set([
+  'normalizedQuestion',
+  'normalizedAliases',
+  'tokens',
+  'sourceTokenIds',
+  'vectorKeys',
+  'pretrainedVector',
+  'pretrainedEmbedding',
+  'updatedAt',
+]);
+
+export function createRecordVersionSnapshot(record: unknown, extraDerivedKeys: string[] = []): unknown {
+  const input = asUnknownRecord(record);
+  if (!input) return record;
+  const ignoredKeys = extraDerivedKeys.length
+    ? new Set([...DERIVED_VERSION_SNAPSHOT_FIELDS, ...extraDerivedKeys])
+    : DERIVED_VERSION_SNAPSHOT_FIELDS;
+  return canonicalizeValue(Object.fromEntries(
+    Object.entries(input).filter(([key]) => !ignoredKeys.has(key))
+  ));
+}
+
+export function hasValidKnowledgeHistoryEntries(versions: unknown[] = [], reviews: unknown[] = []): boolean {
+  const validVersions = Array.isArray(versions) && versions.every((version) => {
+    const record = asUnknownRecord(version);
+    return Boolean(record &&
+      typeof record.source === 'string' &&
+      typeof record.recordId === 'string' && typeof record.versionId === 'string'
+    );
+  });
+  const validReviews = Array.isArray(reviews) && reviews.every((proposal) => {
+    const record = asUnknownRecord(proposal);
+    return Boolean(record && typeof record.proposalId === 'string');
+  });
+  return validVersions && validReviews;
+}
+
+export function collectUniqueApprovedRecords<TRecord extends UnknownRecord>(
+  groups: Iterable<Iterable<TRecord>>,
+  source: string | null = null,
+  predicate: ((record: TRecord) => boolean) | null = null,
+): TRecord[] {
+  const unique = new Map<string, TRecord>();
+  for (const group of groups) {
+    for (const record of group) {
+      if (!record || record.status !== 'approved' || (source && record.source !== source)) continue;
+      if (predicate && !predicate(record)) continue;
+      unique.set(JSON.stringify([record.source, record.id]), record);
+    }
+  }
+  return [...unique.values()];
+}
+
+const SOURCE_PRIORITY = Object.freeze({ learned: 3, custom: 2, bundled: 1, pack: 0 });
+
+interface KnowledgePage<TRecord, TCursor> {
+  records: TRecord[];
+  hasMore: boolean;
+  nextCursor: TCursor;
+}
+
+export async function collectPaginatedRecords<TRecord, TCursor>(
+  fetchPage: (cursor: TCursor) => Promise<KnowledgePage<TRecord, TCursor>>,
+  { initialCursor }: { initialCursor?: TCursor } = {},
+): Promise<TRecord[]> {
+  const records: TRecord[] = [];
+  let cursor = (initialCursor === undefined ? null : initialCursor) as TCursor;
+  while (true) {
+    const page = await fetchPage(cursor);
+    records.push(...page.records);
+    if (!page.hasMore) return records;
+    cursor = page.nextCursor;
+  }
+}
+
+function buildRecordSearchTokens(record: UnknownRecord, source: string, id: string) {
+  const aliases = uniqueTrimmedStrings([
+    ...(Array.isArray(record.aliases) ? record.aliases : []),
+    ...(Array.isArray(record.keywords) ? record.keywords : []),
+  ], 100);
+  const normalizedQuestion = normalizeText(record.question || '');
+  const normalizedAliases = uniqueTrimmedStrings(
+    aliases.map(normalizeText).filter((value) => value && value !== normalizedQuestion),
+    100,
+  );
+  const tokenText = [
+    record.question || '',
+    record.answer || '',
+    ...aliases,
+    record.title || '',
+    ...(Array.isArray(record.tags) ? record.tags : []),
+  ].join(' ');
+  const tokens = uniqueTrimmedStrings([
+    ...normalizeText(tokenText).split(' '),
+    ...normalizeSearchText(tokenText).split(' '),
+  ].filter(Boolean), 160);
+  return {
+    aliases,
+    normalizedQuestion,
+    normalizedAliases,
+    tokens,
+    sourceTokenIds: tokens.map((token) => `${source}|${token}|${encodeURIComponent(id)}`),
+  };
+}
+
+export function matchesRecordSearchQuery(
+  record: UnknownRecord,
+  normalizedQuery: string,
+  foldedQuery = normalizeSearchText(normalizedQuery),
+) {
+  const searchable = [
+    record.question,
+    record.answer,
+    ...(Array.isArray(record.keywords) ? record.keywords : []),
+    ...(Array.isArray(record.aliases) ? record.aliases : []),
+  ].join(' ');
+  return normalizeText(searchable).includes(normalizedQuery) ||
+    normalizeSearchText(searchable).includes(foldedQuery);
+}
+
+export function getRecordCategory(record: UnknownRecord | null | undefined): string {
+  const raw = typeof record?.categoryId === 'string' && record.categoryId.trim()
+    ? record.categoryId.trim()
+    : (typeof record?.category === 'string' && record.category.trim() ? record.category.trim() : 'general');
+  return raw;
+}
+
+export function normalizeCategoryFilter(categoryId: unknown = ''): string {
+  if (typeof categoryId !== 'string') return '';
+  const trimmed = categoryId.trim();
+  return trimmed && trimmed !== 'all' ? trimmed : '';
+}
+
+export function matchesRecordCategory(record: UnknownRecord | null | undefined, categoryId: unknown = ''): boolean {
+  const normalized = normalizeCategoryFilter(categoryId);
+  if (!normalized) return true;
+  return getRecordCategory(record) === normalized;
+}
+
+function tokenizeForDiff(text: unknown): string[] {
+  if (typeof text !== 'string' || !text) return [];
+  return text.match(/\S+\s*|\s+/g) || [];
+}
+
+interface DiffSegment {
+  type: string;
+  text: string;
+}
+
+interface TextDiffResult {
+  changed: boolean;
+  beforeSegments: DiffSegment[];
+  afterSegments: DiffSegment[];
+}
+
+function pushDiffSegment(segments: DiffSegment[], type: string, text: string) {
+  if (!text) return;
+  const previous = segments[segments.length - 1];
+  if (previous && previous.type === type) {
+    previous.text += text;
+  } else {
+    segments.push({ type, text });
+  }
+}
+
+/**
+ * @param {string} [beforeText]
+ * @param {string} [afterText]
+ * @returns {{ changed: boolean, beforeSegments: Array<{ type: string, text: string }>, afterSegments: Array<{ type: string, text: string }> }}
+ */
+export function computeTextDiff(beforeText: unknown = '', afterText: unknown = ''): TextDiffResult {
+  if (wasmTextNormalizer?.computeTextDiff) {
+    try {
+      const diff = JSON.parse(wasmTextNormalizer.computeTextDiff(
+        typeof beforeText === 'string' ? beforeText : '',
+        typeof afterText === 'string' ? afterText : '',
+      )) as unknown;
+      if (
+        diff && typeof diff === 'object' &&
+        typeof (diff as TextDiffResult).changed === 'boolean' &&
+        Array.isArray((diff as TextDiffResult).beforeSegments) &&
+        Array.isArray((diff as TextDiffResult).afterSegments)
+      ) {
+        return diff as TextDiffResult;
+      }
+    } catch (error) {
+      warnWasmFallback('computeTextDiff', error);
+    }
+  }
+  const safeBefore = typeof beforeText === 'string' ? beforeText : '';
+  const safeAfter = typeof afterText === 'string' ? afterText : '';
+  if (safeBefore === safeAfter) {
+    return {
+      changed: false,
+      beforeSegments: safeBefore ? [{ type: 'same', text: safeBefore }] : [],
+      afterSegments: safeAfter ? [{ type: 'same', text: safeAfter }] : [],
+    };
+  }
+  const left = tokenizeForDiff(safeBefore);
+  const right = tokenizeForDiff(safeAfter);
+  if (!left.length) {
+    return {
+      changed: Boolean(right.length),
+      beforeSegments: [],
+      afterSegments: safeAfter ? [{ type: 'added', text: safeAfter }] : [],
+    };
+  }
+  if (!right.length) {
+    return {
+      changed: true,
+      beforeSegments: safeBefore ? [{ type: 'removed', text: safeBefore }] : [],
+      afterSegments: [],
+    };
+  }
+
+  let prefix = 0;
+  while (prefix < left.length && prefix < right.length && left[prefix] === right[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < left.length - prefix &&
+    suffix < right.length - prefix &&
+    left[left.length - 1 - suffix] === right[right.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const midLeft = left.slice(prefix, left.length - suffix);
+  const midRight = right.slice(prefix, right.length - suffix);
+  const prefixText = left.slice(0, prefix).join('');
+  const suffixText = suffix > 0 ? left.slice(left.length - suffix).join('') : '';
+
+  const beforeSegments: DiffSegment[] = [];
+  const afterSegments: DiffSegment[] = [];
+  if (prefixText) {
+    pushDiffSegment(beforeSegments, 'same', prefixText);
+    pushDiffSegment(afterSegments, 'same', prefixText);
+  }
+
+  if (midLeft.length * midRight.length <= 24000) {
+    const rows = midLeft.length + 1;
+    const cols = midRight.length + 1;
+    const dp = new Uint16Array(rows * cols);
+    for (let i = midLeft.length - 1; i >= 0; i -= 1) {
+      for (let j = midRight.length - 1; j >= 0; j -= 1) {
+        dp[i * cols + j] = midLeft[i] === midRight[j]
+          ? 1 + dp[(i + 1) * cols + (j + 1)]
+          : Math.max(dp[(i + 1) * cols + j], dp[i * cols + (j + 1)]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < midLeft.length && j < midRight.length) {
+      if (midLeft[i] === midRight[j]) {
+        pushDiffSegment(beforeSegments, 'same', midLeft[i]);
+        pushDiffSegment(afterSegments, 'same', midRight[j]);
+        i += 1;
+        j += 1;
+      } else if (dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)]) {
+        pushDiffSegment(beforeSegments, 'removed', midLeft[i]);
+        i += 1;
+      } else {
+        pushDiffSegment(afterSegments, 'added', midRight[j]);
+        j += 1;
+      }
+    }
+    while (i < midLeft.length) {
+      pushDiffSegment(beforeSegments, 'removed', midLeft[i]);
+      i += 1;
+    }
+    while (j < midRight.length) {
+      pushDiffSegment(afterSegments, 'added', midRight[j]);
+      j += 1;
+    }
+  } else {
+    if (midLeft.length) pushDiffSegment(beforeSegments, 'removed', midLeft.join(''));
+    if (midRight.length) pushDiffSegment(afterSegments, 'added', midRight.join(''));
+  }
+
+  if (suffixText) {
+    pushDiffSegment(beforeSegments, 'same', suffixText);
+    pushDiffSegment(afterSegments, 'same', suffixText);
+  }
+
+  return { changed: true, beforeSegments, afterSegments };
+}
+
+export function selectRarestKeys<TRecord extends UnknownRecord>(
+  counts: TRecord[],
+  maxKeys = 6,
+  keyField = 'key',
+): TRecord[] {
+  return counts
+    .filter((item) => Number(item.count) > 0)
+    .sort((left, right) => Number(left.count) - Number(right.count) || String(left[keyField]).localeCompare(String(right[keyField])))
+    .slice(0, maxKeys);
+}
+
+export function rankLexicalCandidates<TRecord extends UnknownRecord>(
+  rawRecords: TRecord[],
+  {
+    queryTokens,
+    normalizedQuery,
+    source = null,
+    maxCandidates = 1200,
+  }: {
+    queryTokens: string[];
+    normalizedQuery: string;
+    source?: string | null;
+    maxCandidates?: number;
+  },
+) {
+  if (
+    wasmTextNormalizer?.rankLexicalCandidates &&
+    Array.isArray(rawRecords) &&
+    Array.isArray(queryTokens) &&
+    Number.isSafeInteger(maxCandidates) &&
+    maxCandidates >= 0
+  ) {
+    try {
+      const rankedIndices = JSON.parse(wasmTextNormalizer.rankLexicalCandidates(
+        JSON.stringify(rawRecords),
+        JSON.stringify(queryTokens),
+        normalizedQuery,
+        source,
+        maxCandidates,
+      ));
+      if (
+        Array.isArray(rankedIndices) &&
+        rankedIndices.every((index) => Number.isSafeInteger(index) && index >= 0 && index < rawRecords.length)
+      ) {
+        return rankedIndices.map((index) => rawRecords[index]);
+      }
+    } catch (error) {
+      console.warn('Demi: Rust/WASM lexical ranking failed; using JavaScript fallback.', error);
+    }
+  }
+
+  const byIdentity = new Map<string, TRecord>();
+  for (const record of rawRecords) {
+    if (!record || record.status !== 'approved' || (source && record.source !== source)) continue;
+    const identity = `${String(record.id)}::${String(record.normalizedQuestion)}`;
+    const existing = byIdentity.get(identity);
+    if (!existing || (SOURCE_PRIORITY[record.source as keyof typeof SOURCE_PRIORITY] ?? 0) > (SOURCE_PRIORITY[existing.source as keyof typeof SOURCE_PRIORITY] ?? 0)) {
+      byIdentity.set(identity, record);
+    }
+  }
+  return [...byIdentity.values()]
+    .map((record) => {
+      const recordTokens = new Set(
+        Array.isArray(record.tokens) ? record.tokens : [],
+      );
+      const matchedTokenCount = queryTokens.reduce(
+        (count, token) => count + Number(recordTokens.has(token)),
+        0,
+      );
+      return {
+        record,
+        exactQuestion: Number(record.normalizedQuestion === normalizedQuery),
+        exactAlias: Number(
+          Array.isArray(record.normalizedAliases)
+            ? record.normalizedAliases.includes(normalizedQuery)
+            : undefined,
+        ),
+        matchedTokenCount,
+        tokenCoverage: matchedTokenCount / Math.max(1, queryTokens.length),
+      };
+    })
+    .sort((left, right) =>
+      right.exactQuestion - left.exactQuestion ||
+      right.exactAlias - left.exactAlias ||
+      right.tokenCoverage - left.tokenCoverage ||
+      right.matchedTokenCount - left.matchedTokenCount ||
+      (SOURCE_PRIORITY[right.record.source as keyof typeof SOURCE_PRIORITY] ?? 0) - (SOURCE_PRIORITY[left.record.source as keyof typeof SOURCE_PRIORITY] ?? 0) ||
+      String(left.record.id).localeCompare(String(right.record.id))
+    )
+    .slice(0, maxCandidates)
+    .map(({ record }) => record);
+}
+
+export function rankVectorMatches<TRecord extends UnknownRecord>(
+  records: TRecord[],
+  scoreFn: (record: TRecord) => number,
+  { limit = 20, minScore = 0.05 }: { limit?: number; minScore?: number } = {},
+) {
+  return records
+    .map((record) => ({ record, score: scoreFn(record) }))
+    .filter((item) => item.score >= minScore)
+    .sort((left, right) =>
+      right.score - left.score ||
+      String(left.record.source || '').localeCompare(String(right.record.source || '')) ||
+      String(left.record.id || '').localeCompare(String(right.record.id || ''))
+    )
+    .slice(0, limit);
+}
+
+export function mergeHybridRankedCandidates<TRecord extends UnknownRecord>(
+  vectorResults: Array<{ record: TRecord }>,
+  lexicalRecords: TRecord[],
+  maxCandidates: number,
+): TRecord[] {
+  const merged = new Map<string, TRecord>();
+  for (const item of vectorResults) {
+    const record = item.record;
+    merged.set(JSON.stringify([record.source, record.id]), record);
+  }
+  for (const record of lexicalRecords) {
+    const identity = JSON.stringify([record.source, record.id]);
+    if (!merged.has(identity)) merged.set(identity, record);
+  }
+  return [...merged.values()].slice(0, maxCandidates);
+}
+
+export function isWasmMultiThreadingSupported() {
+  const isolated = typeof self !== 'undefined'
+    ? Boolean(self.crossOriginIsolated)
+    : Boolean(typeof globalThis !== 'undefined' && globalThis.crossOriginIsolated);
+  return isolated && typeof SharedArrayBuffer !== 'undefined';
+}
+
+export function resolveOptimalWasmThreads() {
+  if (!isWasmMultiThreadingSupported()) return 1;
+  const cores = typeof navigator !== 'undefined'
+    ? (Number(navigator.hardwareConcurrency) || 4)
+    : 4;
+  if (cores <= 2) return Math.max(1, cores);
+  return Math.min(8, cores - 1);
+}
+
+interface TransformersOnnxWasmEnv {
+  proxy?: boolean;
+  simd?: boolean;
+  numThreads?: number;
+  wasmPaths?: unknown;
+}
+
+interface TransformersModuleLike {
+  env?: {
+    useBrowserCache?: boolean;
+    useWasmCache?: boolean;
+    cacheKey?: string;
+    allowRemoteModels?: boolean;
+    allowLocalModels?: boolean;
+    backends?: {
+      onnx?: {
+        wasm?: TransformersOnnxWasmEnv;
+        webgpu?: { powerPreference?: unknown };
+      };
+      versions?: { web?: string };
+    };
+  };
+}
+
+export function configureOnnxWasmPaths(transformers: unknown, device = 'wasm') {
+  const wasmEnv = (transformers as TransformersModuleLike | null | undefined)
+    ?.env?.backends?.onnx?.wasm;
+  if (!wasmEnv) return;
+  wasmEnv.proxy = false;
+  wasmEnv.simd = true;
+  wasmEnv.numThreads = device === 'webgpu' ? 1 : resolveOptimalWasmThreads();
+  // @huggingface/transformers defaults wasmPaths to the WebGPU .asyncify build,
+  // which omits CPU GatherBlockQuantized needed by quantized models on WASM.
+  const suffix = device === 'webgpu' ? '.asyncify' : '';
+  const current = wasmEnv.wasmPaths;
+  if (typeof current === 'string') {
+    wasmEnv.wasmPaths = {
+      mjs: `${current}ort-wasm-simd-threaded${suffix}.mjs`,
+      wasm: `${current}ort-wasm-simd-threaded${suffix}.wasm`,
+    };
+    return;
+  }
+  const currentPaths = current as { mjs?: unknown; wasm?: unknown } | null | undefined;
+  if (typeof currentPaths?.mjs === 'string' && typeof currentPaths?.wasm === 'string') {
+    wasmEnv.wasmPaths = {
+      mjs: currentPaths.mjs.replace(
+        /ort-wasm-simd-threaded(?:\.(?:asyncify|jsep|jspi))?\.mjs/,
+        `ort-wasm-simd-threaded${suffix}.mjs`
+      ),
+      wasm: currentPaths.wasm.replace(
+        /ort-wasm-simd-threaded(?:\.(?:asyncify|jsep|jspi))?\.wasm/,
+        `ort-wasm-simd-threaded${suffix}.wasm`
+      ),
+    };
+    return;
+  }
+  const version = (transformers as TransformersModuleLike | null | undefined)
+    ?.env?.backends?.versions?.web;
+  if (version) {
+    const prefix = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${version}/dist/`;
+    wasmEnv.wasmPaths = {
+      mjs: `${prefix}ort-wasm-simd-threaded${suffix}.mjs`,
+      wasm: `${prefix}ort-wasm-simd-threaded${suffix}.wasm`,
+    };
+  }
+}
+
+export function configureTransformersEnv<T>(transformers: T, {
+  device = null,
+  cacheKey = null,
+  allowRemoteModels = undefined,
+  allowLocalModels = undefined,
+  clearWebGpuPowerPreference = false,
+}: {
+  device?: string | null;
+  cacheKey?: string | null;
+  allowRemoteModels?: boolean;
+  allowLocalModels?: boolean;
+  clearWebGpuPowerPreference?: boolean;
+} = {}): T {
+  const env = (transformers as TransformersModuleLike | null | undefined)?.env;
+  if (!env) return transformers;
+  env.useBrowserCache = true;
+  env.useWasmCache = true;
+  if (cacheKey) env.cacheKey = cacheKey;
+  if (allowRemoteModels !== undefined) env.allowRemoteModels = allowRemoteModels;
+  if (allowLocalModels !== undefined) env.allowLocalModels = allowLocalModels;
+  if (clearWebGpuPowerPreference && env.backends?.onnx?.webgpu) {
+    env.backends.onnx.webgpu.powerPreference = undefined;
+  }
+  if (device !== null) {
+    configureOnnxWasmPaths(transformers, device);
+  }
+  return transformers;
+}
+
+export function normalizeRecordVerification(record: UnknownRecord | null | undefined) {
+  const verified = record?.verified === true;
+  const rawResolution = record?.conflictResolution;
+  const conflictResolution =
+    typeof rawResolution === 'string' && rawResolution.trim()
+      ? rawResolution.trim()
+      : null;
+  return { verified, conflictResolution };
+}
+
+export function isSkipConflictResolution(resolution: unknown): boolean {
+  return resolution === 'keep_existing' || resolution === 'skip';
+}
+
+export function pickRecordVerification(record: UnknownRecord | null | undefined) {
+  const { verified, conflictResolution } = normalizeRecordVerification(record);
+  if (!verified) return {};
+  return { verified: true, conflictResolution };
+}
+
+export function stampVerifiedRecord<T extends UnknownRecord>(record: T, conflictResolution: unknown): T {
+  return {
+    ...record,
+    verified: true,
+    conflictResolution,
+  } as T;
+}
+
+export function resolveRecordConflictPolicy(record: UnknownRecord | null | undefined, fallbackPolicy: string = 'replace'): string {
+  if (record?.verified === true) {
+    if (isSkipConflictResolution(record.conflictResolution)) {
+      return 'skip';
+    }
+    if (record.conflictResolution === 'replace' || record.conflictResolution === 'keep_separate') {
+      return 'replace';
+    }
+    return fallbackPolicy === 'skip' ? 'skip' : 'replace';
+  }
+  return fallbackPolicy;
+}
+
+export function getNextMonotonicVersionTimestamp(versions: UnknownRecord[] = [], referenceIso = new Date().toISOString()) {
+  const latestTimestamp = versions.reduce((latest, version) => {
+    const recordedAt = version?.recordedAt;
+    const timestamp = Date.parse(typeof recordedAt === 'string' ? recordedAt : '');
+    return Number.isFinite(timestamp) ? Math.max(latest, timestamp) : latest;
+  }, 0);
+  const referenceMs = Date.parse(referenceIso);
+  const baselineMs = Number.isFinite(referenceMs) ? referenceMs : Date.now();
+  return new Date(Math.max(baselineMs, latestTimestamp + 1)).toISOString();
+}
+
+export function mergePretrainedEmbeddingSnapshot(
+  current: UnknownRecord | null | undefined,
+  indexedSnapshot: UnknownRecord | null | undefined,
+  embeddingFields: UnknownRecord,
+): UnknownRecord | null {
+  if (!current || !indexedSnapshot ||
+    getRecordEmbeddingInput(current) !== getRecordEmbeddingInput(indexedSnapshot)) {
+    return null;
+  }
+  return { ...current, ...embeddingFields };
+}
+
+interface KnowledgeRecordMessages {
+  invalidObject?: string;
+  invalidSource?: string;
+  emptyId?: string;
+  invalidId?: string;
+  invalidQuestion?: (id: string) => string;
+  invalidAnswer?: (id: string) => string;
+}
+
+export function normalizeKnowledgeRecordBase(
+  record: unknown,
+  source: unknown = 'pack',
+  {
+    fallbackId = undefined,
+    messages = {},
+  }: {
+    fallbackId?: unknown;
+    messages?: KnowledgeRecordMessages;
+  } = {},
+) {
+  const input = asUnknownRecord(record);
+  if (!input) {
+    throw new TypeError(messages.invalidObject || 'Bản ghi kiến thức phải là một object.');
+  }
+  const validSource = assertValidKnowledgeSource(source, messages.invalidSource);
+
+  const candidateId = input.id ?? fallbackId;
+  const rawId = typeof candidateId === 'string' ? candidateId.trim() : '';
+  if (!rawId) {
+    throw new Error(messages.emptyId || 'Bản ghi kiến thức cần ID không được để trống.');
+  }
+  const packId = validSource === 'pack' && typeof input.packId === 'string' ? input.packId : null;
+  const packPrefix = packId ? `${packId}:` : '';
+  const id = validSource === 'pack' && packId
+    ? (rawId.startsWith(packPrefix) ? rawId : `${packId}:${rawId}`)
+    : rawId;
+  if (!id || id.length > 160) {
+    throw new Error(messages.invalidId || 'Bản ghi kiến thức cần ID hợp lệ (tối đa 160 ký tự).');
+  }
+
+  const question = typeof input.question === 'string' && input.question.trim()
+    ? input.question.trim()
+    : (typeof input.title === 'string' && input.title.trim()
+      ? input.title.trim()
+      : (Array.isArray(input.keywords) ? input.keywords.join(' ').trim() : ''));
+  const answer = typeof input.answer === 'string'
+    ? input.answer.trim()
+    : (typeof input.content === 'string' ? input.content.trim() : '');
+  if (!question || question.length > 5000) {
+    throw new Error(
+      messages.invalidQuestion?.(id) || `Bản ghi "${id}" cần câu hỏi hoặc tiêu đề (tối đa 5.000 ký tự).`,
+    );
+  }
+  if (!answer || answer.length > 100000) {
+    throw new Error(
+      messages.invalidAnswer?.(id) || `Bản ghi "${id}" cần nội dung trả lời (tối đa 100.000 ký tự).`,
+    );
+  }
+
+  const tokenFields = buildRecordSearchTokens({
+    ...input,
+    id,
+    source: validSource,
+    question,
+    answer,
+  }, validSource, id);
+
+  return {
+    normalized: {
+      ...input,
+      id,
+      source: validSource,
+      packId,
+      question,
+      answer,
+      keywords: uniqueTrimmedStrings(input.keywords || tokenFields.aliases, 100),
+      aliases: tokenFields.aliases,
+      normalizedQuestion: tokenFields.normalizedQuestion,
+      normalizedAliases: tokenFields.normalizedAliases,
+      tokens: tokenFields.tokens,
+      sourceTokenIds: tokenFields.sourceTokenIds,
+      locale: typeof input.locale === 'string' ? input.locale : 'vi',
+      categoryId: typeof input.categoryId === 'string'
+        ? input.categoryId
+        : (typeof input.category === 'string' ? input.category : 'general'),
+      status: input.status === undefined || input.status === 'approved' || input.status === 'published'
+        ? 'approved'
+        : 'pending',
+      trustLevel: typeof input.trustLevel === 'string' &&
+        ['user_provided', 'curated', 'source_verified'].includes(input.trustLevel)
+        ? input.trustLevel
+        : 'user_provided',
+      ...normalizeRecordVerification(input),
+      updatedAt: typeof input.updatedAt === 'string'
+        ? input.updatedAt
+        : new Date().toISOString(),
+    },
+    aliases: tokenFields.aliases,
+  };
+}
+
+

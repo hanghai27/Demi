@@ -1,0 +1,157 @@
+{
+  "suggestedQuestions": [
+    {
+      "id": "sug-programming",
+      "topic": "Lập trình",
+      "question": "Bạn có thể giúp tôi tìm lỗi trong đoạn code này không?"
+    },
+    {
+      "id": "sug-explanation",
+      "topic": "Giải thích",
+      "question": "Hãy giải thích một khái niệm phức tạp theo cách dễ hiểu."
+    },
+    {
+      "id": "sug-ideas",
+      "topic": "Ý tưởng",
+      "question": "Giúp tôi phân tích một ý tưởng và tìm các hướng tiếp cận."
+    },
+    {
+      "id": "sug-learning",
+      "topic": "Học tập",
+      "question": "Hãy giúp tôi lập lộ trình học một kỹ năng mới."
+    },
+    {
+      "id": "sug-writing",
+      "topic": "Viết nội dung",
+      "question": "Bạn có thể giúp tôi viết và chỉnh sửa văn bản không?"
+    },
+    {
+      "id": "sug-research",
+      "topic": "Tìm hiểu",
+      "question": "Giúp tôi tóm tắt một chủ đề và nêu những điểm cần kiểm chứng."
+    }
+  ],
+  "legalSources": [],
+  "qaData": [
+    {
+      "id": "greeting",
+      "keywords": [
+        "xin chào",
+        "chào",
+        "chào bạn",
+        "chào buổi sáng",
+        "chào buổi chiều",
+        "chào buổi tối",
+        "hello",
+        "hi",
+        "hey",
+        "alo",
+        "bạn ơi",
+        "chào demi",
+        "bắt đầu"
+      ],
+      "answer": "Xin chào! Mình là Demi, trợ lý AI đa lĩnh vực. Bạn có thể hỏi mình, tra cứu kho kiến thức đã cài, hoặc dùng /learn để đề xuất bổ sung kiến thức. Khả năng trả lời phụ thuộc vào mô hình và dữ liệu có sẵn; gõ /help để xem lệnh."
+    },
+    {
+      "id": "general-capabilities",
+      "keywords": [
+        "bạn làm được gì",
+        "khả năng của demi",
+        "giới thiệu demi",
+        "Demi có thể hỗ trợ những lĩnh vực nào?",
+        "Demi có thể hỗ trợ những việc gì?"
+      ],
+      "answer": "Mình là Demi, trợ lý AI đa lĩnh vực. Mình có thể tra cứu kho kiến thức đã cài, giải thích khái niệm, hỗ trợ lập trình, viết và biên tập nội dung, dịch thuật, học tập, tư duy ý tưởng và thực hiện phép tính cơ bản. Khả năng trả lời phụ thuộc vào kiến thức có sẵn và mô hình ngôn ngữ được cài trên thiết bị."
+    },
+    {
+      "id": "programming-help",
+      "keywords": [
+        "hỗ trợ lập trình",
+        "viết code",
+        "debug",
+        "sửa lỗi code",
+        "phân tích mã nguồn",
+        "tìm lỗi trong đoạn code"
+      ],
+      "answer": "Mình có thể hỗ trợ phân tích lỗi, giải thích mã nguồn, đề xuất thuật toán và viết ví dụ. Hãy gửi ngôn ngữ lập trình, đoạn mã liên quan, thông báo lỗi đầy đủ và kết quả bạn mong muốn. Với dự án lớn, hãy cung cấp cấu trúc thư mục và các tệp liên quan để mình tránh suy đoán."
+    },
+    {
+      "id": "explain-concept",
+      "keywords": [
+        "giải thích khái niệm",
+        "giải thích một vấn đề",
+        "giải thích dễ hiểu",
+        "giải thích một khái niệm phức tạp"
+      ],
+      "answer": "Mình có thể trình bày một khái niệm theo từng bước: định nghĩa, cách hoạt động, ví dụ, ưu nhược điểm và các lỗi thường gặp. Hãy nêu chủ đề và mức độ mong muốn (cơ bản, trung cấp hoặc chuyên sâu)."
+    },
+    {
+      "id": "writing-support",
+      "keywords": [
+        "viết nội dung",
+        "soạn văn bản",
+        "viết email",
+        "chỉnh sửa văn bản"
+      ],
+      "answer": "Mình có thể hỗ trợ lập dàn ý, viết bản nháp, sửa lỗi chính tả, cải thiện cấu trúc và điều chỉnh giọng văn. Hãy cho biết mục đích, người đọc và độ dài mong muốn; nên kiểm tra lại thông tin quan trọng trước khi sử dụng."
+    },
+    {
+      "id": "translation-support",
+      "keywords": [
+        "dịch thuật",
+        "dịch tiếng anh",
+        "dịch sang tiếng việt",
+        "translate"
+      ],
+      "answer": "Mình có thể hỗ trợ dịch và giải thích cách dùng từ. Hãy gửi nội dung, ngôn ngữ nguồn và ngôn ngữ đích. Với thuật ngữ chuyên ngành, tên riêng hoặc văn bản pháp lý, cần rà soát ngữ cảnh để tránh dịch sai nghĩa."
+    },
+    {
+      "id": "learning-support",
+      "keywords": [
+        "học tập",
+        "lập kế hoạch học",
+        "học một kỹ năng",
+        "lộ trình học"
+      ],
+      "answer": "Mình có thể giúp chia mục tiêu thành lộ trình, bài học nhỏ, ví dụ thực hành và câu hỏi ôn tập. Hãy bắt đầu bằng kỹ năng bạn muốn học và thời gian có thể dành mỗi ngày."
+    },
+    {
+      "id": "brainstorming",
+      "keywords": [
+        "gợi ý ý tưởng",
+        "brainstorm",
+        "lên ý tưởng dự án"
+      ],
+      "answer": "Mình có thể đề xuất nhiều hướng tiếp cận, so sánh ưu nhược điểm và giúp biến ý tưởng thành kế hoạch thực hiện. Hãy mô tả mục tiêu, đối tượng sử dụng và các giới hạn của dự án."
+    },
+    {
+      "id": "privacy-local-processing",
+      "keywords": [
+        "Demi xử lý dữ liệu thế nào",
+        "dữ liệu có gửi lên mạng không",
+        "quyền riêng tư demi"
+      ],
+      "answer": "Demi được thiết kế ưu tiên xử lý cục bộ: hội thoại và kiến thức cá nhân được lưu trong bộ nhớ trình duyệt/thiết bị. Một số mô hình ngôn ngữ hoặc embedding có thể cần tải lần đầu; sau khi tải và cache thành công, suy luận có thể chạy khi không có kết nối mạng. Hãy kiểm tra trạng thái model và quyền mạng của trình duyệt để xác nhận chế độ khi không có kết nối mạng."
+    },
+    {
+      "id": "basic-math",
+      "keywords": [
+        "tính toán cơ bản",
+        "giúp tôi tính",
+        "phép tính"
+      ],
+      "answer": "Mình có thể hỗ trợ phép tính và trình bày từng bước. Hãy gửi biểu thức hoặc bài toán cụ thể; với kết quả quan trọng, nên kiểm tra lại bằng công cụ tính toán độc lập."
+    },
+    {
+      "id": "english-alphabet",
+      "keywords": [
+        "bảng chữ cái tiếng anh",
+        "các chữ cái tiếng anh",
+        "alphabet",
+        "english alphabet",
+        "a-z"
+      ],
+      "answer": "Bảng chữ cái tiếng Anh hiện đại có 26 chữ cái: A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z. Mỗi chữ có dạng viết hoa và viết thường."
+    }
+  ]
+}

@@ -1,0 +1,688 @@
+import { normalizeConversationHistory } from './../../engines/llm/modelCatalog.ts';
+import {
+  createAbortError,
+  formatErrorMessage,
+  type UnknownRecord,
+} from './../../utils/textNormalization.ts';
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const LONG_OPERATION_TIMEOUT_MS = 10 * 60_000;
+const SEARCH_ABORT_MESSAGE = 'Tác vụ tìm kiếm đã bị hủy.';
+
+type ProgressCallback = (progress: unknown) => void;
+
+interface WorkerMessage {
+  requestId: number;
+  type?: string;
+  [key: string]: unknown;
+}
+
+interface WorkerPendingEntry {
+  resolve: (value?: unknown) => void;
+  reject: (reason?: unknown) => void;
+  promise?: Promise<unknown>;
+}
+
+interface WorkerBridgeOptions<TEntry extends WorkerPendingEntry> {
+  createWorker: () => Worker;
+  disposedMessage?: string;
+  defaultErrorMessage?: string;
+  messageErrorMessage?: string;
+  onMessage: (message: WorkerMessage, entry: TEntry) => void;
+  cleanupEntry?: (requestId: number, entry: TEntry) => void;
+}
+
+function validateTimeout(timeoutMs: number) {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
+    throw new RangeError('Thời gian chờ worker phải là số nguyên dương.');
+  }
+}
+
+function isRecoverableWorkerStateError(error: unknown) {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && ['CHAT_TEMPLATE_ERROR', 'INVALID_CHAT_MESSAGES', 'NOT_READY'].includes(code)) {
+    return true;
+  }
+  const message = formatErrorMessage(error, '');
+  return /Conversation roles must alternate|apply_chat_template|Chưa nạp mô hình AI/i.test(message);
+}
+
+function createWorkerBridge<TEntry extends WorkerPendingEntry>({
+  createWorker,
+  disposedMessage = 'Web Worker đã được đóng.',
+  defaultErrorMessage = 'Web Worker gặp lỗi.',
+  messageErrorMessage = 'Không thể giải mã phản hồi từ Web Worker.',
+  onMessage,
+  cleanupEntry,
+}: WorkerBridgeOptions<TEntry>) {
+  let worker: Worker | null = null;
+  let nextRequestId = 0;
+  let disposed = false;
+  const pending = new Map<number, TEntry>();
+
+  function clearPendingEntry(requestId: number, entry: TEntry) {
+    pending.delete(requestId);
+    cleanupEntry?.(requestId, entry);
+  }
+
+  function rejectPending(error: unknown, getErrorForRequest?: (requestId: number, error: unknown) => unknown) {
+    for (const [requestId, entry] of pending) {
+      clearPendingEntry(requestId, entry);
+      entry.reject(getErrorForRequest ? getErrorForRequest(requestId, error) : error);
+    }
+  }
+
+  function terminateWorker(error: unknown, getErrorForRequest?: (requestId: number, error: unknown) => unknown) {
+    worker?.terminate();
+    worker = null;
+    if (error) rejectPending(error, getErrorForRequest);
+  }
+
+  function getWorker() {
+    if (disposed) throw new Error(disposedMessage);
+    if (worker) return worker;
+    if (typeof Worker === 'undefined') {
+      throw new Error('Trình duyệt không hỗ trợ Web Worker.');
+    }
+
+    worker = createWorker();
+    worker.addEventListener('message', (event) => {
+      const message = event.data || {};
+      const entry = pending.get(message.requestId);
+      if (!entry) return;
+      onMessage(message, entry);
+    });
+
+    const handleFailure = (message: string) => {
+      terminateWorker(new Error(message));
+    };
+    worker.addEventListener('error', (event) => handleFailure(event.message || defaultErrorMessage));
+    worker.addEventListener('messageerror', () => handleFailure(messageErrorMessage));
+    return worker;
+  }
+
+  function dispatch(
+    payload: UnknownRecord,
+    createEntry: (context: {
+      requestId: number;
+      resolve: (value?: unknown) => void;
+      reject: (reason?: unknown) => void;
+    }) => TEntry,
+    transfer?: Transferable[],
+  ): Promise<unknown> {
+    let activeWorker: Worker;
+    try {
+      activeWorker = getWorker();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+
+    const requestId = ++nextRequestId;
+    let entry!: TEntry;
+    const promise: Promise<unknown> = new Promise((resolve, reject) => {
+      entry = createEntry({ requestId, resolve, reject });
+      pending.set(requestId, entry);
+      try {
+        if (transfer !== undefined) {
+          activeWorker.postMessage({ ...payload, requestId }, transfer);
+        } else {
+          activeWorker.postMessage({ requestId, ...payload });
+        }
+      } catch (error) {
+        clearPendingEntry(requestId, entry);
+        reject(error);
+      }
+    });
+    entry.promise = promise;
+    return promise;
+  }
+
+  return {
+    pending,
+    isDisposed: () => disposed,
+    markDisposed: () => {
+      disposed = true;
+    },
+    getCurrentWorker: () => worker,
+    clearCurrentWorkerReference: () => {
+      worker = null;
+    },
+    clearPendingEntry,
+    rejectPending,
+    terminateWorker,
+    dispatch,
+  };
+}
+
+interface SearchPendingEntry extends WorkerPendingEntry {
+  onProgress?: ProgressCallback;
+  includeCandidates: boolean;
+  signal?: AbortSignal | null;
+  timeout: ReturnType<typeof setTimeout> | null;
+  onAbort: () => void;
+}
+
+interface SearchRequestOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal | null;
+  onProgress?: ProgressCallback;
+  includeCandidates?: boolean;
+  transfer?: Transferable[];
+}
+
+export function createKnowledgeSearchClient() {
+  const cleanupEntry = (_requestId: number, entry: SearchPendingEntry) => {
+    clearTimeout(entry.timeout ?? undefined);
+    entry.signal?.removeEventListener('abort', entry.onAbort);
+  };
+
+  const getRejectError = (rejectedRequestId: number | null) => (requestId: number, error: unknown) =>
+    rejectedRequestId === null || requestId === rejectedRequestId
+      ? error
+      : new Error('Web Worker đã dừng do một yêu cầu bị hủy.');
+
+  const bridge = createWorkerBridge<SearchPendingEntry>({
+    createWorker: () => new Worker(
+      new URL('./knowledgeSearch.worker.ts', import.meta.url),
+      { type: 'module', name: 'demi-knowledge-search' }
+    ),
+    defaultErrorMessage: 'Web Worker tìm kiếm gặp lỗi.',
+    messageErrorMessage: 'Không thể giải mã phản hồi từ Web Worker.',
+    cleanupEntry,
+    onMessage: (message, entry) => {
+      const { requestId, result, error, progress, candidates } = message;
+      if (progress !== undefined) {
+        try {
+          entry.onProgress?.(progress);
+        } catch (progressError) {
+          bridge.terminateWorker(
+            progressError instanceof Error
+              ? progressError
+              : new Error('Không thể xử lý tiến độ tác vụ worker.'),
+            getRejectError(requestId),
+          );
+        }
+        return;
+      }
+
+      bridge.clearPendingEntry(requestId, entry);
+      if (error) entry.reject(new Error(String(error)));
+      else entry.resolve(entry.includeCandidates
+        ? { result, candidates: Array.isArray(candidates) ? candidates : [] }
+        : result);
+    },
+  });
+
+  function request(type: string, payload: UnknownRecord = {}, {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    signal,
+    onProgress,
+    includeCandidates = false,
+    transfer = [],
+  }: SearchRequestOptions = {}) {
+    validateTimeout(timeoutMs);
+    if (signal?.aborted) return Promise.reject(createAbortError(SEARCH_ABORT_MESSAGE));
+
+    return bridge.dispatch(
+      { ...payload, type },
+      ({ requestId, resolve, reject }) => {
+        const entry: SearchPendingEntry = {
+          resolve,
+          reject,
+          onProgress,
+          includeCandidates,
+          signal,
+          timeout: null,
+          onAbort: () => bridge.terminateWorker(
+            createAbortError(SEARCH_ABORT_MESSAGE),
+            getRejectError(requestId),
+          ),
+        };
+        entry.timeout = setTimeout(() => {
+          bridge.terminateWorker(
+            new Error(`Tác vụ ${type} vượt quá thời gian chờ ${timeoutMs} ms.`),
+            getRejectError(requestId),
+          );
+        }, timeoutMs);
+        signal?.addEventListener('abort', entry.onAbort, { once: true });
+        return entry;
+      },
+      transfer,
+    );
+  }
+
+  return {
+    search(query: string, options: SearchRequestOptions = {}) {
+      if (typeof query !== 'string' || !query.trim()) {
+        return Promise.reject(new TypeError('Câu hỏi tìm kiếm không hợp lệ.'));
+      }
+      return request('search', { query }, options);
+    },
+
+    searchDetailed(query: string, options: SearchRequestOptions = {}) {
+      if (typeof query !== 'string' || !query.trim()) {
+        return Promise.reject(new TypeError('Câu hỏi tìm kiếm không hợp lệ.'));
+      }
+      return request('search', { query, includeCandidates: true }, {
+        ...options,
+        includeCandidates: true,
+      });
+    },
+
+    installEmbeddingModel(onProgress?: ProgressCallback, options: SearchRequestOptions = {}) {
+      return request('install-embedding-model', {}, {
+        ...options,
+        timeoutMs: options.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS,
+        onProgress,
+      });
+    },
+
+    removeEmbeddingModel(onProgress?: ProgressCallback, options: SearchRequestOptions = {}) {
+      return request('remove-embedding-model', {}, {
+        ...options,
+        timeoutMs: options.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS,
+        onProgress,
+      });
+    },
+
+    async installPack(
+      manifest: unknown,
+      file: { arrayBuffer: () => Promise<ArrayBuffer> } | null | undefined,
+      options: SearchRequestOptions = {},
+    ) {
+      if (!file || typeof file.arrayBuffer !== 'function') {
+        throw new TypeError('Tệp gói kiến thức không hợp lệ.');
+      }
+      if (options.signal?.aborted) throw createAbortError(SEARCH_ABORT_MESSAGE);
+      const buffer = await file.arrayBuffer();
+      if (options.signal?.aborted) throw createAbortError(SEARCH_ABORT_MESSAGE);
+      if (!(buffer instanceof ArrayBuffer) || buffer.byteLength <= 0) {
+        throw new Error('Tệp gói kiến thức rỗng hoặc không hợp lệ.');
+      }
+      return request('install-pack', { manifest, buffer }, {
+        ...options,
+        timeoutMs: options.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS,
+        transfer: [buffer],
+      });
+    },
+
+    prepareExportReport(
+      { baseData, entries }: { baseData: unknown; entries: unknown },
+      onProgress?: ProgressCallback,
+      options: SearchRequestOptions = {},
+    ) {
+      return request('prepare-export-report', { baseData, entries }, {
+        ...options,
+        timeoutMs: options.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS,
+        onProgress,
+      });
+    },
+
+    resolveExportReport(
+      { baseData, entries, choices, precomputedReport = null }: {
+        baseData: unknown;
+        entries: unknown;
+        choices: unknown;
+        precomputedReport?: unknown;
+      },
+      onProgress?: ProgressCallback,
+      options: SearchRequestOptions = {},
+    ) {
+      return request('resolve-export-report', { baseData, entries, choices, precomputedReport }, {
+        ...options,
+        timeoutMs: options.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS,
+        onProgress,
+      });
+    },
+
+    dispose() {
+      bridge.markDisposed();
+      bridge.terminateWorker(new Error('Bộ tìm kiếm đã được đóng.'), getRejectError(null));
+    },
+  };
+}
+
+interface LLMClientOptions {
+  onToken?: (token: string, requestId?: number) => void;
+  onProgress?: (progress: unknown, requestId?: number) => void;
+  onRuntimeChanged?: (message: UnknownRecord, requestId?: number) => void;
+}
+
+interface LLMRequestCallbacks {
+  onToken?: (token: string) => void;
+  onReset?: (message: WorkerMessage) => void;
+  onProgress?: ProgressCallback;
+  onRuntimeChanged?: (message: UnknownRecord) => void;
+  forceWasm?: boolean;
+}
+
+interface LLMPendingEntry extends WorkerPendingEntry {
+  onToken?: (token: string) => void;
+  onReset?: (message: WorkerMessage) => void;
+  onProgress?: ProgressCallback;
+  onRuntimeChanged?: (message: UnknownRecord) => void;
+  text: string;
+  isGeneration: boolean;
+  cancelSent: boolean;
+  cancelTimer: ReturnType<typeof setTimeout> | null;
+}
+
+interface LLMRestartState {
+  cancelled: boolean;
+  promise: Promise<unknown> | null;
+}
+
+export function createLLMClient({ onToken, onProgress, onRuntimeChanged }: LLMClientOptions = {}) {
+  let activeGenerationId: number | null = null;
+  let loadedModel: unknown = null;
+  let lastRuntimeDevice: string | null = null;
+  let restartState: LLMRestartState | null = null;
+
+  function matchesLoadedModel(candidate: unknown) {
+    if (!loadedModel) return false;
+    const candidateId = typeof candidate === 'string' ? candidate : (candidate as UnknownRecord | null)?.id;
+    const loadedId = typeof loadedModel === 'string' ? loadedModel : (loadedModel as UnknownRecord | null)?.id;
+    return Boolean(candidateId && loadedId && candidateId === loadedId);
+  }
+
+  function clearGeneration(requestId: number) {
+    if (activeGenerationId === requestId) activeGenerationId = null;
+  }
+
+  const cleanupEntry = (requestId: number, entry: LLMPendingEntry) => {
+    clearGeneration(requestId);
+    if (entry.cancelTimer) clearTimeout(entry.cancelTimer);
+  };
+
+  const bridge = createWorkerBridge<LLMPendingEntry>({
+    createWorker: () => new Worker(
+      new URL('./llm.worker.ts', import.meta.url),
+      { type: 'module', name: 'demi-llm-runtime' }
+    ),
+    disposedMessage: 'LLM Worker đã được đóng.',
+    defaultErrorMessage: 'LLM Worker gặp lỗi.',
+    messageErrorMessage: 'Không thể đọc phản hồi từ LLM Worker.',
+    cleanupEntry,
+    onMessage: (message, entry) => {
+      if (message.type === 'token') {
+        entry.text += (message.token as string) || '';
+        entry.onToken?.(message.token as string);
+        onToken?.(message.token as string, message.requestId);
+        return;
+      }
+      if (message.type === 'reset') {
+        entry.text = '';
+        entry.onReset?.(message);
+        return;
+      }
+      if (message.type === 'progress') {
+        entry.onProgress?.(message.progress);
+        onProgress?.(message.progress, message.requestId);
+        return;
+      }
+      if (message.type === 'runtime-changed') {
+        if (message.device) lastRuntimeDevice = message.device as string;
+        entry.onRuntimeChanged?.(message);
+        onRuntimeChanged?.(message, message.requestId);
+        return;
+      }
+      if (message.type === 'error') {
+        bridge.clearPendingEntry(message.requestId, entry);
+        const error = new Error((message.error as string) || 'LLM không thể hoàn tất yêu cầu.') as Error & { code?: string };
+        if (message.code) error.code = message.code as string;
+        entry.reject(error);
+        return;
+      }
+      if (['loaded', 'complete', 'cancelled', 'unloaded', 'cache-removed', 'status'].includes(message.type || '')) {
+        if (message.type === 'loaded' && message.device) {
+          lastRuntimeDevice = message.device as string;
+        }
+        bridge.clearPendingEntry(message.requestId, entry);
+        entry.resolve(message);
+      }
+    },
+  });
+
+  function resetWorker(errorMessage?: string) {
+    bridge.terminateWorker(errorMessage ? new Error(errorMessage) : undefined);
+  }
+
+  function request(type: string, payload: UnknownRecord = {}, callbacks: LLMRequestCallbacks = {}) {
+    return bridge.dispatch({ type, ...payload }, ({ requestId, resolve, reject }) => {
+      const entry: LLMPendingEntry = {
+        resolve,
+        reject,
+        onToken: callbacks.onToken,
+        onReset: callbacks.onReset,
+        onProgress: callbacks.onProgress,
+        onRuntimeChanged: callbacks.onRuntimeChanged,
+        text: '',
+        isGeneration: type === 'generate',
+        cancelSent: false,
+        cancelTimer: null,
+      };
+      if (entry.isGeneration && activeGenerationId === null) activeGenerationId = requestId;
+      return entry;
+    });
+  }
+
+  function cancel(requestId: number) {
+    const entry = bridge.pending.get(requestId);
+    if (!entry?.isGeneration || entry.cancelSent) {
+      return entry?.isGeneration ? entry.promise : Promise.resolve();
+    }
+    entry.cancelSent = true;
+    entry.cancelTimer = setTimeout(() => {
+      if (!bridge.pending.has(requestId)) return;
+      bridge.clearPendingEntry(requestId, entry);
+      resetWorker('LLM Worker đã được khởi động lại sau khi dừng tác vụ bị treo.');
+      entry.resolve({
+        requestId,
+        type: 'cancelled',
+        text: entry.text,
+        stopped: true,
+        workerReset: true,
+      });
+    }, 3500);
+    try {
+      bridge.getCurrentWorker()?.postMessage({ requestId, type: 'cancel' });
+    } catch (error) {
+      bridge.clearPendingEntry(requestId, entry);
+      entry.reject(error);
+    }
+    return entry.promise;
+  }
+
+  function recycleAndRetryGeneration({
+    payload,
+    callbacks,
+    forceWasm,
+    reason,
+  }: {
+    payload: UnknownRecord;
+    callbacks: LLMRequestCallbacks;
+    forceWasm: boolean;
+    reason: string;
+  }) {
+    const state: LLMRestartState = { cancelled: false, promise: null };
+    restartState = state;
+    const runRestart = async () => {
+      resetWorker();
+      let loaded: unknown;
+      try {
+        loaded = await request(
+          'load',
+          {
+            model: loadedModel,
+            ...(forceWasm ? { forceWasm: true } : {}),
+            supportsWasmWorkerRestart: !forceWasm,
+          },
+          { onProgress: callbacks.onProgress }
+        );
+      } catch (loadError) {
+        if (state.cancelled) {
+          return { type: 'cancelled', text: '', stopped: true, workerReset: true };
+        }
+        throw loadError;
+      }
+      if (state.cancelled || bridge.isDisposed()) {
+        return { type: 'cancelled', text: '', stopped: true, workerReset: true };
+      }
+      const loadedRecord = loaded as UnknownRecord;
+      const runtimeChange = {
+        type: 'runtime-changed',
+        device: loadedRecord.device,
+        dtype: loadedRecord.dtype,
+        reason,
+      };
+      callbacks.onRuntimeChanged?.(runtimeChange);
+      onRuntimeChanged?.(runtimeChange);
+      return request(
+        'generate',
+        forceWasm ? { ...payload, forceWasm: true } : payload,
+        callbacks
+      );
+    };
+    const promise = runRestart().finally(() => {
+      if (restartState === state) restartState = null;
+    });
+    state.promise = promise;
+    return promise;
+  }
+
+  return {
+    async load(model: unknown, callbacks: LLMRequestCallbacks = {}) {
+      loadedModel = model;
+      const forceWasm = Boolean(callbacks.forceWasm);
+      try {
+        return await request(
+          'load',
+          {
+            model,
+            supportsWasmWorkerRestart: !forceWasm,
+            ...(forceWasm ? { forceWasm: true } : {}),
+          },
+          callbacks
+        );
+      } catch (error) {
+        if ((error as { code?: string } | null)?.code === 'WASM_WORKER_RESTART_REQUIRED' && !forceWasm && !bridge.isDisposed()) {
+          resetWorker();
+          return request(
+            'load',
+            { model, forceWasm: true, supportsWasmWorkerRestart: false },
+            callbacks
+          );
+        }
+        throw error;
+      }
+    },
+    async generate(
+      payload: { prompt?: unknown; history?: unknown; forceWasm?: boolean; [key: string]: unknown } | null | undefined,
+      callbacks: LLMRequestCallbacks = {},
+    ) {
+      if (!payload || typeof payload.prompt !== 'string' || !payload.prompt.trim()) {
+        return Promise.reject(new TypeError('Nội dung yêu cầu AI không hợp lệ.'));
+      }
+      // Tự kiểm tra và chuẩn hóa lịch sử ngay từ phía client trước khi gửi qua Worker.
+      const sanitizedPayload = {
+        ...payload,
+        prompt: payload.prompt.trim(),
+        history: normalizeConversationHistory(payload.history),
+      };
+      const allowWasmRestart = Boolean(loadedModel) && !sanitizedPayload.forceWasm;
+      try {
+        return await request(
+          'generate',
+          allowWasmRestart ? { ...sanitizedPayload, supportsWasmWorkerRestart: true } : sanitizedPayload,
+          callbacks
+        );
+      } catch (error) {
+        if (bridge.isDisposed() || !loadedModel) {
+          throw error;
+        }
+        if ((error as { code?: string } | null)?.code === 'WASM_WORKER_RESTART_REQUIRED' && !sanitizedPayload.forceWasm) {
+          return recycleAndRetryGeneration({
+            payload: sanitizedPayload,
+            callbacks,
+            forceWasm: true,
+            reason: 'webgpu-inference-failed',
+          });
+        }
+        if (isRecoverableWorkerStateError(error)) {
+          return recycleAndRetryGeneration({
+            payload: sanitizedPayload,
+            callbacks,
+            forceWasm: Boolean(sanitizedPayload.forceWasm || lastRuntimeDevice === 'wasm'),
+            reason: 'worker-state-refreshed',
+          });
+        }
+        throw error;
+      }
+    },
+    cancel,
+    stop() {
+      if (restartState) {
+        restartState.cancelled = true;
+        resetWorker('Tác vụ chuyển sang WASM đã bị hủy.');
+        return restartState.promise!.catch(() => {});
+      }
+      return activeGenerationId === null
+        ? Promise.resolve()
+        : cancel(activeGenerationId);
+    },
+    async unload() {
+      loadedModel = null;
+      lastRuntimeDevice = null;
+      if (restartState) {
+        restartState.cancelled = true;
+        resetWorker('LLM Worker đã được giải phóng.');
+        await restartState.promise!.catch(() => {});
+      }
+      if (activeGenerationId !== null) await cancel(activeGenerationId);
+      let unloadTimer: ReturnType<typeof setTimeout> | null = null;
+      const result = await Promise.race([
+        request('unload'),
+        new Promise((resolve) => {
+          unloadTimer = setTimeout(() => {
+            resetWorker('LLM Worker đã được giải phóng sau khi hết thời gian chờ.');
+            resolve({ type: 'unloaded' });
+          }, 3000);
+        }),
+      ]).finally(() => {
+        if (unloadTimer !== null) clearTimeout(unloadTimer);
+      });
+      resetWorker();
+      return result;
+    },
+    async removeCache(model: unknown) {
+      const result = await request('remove-cache', { model });
+      if (matchesLoadedModel(model)) {
+        loadedModel = null;
+        lastRuntimeDevice = null;
+      }
+      return result;
+    },
+    dispose() {
+      bridge.markDisposed();
+      if (restartState) {
+        restartState.cancelled = true;
+      }
+      const generationId = activeGenerationId;
+      const generation = generationId === null ? null : bridge.pending.get(generationId);
+      if (generation && generationId !== null) {
+        try {
+          bridge.getCurrentWorker()?.postMessage({ requestId: generationId, type: 'cancel' });
+        } catch {
+          // The worker is terminated below; settle the request locally either way.
+        }
+        bridge.clearPendingEntry(generationId, generation);
+        generation.resolve({
+          requestId: generationId,
+          type: 'cancelled',
+          text: generation.text,
+        });
+      }
+      resetWorker('LLM Worker đã được đóng.');
+    },
+  };
+}
