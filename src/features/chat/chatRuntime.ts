@@ -40,7 +40,7 @@ import {
   normalizeSearchText,
   sliceTextHeadSafe,
 } from './../../utils/textNormalization.ts';
-import { createKnowledgeSearchClient, createLLMClient } from './../../infrastructure/workers/workerClients.ts';
+import { createKnowledgeSearchClient, createLLMClient, recycleKnowledgeWorker } from './../../infrastructure/workers/workerClients.ts';
 import { cleanupIncompleteKnowledgeRestores } from './../../infrastructure/backup/knowledgeBackup.ts';
 import { SQLITE_SCHEMA_VERSION } from './../../infrastructure/database/generationIndexing.ts';
 import type { GenerationKnowledgeRecord } from './../../infrastructure/database/generationIndexing.ts';
@@ -1101,6 +1101,9 @@ async function runStep<T>(
       // Return the timeout/abort to the UI immediately, but keep a drain lock so
       // a later bootstrap attempt cannot overlap a storage operation still in flight.
       registerBootstrapOperationDrain(operationPromise);
+      if (name !== 'environment') {
+        recycleKnowledgeWorker(new Error(`Bootstrap step "${name}" was interrupted; recycling the shared worker to release pending RPCs.`));
+      }
     }
 
     reportProgress({
