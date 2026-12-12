@@ -12,7 +12,7 @@ import demiKnowledgeData from './data/demi-knowledge.json' with {
 import { calculateCharacterSimilarity, calculateLevenshtein, calculateSimilarity, extractCharacterNgrams, findBestAnswer, prepareComparableText, scorePreparedPair } from './engines/retrieval/chatbotEngine.ts';
 import { findNearDuplicateKnowledge, learnFromCommand, parseLearnCommandPayload } from './engines/learning/learningEngine.ts';
 import { buildMessageCitations, createChatController, createMessageId, createChatOrchestrator, formatMessageTime, getNextStreamIndex, HELP_COMMAND_MESSAGE, initializeDemi, parseSlashCommand, type ChatMessage } from './features/chat/chatRuntime.ts';
-import { areQuestionsEquivalent, canonicalizeValue, computeTextDiff, createKnowledgeSignature, extractKeywords, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, sliceTextHeadSafe, stampVerifiedRecord } from './utils/textNormalization.ts';
+import { areQuestionsEquivalent, canonicalizeValue, computeTextDiff, createKnowledgeSignature, extractKeywords, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, installWasmTextNormalizer, sliceTextHeadSafe, stampVerifiedRecord } from './utils/textNormalization.ts';
 import { embedTextOffline, cosineSimilarity, getOfflineVectorKeys, OFFLINE_EMBEDDING_DIMENSIONS } from './engines/retrieval/embeddingEngine.ts';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/embeddingEngine.ts';
 import { selectTopVectorKeys } from './engines/retrieval/embeddingEngine.ts';
@@ -677,6 +677,22 @@ test('time formatting, unique message IDs, and stream progress handle boundary v
   assert.equal(new Set(ids).size, ids.length);
 });
 
+test('text normalization falls back safely when installed WASM methods throw or return invalid values', () => {
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  installWasmTextNormalizer({
+    normalizeText: () => { throw new Error('simulated WASM failure'); },
+    normalizeSearchText: () => null as unknown as string,
+  });
+  try {
+    assert.equal(normalizeText('Xin chào!'), 'xin chào');
+    assert.equal(normalizeSearchText('Đặng'), 'dang');
+  } finally {
+    installWasmTextNormalizer(null);
+    console.warn = originalWarn;
+  }
+});
+
 test('parseSlashCommand and findNearDuplicateKnowledge select exact command args and strongest match', () => {
   assert.equal(parseSlashCommand('Xin chào Demi'), null);
   assert.deepEqual(parseSlashCommand('  /HELP  '), { name: 'help', args: '' });
@@ -722,10 +738,15 @@ test('offline embedding retains Unicode and supports Latin accent variants', () 
   ) > 0.999);
 });
 
-test('offline embedding validates input and vector dimensions', () => {
+test('offline embedding validates input and cosine similarity handles non-unit vectors', () => {
   assert.throws(() => embedTextOffline(123), /phải là chuỗi/);
   assert.throws(() => embedTextOffline('test', 8), /Số chiều/);
   assert.throws(() => cosineSimilarity(new Float32Array(2), new Float32Array(3)), /cùng số chiều/);
+  assert.throws(() => cosineSimilarity(new Float32Array(0), new Float32Array(0)), /không được rỗng/);
+  assert.throws(() => cosineSimilarity(Float32Array.of(Number.NaN), Float32Array.of(1)), /không hữu hạn/);
+  assert.ok(Math.abs(
+    cosineSimilarity(Float32Array.of(2, 0), Float32Array.of(10, 10)) - Math.SQRT1_2
+  ) < 1e-6);
 });
 
 test('quantizes pretrained vectors and computes cosine for scaled inputs', () => {
