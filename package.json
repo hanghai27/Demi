@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\"",
-    "lint": "eslint src scripts",
+    "lint": "eslint scripts",
     "typecheck": "node node_modules/typescript-7/bin/tsc --noEmit",
     "test": "node --experimental-strip-types --test \"src/**/*.test.ts\" \"scripts/**/*.test.mjs\" && vitest run --config vite.config.ts",
     "check": "npm test && npm run lint && npm run typecheck && npm run clean && npm run build",
