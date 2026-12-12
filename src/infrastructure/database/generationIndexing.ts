@@ -2699,15 +2699,11 @@ export async function sqliteSearchPretrainedKnowledgeVectors(
   query: string,
   options: VectorSearchOptions = {},
 ): Promise<KnowledgeSearchResult[] | null> {
-  try {
-    const metadata = sqliteGetMetadataValue(db, 'pretrained-embedding-v1') as PretrainedEmbeddingMetadata | null;
-    if (!metadata?.ready) return null;
-    const [queryVector] = (await embedTextsPretrained([query])) || [];
-    if (!queryVector) return null;
-    return sqliteSearchPretrainedVectors(db, generationId, queryVector, options);
-  } catch {
-    return null;
-  }
+  const metadata = sqliteGetMetadataValue(db, 'pretrained-embedding-v1') as PretrainedEmbeddingMetadata | null;
+  if (!metadata?.ready) return null;
+  const [queryVector] = (await embedTextsPretrained([query])) || [];
+  if (!queryVector) return null;
+  return sqliteSearchPretrainedVectors(db, generationId, queryVector, options);
 }
 
 /** [SQLITE] Combined vector search — mirrors searchKnowledgeVectors (pretrained first, offline fallback). */
