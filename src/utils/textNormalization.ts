@@ -40,9 +40,7 @@ function warnWasmFallback(scope: string, error: unknown) {
   console.warn(`Demi: Rust/WASM ${scope} thất bại; dùng bộ xử lý JavaScript an toàn.`, error);
 }
 
-export function normalizeText(text: unknown): string {
-  if (typeof text !== 'string') return '';
-  if (wasmTextNormalizer) return wasmTextNormalizer.normalizeText(text);
+function normalizeTextFallback(text: string): string {
   return text
     .normalize('NFC')
     .toLowerCase()
@@ -51,13 +49,39 @@ export function normalizeText(text: unknown): string {
     .trim();
 }
 
-export function normalizeSearchText(text: unknown): string {
-  if (typeof text !== 'string') return '';
-  if (wasmTextNormalizer) return wasmTextNormalizer.normalizeSearchText(text);
-  return normalizeText(text)
+function normalizeSearchTextFallback(text: string): string {
+  return normalizeTextFallback(text)
     .normalize('NFD')
     .replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
     .normalize('NFC');
+}
+
+export function normalizeText(text: unknown): string {
+  if (typeof text !== 'string') return '';
+  if (wasmTextNormalizer) {
+    try {
+      const normalized = wasmTextNormalizer.normalizeText(text);
+      if (typeof normalized === 'string') return normalized;
+      throw new TypeError('WASM normalizeText phải trả về chuỗi.');
+    } catch (error) {
+      warnWasmFallback('normalizeText', error);
+    }
+  }
+  return normalizeTextFallback(text);
+}
+
+export function normalizeSearchText(text: unknown): string {
+  if (typeof text !== 'string') return '';
+  if (wasmTextNormalizer) {
+    try {
+      const normalized = wasmTextNormalizer.normalizeSearchText(text);
+      if (typeof normalized === 'string') return normalized;
+      throw new TypeError('WASM normalizeSearchText phải trả về chuỗi.');
+    } catch (error) {
+      warnWasmFallback('normalizeSearchText', error);
+    }
+  }
+  return normalizeSearchTextFallback(text);
 }
 
 export function extractKeywords(text: unknown): string[] {
@@ -240,28 +264,10 @@ export function getSurrogateSafeSliceIndex(text: unknown, index: number): number
 }
 
 export function createKnowledgeSignature(data: unknown): string {
-  const record = asUnknownRecord(data);
-  const qaData = Array.isArray(record?.qaData) ? record.qaData : [];
-  const suggestedQuestions = Array.isArray(record?.suggestedQuestions) ? record.suggestedQuestions : [];
-  if (qaData.length <= 100 && suggestedQuestions.length <= 50) {
-    return JSON.stringify(data);
-  }
-  const firstQa = qaData[0];
-  const midQa = qaData[Math.floor(qaData.length / 2)];
-  const lastQa = qaData[qaData.length - 1];
-  const firstSuggested = suggestedQuestions[0];
-  const lastSuggested = suggestedQuestions[suggestedQuestions.length - 1];
-  return JSON.stringify({
-    version: record?.version ?? record?.schemaVersion ?? null,
-    qaLength: qaData.length,
-    suggestedLength: suggestedQuestions.length,
-    qaSamples: [firstQa, midQa, lastQa].map((item) => ({
-      id: item?.id ?? null,
-      question: item?.question ?? null,
-      answerLength: typeof item?.answer === 'string' ? item.answer.length : 0,
-    })),
-    suggestedSamples: [firstSuggested, lastSuggested].map((item) => item?.id ?? item?.question ?? null),
-  });
+  // A sampled signature can miss edits to any unsampled record and leave the
+  // UI serving stale knowledge. Keep the signature content-complete instead.
+  // This function is used for change detection, not as a cryptographic checksum.
+  return JSON.stringify(data) ?? 'null';
 }
 
 export function canonicalizeValue(value: unknown): unknown {
