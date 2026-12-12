@@ -93,8 +93,7 @@ pub fn embed_text_offline(input: &str, dimensions: usize) -> Result<Vec<f32>, St
     Ok(vector)
 }
 
-/// `cosineSimilarity`: plain dot product clamped to [-1, 1], accumulated in
-/// f64 exactly like the JavaScript implementation.
+/// `cosineSimilarity`: scale-stable cosine similarity accumulated in f64.
 pub fn cosine_similarity(left: &[f32], right: &[f32]) -> Result<f64, String> {
     if left.len() != right.len() {
         return Err("Hai vector phải có cùng số chiều.".into());
@@ -102,11 +101,33 @@ pub fn cosine_similarity(left: &[f32], right: &[f32]) -> Result<f64, String> {
     if left.is_empty() {
         return Err("Vector không được rỗng.".into());
     }
-    let mut score = 0f64;
+
+    let mut left_scale = 0f64;
+    let mut right_scale = 0f64;
     for index in 0..left.len() {
-        score += left[index] as f64 * right[index] as f64;
+        let a = left[index] as f64;
+        let b = right[index] as f64;
+        if !a.is_finite() || !b.is_finite() {
+            return Err("Vector chứa giá trị không hữu hạn.".into());
+        }
+        left_scale = left_scale.max(a.abs());
+        right_scale = right_scale.max(b.abs());
     }
-    Ok(score.clamp(-1.0, 1.0))
+    if left_scale == 0.0 || right_scale == 0.0 {
+        return Err("Không thể tính cosine với vector rỗng.".into());
+    }
+
+    let mut dot = 0f64;
+    let mut left_norm = 0f64;
+    let mut right_norm = 0f64;
+    for index in 0..left.len() {
+        let a = left[index] as f64 / left_scale;
+        let b = right[index] as f64 / right_scale;
+        dot += a * b;
+        left_norm += a * a;
+        right_norm += b * b;
+    }
+    Ok((dot / (left_norm * right_norm).sqrt()).clamp(-1.0, 1.0))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -316,6 +337,9 @@ mod tests {
         assert_eq!(cosine_similarity(&a, &b).unwrap(), 1.0);
         assert!(cosine_similarity(&a, &vec![1.0f32]).is_err());
         assert!(cosine_similarity(&[], &[]).is_err());
+        let scaled = cosine_similarity(&[2.0, 0.0], &[10.0, 10.0]).unwrap();
+        assert!((scaled - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+        assert!(cosine_similarity(&[f32::NAN], &[1.0]).is_err());
     }
 
     #[test]

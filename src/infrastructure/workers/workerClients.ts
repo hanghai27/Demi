@@ -103,6 +103,10 @@ const knowledgeWorkerPool: SharedKnowledgeWorkerPool = (() => {
   };
 })();
 
+export function recycleKnowledgeWorker(error = new Error('Worker kho kiến thức đã được khởi động lại để giải phóng RPC bị treo.')) {
+  knowledgeWorkerPool.recycle(error);
+}
+
 function validateTimeout(timeoutMs: number) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
     throw new RangeError('Thời gian chờ worker phải là số nguyên dương.');
@@ -984,7 +988,7 @@ export function createKnowledgeDbClient() {
   function invokeStore(fn: string, args: unknown[]): Promise<unknown> {
     const { payload, callbacks } = serializeRpcArgs(args);
     return invokeRequest(
-      { type: 'db-store-invoke', fn, args: payload },
+      { type: 'db-invoke', store: true, fn, args: payload },
       callbacks as RpcCallback[],
     );
   }

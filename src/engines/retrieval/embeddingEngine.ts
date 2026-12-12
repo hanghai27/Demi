@@ -109,20 +109,47 @@ export function embedTextOffline(input: unknown, dimensions = OFFLINE_EMBEDDING_
 }
 
 export function cosineSimilarity(left: Float32Array, right: Float32Array): number {
-  const cosine = wasmEmbeddingEngine?.cosineSimilarity;
-  if (cosine) {
-    const score = tryWasm(() => cosine(left, right));
-    if (score !== undefined) return score;
-  }
-  if (!left || !right || left.length !== right.length) {
+  if (!(left instanceof Float32Array) || !(right instanceof Float32Array) ||
+    left.length !== right.length) {
     throw new TypeError('Hai vector phải có cùng số chiều.');
   }
   if (left.length === 0) {
     throw new RangeError('Vector không được rỗng.');
   }
-  let score = 0;
-  for (let index = 0; index < left.length; index += 1) score += left[index] * right[index];
-  return Math.max(-1, Math.min(1, score));
+  let leftScale = 0;
+  let rightScale = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (!Number.isFinite(a) || !Number.isFinite(b)) {
+      throw new TypeError('Vector chứa giá trị không hữu hạn.');
+    }
+    leftScale = Math.max(leftScale, Math.abs(a));
+    rightScale = Math.max(rightScale, Math.abs(b));
+  }
+  if (leftScale === 0 || rightScale === 0) {
+    throw new RangeError('Không thể tính cosine với vector rỗng.');
+  }
+
+  const cosine = wasmEmbeddingEngine?.cosineSimilarity;
+  if (cosine) {
+    const score = tryWasm(() => cosine(left, right));
+    if (typeof score === 'number' && Number.isFinite(score)) {
+      return Math.max(-1, Math.min(1, score));
+    }
+  }
+
+  let dot = 0;
+  let leftNorm = 0;
+  let rightNorm = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index] / leftScale;
+    const b = right[index] / rightScale;
+    dot += a * b;
+    leftNorm += a * a;
+    rightNorm += b * b;
+  }
+  return Math.max(-1, Math.min(1, dot / Math.sqrt(leftNorm * rightNorm)));
 }
 
 export function getOfflineVectorKeys(input: unknown, count = 6, dimensions = OFFLINE_EMBEDDING_DIMENSIONS): string[] {
@@ -169,14 +196,29 @@ function validateFloat32Embedding(vector: Float32Array) {
 }
 
 function normalizeL2Vector(vector: Float32Array, emptyErrorMessage = ''): Float32Array {
-  let norm = 0;
-  for (const value of vector) norm += value * value;
-  norm = Math.sqrt(norm);
-  if (emptyErrorMessage && (!Number.isFinite(norm) || norm === 0)) {
-    throw new Error(emptyErrorMessage);
+  let maxAbs = 0;
+  for (const value of vector) {
+    if (!Number.isFinite(value)) {
+      throw new TypeError(emptyErrorMessage || 'Vector chứa giá trị không hữu hạn.');
+    }
+    maxAbs = Math.max(maxAbs, Math.abs(value));
   }
-  if (norm > 0) {
-    for (let index = 0; index < vector.length; index += 1) vector[index] /= norm;
+  if (maxAbs === 0) {
+    if (emptyErrorMessage) throw new Error(emptyErrorMessage);
+    return vector;
+  }
+
+  let scaledSumSquares = 0;
+  for (const value of vector) {
+    const scaled = value / maxAbs;
+    scaledSumSquares += scaled * scaled;
+  }
+  const scaledNorm = Math.sqrt(scaledSumSquares);
+  if (!Number.isFinite(scaledNorm) || scaledNorm === 0) {
+    throw new Error(emptyErrorMessage || 'Không thể chuẩn hóa vector.');
+  }
+  for (let index = 0; index < vector.length; index += 1) {
+    vector[index] = (vector[index] / maxAbs) / scaledNorm;
   }
   return vector;
 }

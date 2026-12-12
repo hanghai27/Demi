@@ -2,7 +2,7 @@ import test, { after, afterEach, before, beforeEach, describe } from 'node:test'
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GENERATION_INDEX_STORES, GENERATION_ACTIVE_POINTER_KEY } from './infrastructure/database/generationIndexing.ts';
+import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GENERATION_INDEX_STORES, GENERATION_ACTIVE_POINTER_KEY, pretrainedUsearchIndexCache } from './infrastructure/database/generationIndexing.ts';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { buildKnowledgePack, validatePackRecords } from '../scripts/build-knowledge-pack.mjs';
@@ -12,7 +12,7 @@ import demiKnowledgeData from './data/demi-knowledge.json' with {
 import { calculateCharacterSimilarity, calculateLevenshtein, calculateSimilarity, extractCharacterNgrams, findBestAnswer, prepareComparableText, scorePreparedPair } from './engines/retrieval/chatbotEngine.ts';
 import { findNearDuplicateKnowledge, learnFromCommand, parseLearnCommandPayload } from './engines/learning/learningEngine.ts';
 import { buildMessageCitations, createChatController, createMessageId, createChatOrchestrator, formatMessageTime, getNextStreamIndex, HELP_COMMAND_MESSAGE, initializeDemi, parseSlashCommand, type ChatMessage } from './features/chat/chatRuntime.ts';
-import { areQuestionsEquivalent, canonicalizeValue, computeTextDiff, createKnowledgeSignature, extractKeywords, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, sliceTextHeadSafe, stampVerifiedRecord } from './utils/textNormalization.ts';
+import { areQuestionsEquivalent, canonicalizeValue, computeTextDiff, createKnowledgeSignature, extractKeywords, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, installWasmTextNormalizer, sliceTextHeadSafe, stampVerifiedRecord } from './utils/textNormalization.ts';
 import { embedTextOffline, cosineSimilarity, getOfflineVectorKeys, OFFLINE_EMBEDDING_DIMENSIONS } from './engines/retrieval/embeddingEngine.ts';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/embeddingEngine.ts';
 import { selectTopVectorKeys } from './engines/retrieval/embeddingEngine.ts';
@@ -70,7 +70,7 @@ import { createFullBackup, LEARNED_KEY, parseFullBackup, CHAT_STORAGE_KEY, CUSTO
 import { createKnowledgeController, createVerifiedKnowledgeExport, installKnowledgePack, parseKnowledgePackJsonl, prepareVerifiedExportReport, resolveVerifiedExportReport, sha256Hex, verifyKnowledgeExportResolution } from './features/knowledge/knowledgePack.ts';
 import { commitStagedKnowledgeRestore, createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, exportFullBackup, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores, restoreFullBackupData, restoreKnowledgeStreamToGeneration } from './infrastructure/backup/knowledgeBackup.ts';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.ts';
-import { acquireLegacyKnowledgeWriteBarrier, GENERATION_CUTOVER_KEY, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, releaseLegacyKnowledgeWriteBarrier, renewLegacyKnowledgeWriteBarrier, initSqliteKnowledgeDb, sqliteActiveGenerationId, sqliteSetMetadataValue, sqliteGetMetadataValue, sqliteStageRestoreBatch, sqliteCountStagedRestore, sqliteCreateBuildingGeneration, sqliteMarkGenerationReady, sqliteGetGenerationManifest, sqliteDeleteGenerationById, putKnowledgeRecordsSqlite, type SqliteDatabase } from './infrastructure/database/generationIndexing.ts';
+import { acquireLegacyKnowledgeWriteBarrier, GENERATION_CUTOVER_KEY, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, releaseLegacyKnowledgeWriteBarrier, renewLegacyKnowledgeWriteBarrier, initSqliteKnowledgeDb, sqliteActiveGenerationId, sqliteSetMetadataValue, sqliteGetMetadataValue, sqliteStageRestoreBatch, sqliteCountStagedRestore, sqliteCreateBuildingGeneration, sqliteMarkGenerationReady, sqliteGetGenerationManifest, sqliteDeleteGenerationById, putKnowledgeRecordsSqlite, sqlitePutRecordsToGeneration, type SqliteDatabase } from './infrastructure/database/generationIndexing.ts';
 
 type StubSearchClient = Awaited<ReturnType<typeof createKnowledgeSearchClient>>;
 type ReviewStateRecord = { conflicts: Array<Record<string, unknown>>; verifiedData?: unknown; [key: string]: unknown };
@@ -677,6 +677,22 @@ test('time formatting, unique message IDs, and stream progress handle boundary v
   assert.equal(new Set(ids).size, ids.length);
 });
 
+test('text normalization falls back safely when installed WASM methods throw or return invalid values', () => {
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  installWasmTextNormalizer({
+    normalizeText: () => { throw new Error('simulated WASM failure'); },
+    normalizeSearchText: () => null as unknown as string,
+  });
+  try {
+    assert.equal(normalizeText('Xin chào!'), 'xin chào');
+    assert.equal(normalizeSearchText('Đặng'), 'đang');
+  } finally {
+    installWasmTextNormalizer(null);
+    console.warn = originalWarn;
+  }
+});
+
 test('parseSlashCommand and findNearDuplicateKnowledge select exact command args and strongest match', () => {
   assert.equal(parseSlashCommand('Xin chào Demi'), null);
   assert.deepEqual(parseSlashCommand('  /HELP  '), { name: 'help', args: '' });
@@ -722,10 +738,15 @@ test('offline embedding retains Unicode and supports Latin accent variants', () 
   ) > 0.999);
 });
 
-test('offline embedding validates input and vector dimensions', () => {
+test('offline embedding validates input and cosine similarity handles non-unit vectors', () => {
   assert.throws(() => embedTextOffline(123), /phải là chuỗi/);
   assert.throws(() => embedTextOffline('test', 8), /Số chiều/);
   assert.throws(() => cosineSimilarity(new Float32Array(2), new Float32Array(3)), /cùng số chiều/);
+  assert.throws(() => cosineSimilarity(new Float32Array(0), new Float32Array(0)), /không được rỗng/);
+  assert.throws(() => cosineSimilarity(Float32Array.of(Number.NaN), Float32Array.of(1)), /không hữu hạn/);
+  assert.ok(Math.abs(
+    cosineSimilarity(Float32Array.of(2, 0), Float32Array.of(10, 10)) - Math.SQRT1_2
+  ) < 1e-6);
 });
 
 test('quantizes pretrained vectors and computes cosine for scaled inputs', () => {
@@ -3777,6 +3798,37 @@ test('generation normalization preserves v13 pack identity and trimmed aliases',
   assert.equal(normalized.trustLevel, 'curated');
 });
 
+test('sqlite generation writes reject duplicate IDs even when records are prenormalized', async () => {
+  await deleteKnowledgeDatabase();
+  const db = await initSqliteKnowledgeDb();
+  if (!db) throw new Error('SQLite knowledge store must initialize for the duplicate-ID regression test.');
+  const generationId = 'generation-prenormalized-duplicates';
+  try {
+    sqliteCreateBuildingGeneration(db, { generationId });
+    const record = {
+      id: 'duplicate-prenormalized',
+      source: 'learned',
+      question: 'Câu hỏi gốc',
+      answer: 'Câu trả lời gốc',
+      vectorKeys: ['cau', 'hoi'],
+      normalizedQuestion: 'cau hoi goc',
+      normalizedAliases: [],
+      tokens: ['cau', 'hoi'],
+      status: 'approved',
+    };
+    await assert.rejects(
+      sqlitePutRecordsToGeneration(db, generationId, [
+        record,
+        { ...record, answer: 'Câu trả lời khác' },
+      ], { prenormalized: true }),
+      /Duplicate record identity in generation batch/,
+    );
+    assert.equal(sqliteGetGenerationManifest(db, generationId)?.recordCount, 0);
+  } finally {
+    await deleteKnowledgeDatabase();
+  }
+});
+
 test('builds unique deterministic postings for every generation index', () => {
   const rows = buildGenerationIndexRows({
     id: 'item:1',
@@ -5899,7 +5951,7 @@ describe('auditRefactorEdgeCases.test.ts', () => {
     assert.deepEqual(selectTopVectorKeys(bigVec, 2), ['2000:-', '4095:+']);
   });
 
-  test('textNormalization guards __proto__, aligns surrogate slices, and produces compact signatures for large packs', () => {
+  test('textNormalization guards __proto__, aligns surrogate slices, and detects changes anywhere in large packs', () => {
     const untrusted = JSON.parse('{"a":1,"__proto__":{"polluted":true}}');
     const safe = canonicalizeValue(untrusted) as object;
     assert.equal(Object.hasOwn(safe, '__proto__'), false);
@@ -5909,13 +5961,21 @@ describe('auditRefactorEdgeCases.test.ts', () => {
     assert.equal(getSurrogateSafeSliceIndex(emojiPair, 3), 4);
     assert.equal(emojiPair.slice(0, getSurrogateSafeSliceIndex(emojiPair, 3)), 'Hi😀');
 
-    const largePack = {
+    const createPack = (changedAnswer: string) => ({
       version: 2,
-      qaData: Array.from({ length: 120 }, (_, i) => ({ id: `q-${i}`, question: `Q${i}`, answer: `A${i}` })),
+      qaData: Array.from({ length: 120 }, (_, i) => ({
+        id: `q-${i}`,
+        question: `Q${i}`,
+        answer: i === 57 ? changedAnswer : `A${i}`,
+      })),
       suggestedQuestions: [],
-    };
-    const sig = createKnowledgeSignature(largePack);
-    assert.ok(sig.includes('"qaLength":120'));
+    });
+    const original = createPack('A57');
+    const changed = createPack('edited answer');
+    const signature = createKnowledgeSignature(original);
+    assert.notEqual(signature, createKnowledgeSignature(changed));
+    assert.equal(signature, createKnowledgeSignature(createPack('A57')));
+    assert.match(signature, /^[a-f0-9]{32}:[a-z0-9]+$/);
   });
 
   test('slices emojis cleanly across keywords, citations, and shared-reference JSON blobs', async () => {
@@ -6240,9 +6300,13 @@ test('embed_text_offline parity', { skip: wasmSkipReason }, () => {
 });
 
 test('cosine_similarity parity', { skip: wasmSkipReason }, () => {
-  const a = embedTextOffline('hello world', 64);
-  const b = embedTextOffline('hello there', 64);
-  assert.equal(wasm!.cosine_similarity(a, b), cosineSimilarity(a, b));
+  const pairs: Array<[Float32Array, Float32Array]> = [
+    [embedTextOffline('hello world', 64), embedTextOffline('hello there', 64)],
+    [Float32Array.of(2, 0), Float32Array.of(10, 10)],
+  ];
+  for (const [left, right] of pairs) {
+    assert.equal(wasm!.cosine_similarity(left, right), cosineSimilarity(left, right));
+  }
 });
 
 test('select_top_vector_keys parity', { skip: wasmSkipReason }, () => {
@@ -6362,5 +6426,28 @@ test('learn_from_command parity (ignoring generated ids/timestamps)', { skip: wa
       assert.ok(Math.abs(wasmResult.similarity - jsResult.similarity) < 1e-12);
       assert.equal(LEARN_EXISTING[wasmResult.duplicateIndex]?.id, jsResult.duplicate?.id);
     }
+  }
+});
+
+
+test('deleteKnowledgeDatabase purges HNSW snapshots and keeps the SQLite connection reusable', async () => {
+  const cacheKey = 'sqlite:purge-cache-regression';
+  let disposed = false;
+  pretrainedUsearchIndexCache.set(cacheKey, {
+    index: { dispose: () => { disposed = true; } },
+    keyToRecord: new Map(),
+    generationId: 'purge-cache-regression',
+    indexed: 1,
+  } as never);
+
+  try {
+    await deleteKnowledgeDatabase();
+    assert.equal(disposed, true, 'Purging knowledge must dispose cached native HNSW indexes.');
+    assert.equal(pretrainedUsearchIndexCache.has(cacheKey), false);
+
+    await setKnowledgeMetadata('purge-reopen-probe', { ready: true });
+    assert.deepEqual(await getKnowledgeMetadata('purge-reopen-probe'), { ready: true });
+  } finally {
+    await deleteKnowledgeDatabase();
   }
 });

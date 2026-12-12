@@ -40,7 +40,7 @@ import {
   normalizeSearchText,
   sliceTextHeadSafe,
 } from './../../utils/textNormalization.ts';
-import { createKnowledgeSearchClient, createLLMClient } from './../../infrastructure/workers/workerClients.ts';
+import { createKnowledgeSearchClient, createLLMClient, recycleKnowledgeWorker } from './../../infrastructure/workers/workerClients.ts';
 import { cleanupIncompleteKnowledgeRestores } from './../../infrastructure/backup/knowledgeBackup.ts';
 import { SQLITE_SCHEMA_VERSION } from './../../infrastructure/database/generationIndexing.ts';
 import type { GenerationKnowledgeRecord } from './../../infrastructure/database/generationIndexing.ts';
@@ -981,6 +981,33 @@ export function useChatConversation({
 const DEFAULT_STEP_TIMEOUT_MS = 120_000;
 const BOOTSTRAP_ABORT_MESSAGE = 'Tác vụ khởi tạo Demi đã bị hủy.';
 
+let bootstrapOperationDrain: Promise<void> = Promise.resolve();
+
+function registerBootstrapOperationDrain(operation: Promise<unknown>) {
+  bootstrapOperationDrain = Promise.all([
+    bootstrapOperationDrain,
+    operation.then(() => undefined, () => undefined),
+  ]).then(() => undefined);
+}
+
+function waitForBootstrapOperationDrain(signal?: AbortSignal): Promise<void> {
+  if (!signal) return bootstrapOperationDrain;
+  if (signal.aborted) return Promise.reject(createAbortError(BOOTSTRAP_ABORT_MESSAGE));
+
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      reject(createAbortError(BOOTSTRAP_ABORT_MESSAGE));
+    };
+    const cleanup = () => signal.removeEventListener('abort', onAbort);
+    signal.addEventListener('abort', onAbort, { once: true });
+    bootstrapOperationDrain.then(() => {
+      cleanup();
+      resolve();
+    });
+  });
+}
+
 function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw createAbortError(BOOTSTRAP_ABORT_MESSAGE);
 }
@@ -1071,9 +1098,12 @@ async function runStep<T>(
 
     if (interrupted) {
       stepController.abort();
-      // Storage requests cannot always be cancelled. Drain the active operation
-      // before allowing a retry to start, preventing overlapping bootstrap writes.
-      await operationPromise.catch(() => undefined);
+      // Return the timeout/abort to the UI immediately, but keep a drain lock so
+      // a later bootstrap attempt cannot overlap a storage operation still in flight.
+      registerBootstrapOperationDrain(operationPromise);
+      if (name !== 'environment') {
+        recycleKnowledgeWorker(new Error(`Bootstrap step "${name}" was interrupted; recycling the shared worker to release pending RPCs.`));
+      }
     }
 
     reportProgress({
@@ -1339,7 +1369,9 @@ export function useDemiBootstrap({
 
     const runBootstrap = activeBootstrapPromiseRef.current
       .catch(() => undefined)
-      .then(() => {
+      .then(async () => {
+        if (cancelled || signal.aborted) return null;
+        await waitForBootstrapOperationDrain(signal);
         if (cancelled || signal.aborted) return null;
         return initializeDemi({
           knowledgeData: knowledgeDataRef.current,

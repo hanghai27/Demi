@@ -10,7 +10,6 @@ import {
 import { getOfflineVectorKeys } from './../../engines/retrieval/embeddingEngine.ts';
 import {
   initSqliteKnowledgeDb,
-  closeSqliteKnowledgeDb,
   isRemoteKnowledgeStore,
   remoteKnowledgeInvoke,
   remoteKnowledgeStoreInvoke,
@@ -974,16 +973,11 @@ export async function deleteKnowledgeDatabase() {
   if (remoteResult) return remoteResult;
   closeGenerationBroadcastListener();
   databasePromise = undefined;
-  // [SQLITE] Purge the SQLite store when it is initialized, then drop the
-  // cached handle so the next open starts from a clean database.
+  // Keep the worker-owned OPFS connection open after purging. Closing and
+  // reopening the SAH-pool database can leave its sync access handle reserved,
+  // causing the next operation to fail with createSyncAccessHandle().
   const sqliteDb = await initSqliteKnowledgeDb();
-  if (sqliteDb) {
-    try {
-      sqlitePurgeAllData(sqliteDb);
-    } finally {
-      await closeSqliteKnowledgeDb();
-    }
-  }
+  if (sqliteDb) sqlitePurgeAllData(sqliteDb);
 }
 
 // ---- Source-scoped repository helpers (merged from repositories.js) ----
