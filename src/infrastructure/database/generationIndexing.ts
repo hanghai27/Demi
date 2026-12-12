@@ -491,6 +491,22 @@ export function normalizeGenerationRecord(
   };
 }
 
+function validateSqlitePutRecordsOptions(
+  batchSize: number,
+  conflictPolicy: string,
+  onProgress: unknown,
+) {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2000) {
+    throw new RangeError('batchSize must be between 1 and 2000.');
+  }
+  if (!['replace', 'skip'].includes(conflictPolicy)) {
+    throw new Error('conflictPolicy must be "replace" or "skip".');
+  }
+  if (onProgress !== undefined && typeof onProgress !== 'function') {
+    throw new TypeError('onProgress must be a function.');
+  }
+}
+
 function requireNonEmptyString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.length === 0) {
     throw new TypeError(`${field} must be a non-empty string.`);
@@ -1327,15 +1343,7 @@ export async function putKnowledgeRecordsSqlite(
   if (!Array.isArray(records)) {
     throw new TypeError('records must be an array.');
   }
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2000) {
-    throw new RangeError('batchSize must be between 1 and 2000.');
-  }
-  if (!['replace', 'skip'].includes(conflictPolicy)) {
-    throw new Error('conflictPolicy must be "replace" or "skip".');
-  }
-  if (onProgress !== undefined && typeof onProgress !== 'function') {
-    throw new TypeError('onProgress must be a function.');
-  }
+  validateSqlitePutRecordsOptions(batchSize, conflictPolicy, onProgress);
 
   const pointer = sqliteEnsureActiveGeneration(db);
   const generationId = pointer.generationId;
@@ -3968,15 +3976,7 @@ export async function sqlitePutRecordsToGeneration(
     throw new TypeError('records must be an array.');
   }
   const inputRecords = records as KnowledgeRecordInput[];
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2000) {
-    throw new RangeError('batchSize must be between 1 and 2000.');
-  }
-  if (!['replace', 'skip'].includes(conflictPolicy)) {
-    throw new Error('conflictPolicy must be "replace" or "skip".');
-  }
-  if (onProgress !== undefined && typeof onProgress !== 'function') {
-    throw new TypeError('onProgress must be a function.');
-  }
+  validateSqlitePutRecordsOptions(batchSize, conflictPolicy, onProgress);
   requireNonEmptyString(generationId, 'generationId');
 
   const seen = new Set<string>();
@@ -3985,13 +3985,12 @@ export async function sqlitePutRecordsToGeneration(
       throw new TypeError('Every generation record must be an object.');
     }
     const source = requireNonEmptyString(record.source || fallbackSource || 'pack', 'record.source');
-    if (prenormalized) {
-      return (record.generationId === generationId && record.source === source
+    const normalized = prenormalized
+      ? (record.generationId === generationId && record.source === source
         ? record
-        : { ...record, generationId, source }) as GenerationKnowledgeRecord;
-    }
-    const normalized = normalizeGenerationRecord(record, source, record.id);
-    const recordId = normalized.id;
+        : { ...record, generationId, source }) as GenerationKnowledgeRecord
+      : normalizeGenerationRecord(record, source, record.id);
+    const recordId = requireNonEmptyString(normalized.id, 'record.id');
     const identity = JSON.stringify([source, recordId]);
     if (seen.has(identity)) {
       throw new Error(`Duplicate record identity in generation batch: ${source}/${recordId}.`);
