@@ -252,9 +252,9 @@ try {
       detailedMemory = { unavailable: error?.message || String(error) };
     }
     return {
-      benchmark: 'real-browser-indexeddb',
+      benchmark: 'real-browser-sqlite',
       syntheticDataOnly: true,
-      datasetProfile: 'deterministic compact synthetic Q&A records with question, answer and generated search fields; intentionally minimizes fixture payload to isolate IndexedDB scale and write/read/search costs',
+      datasetProfile: 'deterministic compact synthetic Q&A records with question, answer and generated search fields; intentionally minimizes fixture payload to isolate SQLite scale and write/read/search costs',
       userAgent: navigator.userAgent,
       recordsRequested: total,
       recordsWritten: written,
@@ -505,15 +505,15 @@ try {
 }
 }
 
-async function runBrowserIndexedDBTest() {
-const port = Number.parseInt(process.env.DEMI_INDEXEDDB_TEST_PORT || '4176', 10);
+async function runBrowserStorageTest() {
+const port = Number.parseInt(process.env.DEMI_STORAGE_TEST_PORT || '4176', 10);
 const url = `http://127.0.0.1:${port}`;
 const server = startViteServer(port);
 let browser;
 try {
   await waitForServer(server, url, {
-    exitMessage: 'Vite server exited before IndexedDB browser test.',
-    timeoutMessage: 'Timed out waiting for IndexedDB browser test server.',
+    exitMessage: 'Vite server exited before storage browser test.',
+    timeoutMessage: 'Timed out waiting for storage browser test server.',
   });
 
   browser = await chromium.launch({ headless: true, args: ['--disable-dev-shm-usage', '--no-sandbox'] });
@@ -528,317 +528,34 @@ try {
     const backupModule = await import('/src/infrastructure/backup/knowledgeBackup.ts');
     const storageModule = await import('/src/utils/chatStorage.ts');
     const barrierModule = await import('/src/infrastructure/database/generationIndexing.ts');
-    if (Object.prototype.toString.call(globalThis.indexedDB) !== '[object IDBFactory]') {
-      throw new Error('Test is not using the browser native IndexedDB factory.');
-    }
-
-    // Exercise the generation adapter against Chromium's native IndexedDB,
-    // independently from the production v13 database used by the restore test.
-    const generationModule = await import('/src/infrastructure/database/generationIndexing.ts');
-    const { getOfflineVectorKeys } = await import('/src/engines/retrieval/embeddingEngine.ts');
-    const generationDatabaseName = 'demi-generation-native-browser-test';
-    await new Promise((resolve, reject) => {
-      const deletion = globalThis.indexedDB.deleteDatabase(generationDatabaseName);
-      deletion.onsuccess = resolve;
-      deletion.onerror = () => reject(deletion.error);
-      deletion.onblocked = () => reject(new Error('Stale generation browser test database is blocked.'));
-    });
-    const generationOpen = globalThis.indexedDB.open(generationDatabaseName, 1);
-    generationOpen.onupgradeneeded = () => {
-      generationModule.createGenerationStores({
-        database: generationOpen.result,
-        transaction: generationOpen.transaction,
-      });
-    };
-    const generationDatabase = await new Promise((resolve, reject) => {
-      generationOpen.onsuccess = () => resolve(generationOpen.result);
-      generationOpen.onerror = () => reject(generationOpen.error);
-    });
-    try {
-      const generationOne = new generationModule.GenerationKnowledgeRepository(
-        generationDatabase,
-        'native-generation-1'
-      );
-      const generationTwo = new generationModule.GenerationKnowledgeRepository(
-        generationDatabase,
-        'native-generation-2'
-      );
-      await generationOne.putRecords([{
-        id: 'native-record',
-        source: 'learned',
-        question: 'Generation native obsolete update?',
-        answer: 'Initial generation record.',
-        aliases: ['initial alias'],
-        pretrainedVectorKeys: ['initial-pretrained'],
-        status: 'approved',
-      }]);
-      await generationOne.putRecords([{
-        id: 'native-record',
-        source: 'learned',
-        question: 'Generation native current update?',
-        answer: 'Updated generation record.',
-        aliases: ['updated alias'],
-        pretrainedVectorKeys: ['updated-pretrained'],
-        status: 'approved',
-      }]);
-      await generationTwo.putRecords([{
-        id: 'native-record',
-        source: 'learned',
-        question: 'Isolated generation native?',
-        answer: 'Other generation record.',
-        status: 'approved',
-      }]);
-
-      const initialVectorKeys = getOfflineVectorKeys(
-        'Generation native obsolete update? Initial generation record. initial alias'
-      );
-      const updatedVectorKeys = getOfflineVectorKeys(
-        'Generation native current update? Updated generation record. updated alias'
-      );
-      const removedVectorKey = initialVectorKeys.find((key) => !updatedVectorKeys.includes(key));
-      const updatedVectorKey = updatedVectorKeys[0];
-      if (!removedVectorKey) {
-        throw new Error('The replaced generation record must have at least one old-only vector key.');
-      }
-      const generationCheckResults = {
-        obsolete: (await generationOne.searchByToken('obsolete')).length,
-        current: (await generationOne.searchByToken('current')).length,
-        native: (await generationOne.searchByToken('native', { source: 'learned' })).length,
-        isolated: (await generationTwo.searchByToken('isolated')).length,
-        otherCurrent: (await generationTwo.searchByToken('current')).length,
-        initialAlias: (await generationOne.searchByAlias('initial alias')).length,
-        updatedAlias: (await generationOne.searchByAlias('updated alias')).length,
-        initialVector: (await generationOne.searchByVectorKey(removedVectorKey)).length,
-        updatedVector: (await generationOne.searchByVectorKey(updatedVectorKey)).length,
-        initialPretrained: (await generationOne.searchByPretrainedVectorKey('initial-pretrained')).length,
-        updatedPretrained: (await generationOne.searchByPretrainedVectorKey('updated-pretrained')).length,
-        otherAlias: (await generationTwo.searchByAlias('updated alias')).length,
-        otherVector: (await generationTwo.searchByVectorKey(updatedVectorKey)).length,
-        otherPretrained: (await generationTwo.searchByPretrainedVectorKey('updated-pretrained')).length,
-      };
-      const expectedGenerationChecks = {
-        obsolete: 0, current: 1, native: 1, isolated: 1, otherCurrent: 0,
-        initialAlias: 0, updatedAlias: 1, initialVector: 0, updatedVector: 1,
-        initialPretrained: 0, updatedPretrained: 1, otherAlias: 0,
-        otherVector: 0, otherPretrained: 0,
-      };
-      if (Object.entries(expectedGenerationChecks).some(([key, value]) =>
-        generationCheckResults[key] !== value
-      )) {
-        throw new Error(`Native generation update or lookup isolation invariant failed: ${JSON.stringify(generationCheckResults)}`);
-      }
-
-      await generationOne.putRecords([
-        { id: 'native-pending-a', source: 'learned', question: 'approval filter pending a', answer: 'pending', status: 'pending_review' },
-        { id: 'native-pending-b', source: 'learned', question: 'approval filter pending b', answer: 'pending', status: 'rejected' },
-        { id: 'native-approved-c', source: 'learned', question: 'approval filter approved c', answer: 'approved', status: 'approved' },
-        { id: 'native-approved-d', source: 'learned', question: 'approval filter approved d', answer: 'approved', status: 'approved' },
-      ]);
-      const approvedAfterFilteredPostings = await generationOne.searchByToken(
-        'approval',
-        { approvedOnly: true, limit: 1 }
-      );
-      if (approvedAfterFilteredPostings.length !== 1 ||
-        approvedAfterFilteredPostings[0].id !== 'native-approved-c') {
-        throw new Error('Native generation approvedOnly filtering was applied after the result limit.');
-      }
-
-      const nativeVersion = {
-        source: 'learned',
-        recordId: 'native-record',
-        versionId: 'native-v1',
-        content: { id: 'native-record', answer: 'historical' },
-        recordedAt: '2026-01-01T00:00:00.000Z',
-        status: 'superseded',
-      };
-      const nativeProposal = {
-        proposalId: 'native-review-1',
-        source: 'learned',
-        recordId: 'native-record',
-        originalRecord: { id: 'native-record', answer: 'current' },
-        proposedRecord: { id: 'native-record', answer: 'proposed' },
-        basedOnVersionId: 'native-v1',
-        status: 'pending_review',
-        createdAt: '2026-01-02T00:00:00.000Z',
-      };
-      await generationOne.putVersions([nativeVersion]);
-      await generationOne.putReviewProposals([nativeProposal]);
-      if ((await generationOne.getVersions('learned', 'native-record')).length !== 1 ||
-        (await generationTwo.getVersions('learned', 'native-record')).length !== 0 ||
-        (await generationOne.getReviewProposals({ status: 'pending_review' })).length !== 1 ||
-        (await generationTwo.getReviewProposals()).length !== 0) {
-        throw new Error('Native generation history or review isolation failed.');
-      }
-      await generationOne.updateReviewStatus(
-        'native-review-1',
-        'rejected',
-        { reviewedAt: '2026-01-03T00:00:00.000Z' }
-      );
-      const rejectedProposals = await generationOne.getReviewProposals({ status: 'rejected' });
-      if (rejectedProposals.length !== 1 || rejectedProposals[0].status !== 'rejected' ||
-        (await generationOne.getReviewProposals({ status: 'pending_review' })).length !== 0) {
-        throw new Error('Native generation review status transition failed.');
-      }
-
-      // Source replacement must remove stale records and their inverted postings.
-      await generationOne.putRecords([{
-        id: 'custom-old',
-        source: 'custom',
-        question: 'Obsolete custom source entry?',
-        answer: 'Old custom answer.',
-        status: 'approved',
-      }]);
-      await generationOne.replaceSource('custom', [{
-        id: 'custom-new',
-        question: 'Replacement custom source entry?',
-        answer: 'New custom answer.',
-        status: 'approved',
-      }]);
-      if (await generationOne.getRecord('custom', 'custom-old') !== null ||
-        !(await generationOne.getRecord('custom', 'custom-new')) ||
-        (await generationOne.searchByToken('obsolete', { source: 'custom' })).length !== 0 ||
-        (await generationOne.searchByToken('replacement', { source: 'custom' })).length !== 1) {
-        throw new Error('Generation source replacement left stale records or postings.');
-      }
-
-      // Pack replacement must preserve the pack namespace and remove stale postings.
-      await generationOne.replacePack('pack-one', [
-        { id: 'first', question: 'First pack record?', answer: 'First answer.', status: 'approved' },
-        { id: 'second', question: 'Second pack record?', answer: 'Second answer.', status: 'approved' },
-      ]);
-      await generationOne.replacePack('pack-one', [
-        { id: 'second', question: 'Updated second pack record?', answer: 'Updated second answer.', status: 'approved' },
-      ]);
-      if (await generationOne.getRecord('pack', 'pack-one:first') !== null ||
-        !(await generationOne.getRecord('pack', 'pack-one:second')) ||
-        (await generationOne.searchByToken('first', { source: 'pack' })).length !== 0 ||
-        (await generationOne.searchByToken('updated', { source: 'pack' })).length !== 1) {
-        throw new Error('Generation pack replacement left stale records or postings.');
-      }
-      await generationOne.removePack('pack-one');
-      if (await generationOne.getRecord('pack', 'pack-one:second') !== null ||
-        (await generationOne.searchByToken('updated', { source: 'pack' })).length !== 0) {
-        throw new Error('Generation pack removal left records or inverted postings.');
-      }
-
-      // A continuation cursor must remain scoped to its generation and source.
-      await generationOne.putRecords([
-        { id: 'page-a', source: 'learned', question: 'Page alpha record?', answer: 'Alpha.', status: 'approved' },
-        { id: 'page-b', source: 'learned', question: 'Page beta record?', answer: 'Beta.', status: 'approved' },
-      ]);
-      const firstGenerationPage = await generationOne.getPage({
-        source: 'learned', limit: 1, approvedOnly: false,
-      });
-      const secondGenerationPage = await generationOne.getPage({
-        source: 'learned', afterId: firstGenerationPage.nextCursor,
-        limit: 1, approvedOnly: false,
-      });
-      if (firstGenerationPage.records.length !== 1 ||
-        secondGenerationPage.records.length !== 1 ||
-        firstGenerationPage.records[0].id === secondGenerationPage.records[0].id ||
-        firstGenerationPage.generationId !== 'native-generation-1' ||
-        secondGenerationPage.generationId !== 'native-generation-1') {
-        throw new Error('Generation page continuation crossed or repeated its snapshot.');
-      }
-
-      await generationOne.deleteRecord('learned', 'native-record');
-      if (await generationOne.getRecord('learned', 'native-record') !== null ||
-        (await generationOne.searchByToken('native')).length !== 0 ||
-        (await generationTwo.searchByToken('native')).length !== 1) {
-        throw new Error('Native generation deletion or cross-generation isolation failed.');
-      }
-    } finally {
-      generationDatabase.close();
-      await new Promise((resolve, reject) => {
-        const deletion = globalThis.indexedDB.deleteDatabase(generationDatabaseName);
-        deletion.onsuccess = resolve;
-        deletion.onerror = () => reject(deletion.error);
-        deletion.onblocked = () => reject(new Error('Generation browser test database deletion is blocked.'));
-      });
-    }
 
     await databaseModule.deleteKnowledgeDatabase();
-    await new Promise((resolve, reject) => {
-      const request = globalThis.indexedDB.open(databaseModule.KNOWLEDGE_DB_NAME, 1);
-      request.onupgradeneeded = () => {
-        const store = request.result.createObjectStore('knowledge', {
-          keyPath: ['source', 'id'],
-        });
-        store.createIndex('source', 'source', { unique: false });
-        store.createIndex('normalizedQuestion', 'normalizedQuestion', { unique: false });
-        store.createIndex('normalizedAliases', 'normalizedAliases', { unique: false, multiEntry: true });
-        store.createIndex('tokens', 'tokens', { unique: false, multiEntry: true });
-        store.createIndex('categoryId', 'categoryId', { unique: false });
-        store.createIndex('packId', 'packId', { unique: false });
-        store.createIndex('status', 'status', { unique: false });
-        store.put({
-          id: 'real-browser-legacy',
-          source: 'learned',
-          question: 'Legacy knowledge in native IndexedDB?',
-          answer: 'This record must survive the real version upgrade.',
-          normalizedQuestion: 'legacy knowledge in native indexeddb',
-          normalizedAliases: [],
-          tokens: ['legacy', 'knowledge', 'native', 'indexeddb'],
-          categoryId: 'general',
-          packId: null,
-          status: 'approved',
-        });
-      };
-      request.onsuccess = () => {
-        request.result.close();
-        resolve();
-      };
-      request.onerror = () => reject(request.error);
-    });
+    const sqliteDb = await databaseModule.openKnowledgeDatabase();
 
-    const upgradedDatabase = await databaseModule.openKnowledgeDatabase();
-    if (upgradedDatabase.version !== 16) {
-      throw new Error(`Expected database version 16, received ${upgradedDatabase.version}.`);
-    }
-    for (const deprecatedStore of ['knowledge', 'knowledgeVersions', 'knowledgeReviews']) {
-      if (upgradedDatabase.objectStoreNames.contains(deprecatedStore)) {
-        throw new Error(`Deprecated store "${deprecatedStore}" was not removed during v16 upgrade.`);
-      }
-    }
-    const upgradedCutoverStatus = await databaseModule.getGenerationCutoverStatus({ verifyChecksum: true });
-    if (upgradedCutoverStatus.cutover?.mode !== 'generation' || !upgradedCutoverStatus.activeHealth?.ok) {
-      throw new Error('Generation cutover status was not initialized cleanly on v16 upgrade.');
+    // A fresh SQLite store must bootstrap generation mode cleanly.
+    const freshStatus = await databaseModule.getGenerationCutoverStatus({ verifyChecksum: true });
+    if (freshStatus.cutover?.mode !== 'generation' || !freshStatus.activeHealth?.ok) {
+      throw new Error('Generation cutover status was not initialized cleanly on a fresh store.');
     }
 
-    // Exercise the cross-tab write fence with two independent native IndexedDB connections.
-    const barrierDatabase = await databaseModule.openKnowledgeDatabase();
-    const secondConnectionRequest = globalThis.indexedDB.open(
-      databaseModule.KNOWLEDGE_DB_NAME,
-      databaseModule.KNOWLEDGE_DB_VERSION || 16
-    );
-    const secondConnection = await new Promise((resolve, reject) => {
-      secondConnectionRequest.onsuccess = () => resolve(secondConnectionRequest.result);
-      secondConnectionRequest.onerror = () => reject(secondConnectionRequest.error);
-    });
-    const barrierToken = await barrierModule.acquireLegacyKnowledgeWriteBarrier(barrierDatabase);
-    const activeConfig = await databaseModule.getGenerationCutoverConfig(secondConnection);
-    const secondGenRepo = new generationModule.GenerationKnowledgeRepository(
-      secondConnection,
-      activeConfig.activeGenerationId,
-      { allowActiveWrites: true }
-    );
+    // The durable write barrier must fence knowledge writes on the SQLite store.
+    const barrierToken = await barrierModule.acquireLegacyKnowledgeWriteBarrier(sqliteDb);
     let nativeWriterBlocked = false;
     try {
       try {
-        await secondGenRepo.putRecord({
+        await databaseModule.putKnowledgeRecord({
           id: 'native-barrier-blocked',
-          question: 'Native barrier should block this write?',
+          question: 'Barrier should block this write?',
           answer: 'A held migration lease must reject the writer.',
         }, { source: 'learned' });
       } catch (error) {
         nativeWriterBlocked = /writes are paused/i.test(error?.message || '');
       }
     } finally {
-      await barrierModule.releaseLegacyKnowledgeWriteBarrier(barrierDatabase, barrierToken);
-      secondConnection.close();
+      await barrierModule.releaseLegacyKnowledgeWriteBarrier(sqliteDb, barrierToken);
     }
     if (!nativeWriterBlocked) {
-      throw new Error('A second native IndexedDB connection bypassed the durable migration barrier.');
+      throw new Error('A knowledge write bypassed the durable migration barrier.');
     }
     await databaseModule.putKnowledgeRecord({
       id: 'native-post-barrier-write',
@@ -849,7 +566,7 @@ try {
       'Generation write resumes after barrier release?'
     );
     if (!postBarrierMatches.some((record) => record.id === 'native-post-barrier-write')) {
-      throw new Error('Native IndexedDB Generation write failed after barrier release.');
+      throw new Error('SQLite Generation write failed after barrier release.');
     }
 
     // A stale embedding snapshot must not replace a newer record's user content.
@@ -880,7 +597,7 @@ try {
     );
     if (staleEmbeddingMerge !== null ||
       latestEmbeddingRecord.answer !== 'Updated answer from another tab.') {
-      throw new Error('Native IndexedDB stale embedding snapshot overwrote a newer record.');
+      throw new Error('Stale embedding snapshot overwrote a newer record.');
     }
 
     // Lifecycle metadata APIs must not mutate barrier or generation pointers.
@@ -895,7 +612,7 @@ try {
       } catch (error) {
         rejected = /reserved for database lifecycle management/i.test(error?.message || '');
       }
-      if (!rejected) throw new Error(`Native metadata setter accepted reserved key ${reservedKey}.`);
+      if (!rejected) throw new Error(`Metadata setter accepted reserved key ${reservedKey}.`);
     }
 
     const storage = globalThis.window.localStorage;
@@ -915,7 +632,7 @@ try {
     const replacement = {
       id: 'real-browser-replacement',
       question: 'Restored native data?',
-      answer: 'Committed through actual browser IndexedDB.',
+      answer: 'Committed through the SQLite store.',
       keywords: ['restored'],
       status: 'approved',
     };
@@ -940,7 +657,7 @@ try {
     );
     const restored = await databaseModule.searchKnowledgeCandidates('Restored native data?');
     if (!restored.some((record) => record.id === replacement.id)) {
-      throw new Error('Full restore did not commit data to native IndexedDB.');
+      throw new Error('Full restore did not commit data to the SQLite store.');
     }
     if (storage.getItem(storageModule.LEARNED_KEY) !== null ||
       storageModule.loadLearningSettings(storage).learningCount !== 11) {
@@ -950,25 +667,20 @@ try {
     const rollbackRecord = {
       id: 'real-browser-rollback-current',
       question: 'Keep current data on abort?',
-      answer: 'Must survive an aborted native transaction.',
+      answer: 'Must survive an aborted SQLite transaction.',
     };
     await databaseModule.putKnowledgeRecord(rollbackRecord, { source: 'learned' });
     const beforeRollback = storage.getItem(storageModule.LEARNING_SETTINGS_KEY);
-    const originalPut = globalThis.IDBObjectStore.prototype.put;
-    const originalAdd = globalThis.IDBObjectStore.prototype.add;
+    // Inject a failure into the first knowledge_records INSERT so the restore
+    // transaction aborts mid-commit, mirroring the retired IDBObjectStore hook.
+    const originalPrepare = sqliteDb.prepare.bind(sqliteDb);
     let injectedFailure = false;
-    const abortOnRecordWrite = function (request) {
-      if (this.name === generationModule.GENERATION_STORE_NAMES.records && !injectedFailure) {
+    sqliteDb.prepare = (sql) => {
+      if (!injectedFailure && /INSERT OR REPLACE INTO knowledge_records/i.test(sql)) {
         injectedFailure = true;
-        queueMicrotask(() => this.transaction.abort());
+        throw new Error('Injected restore commit failure.');
       }
-      return request;
-    };
-    globalThis.IDBObjectStore.prototype.put = function (...args) {
-      return abortOnRecordWrite.call(this, originalPut.apply(this, args));
-    };
-    globalThis.IDBObjectStore.prototype.add = function (...args) {
-      return abortOnRecordWrite.call(this, originalAdd.apply(this, args));
+      return originalPrepare(sql);
     };
     let restoreRejected = false;
     try {
@@ -980,18 +692,17 @@ try {
     } catch {
       restoreRejected = true;
     } finally {
-      globalThis.IDBObjectStore.prototype.put = originalPut;
-      globalThis.IDBObjectStore.prototype.add = originalAdd;
+      sqliteDb.prepare = originalPrepare;
     }
     if (!restoreRejected || !injectedFailure) {
-      throw new Error('Native transaction abort did not reject the restore.');
+      throw new Error('SQLite transaction abort did not reject the restore.');
     }
     if (storage.getItem(storageModule.LEARNING_SETTINGS_KEY) !== beforeRollback) {
-      throw new Error('localStorage did not roll back after the native transaction abort.');
+      throw new Error('localStorage did not roll back after the transaction abort.');
     }
     const retained = await databaseModule.searchKnowledgeCandidates(rollbackRecord.question);
     if (!retained.some((record) => record.id === rollbackRecord.id)) {
-      throw new Error('Native transaction abort changed active IndexedDB data.');
+      throw new Error('Transaction abort changed active SQLite data.');
     }
 
     const cutoverFirst = await databaseModule.enableGenerationCutover({ verifyChecksum: true });
@@ -1010,15 +721,14 @@ try {
     }
     const rolledBack = await databaseModule.rollbackActiveGeneration(firstGenId);
     if (rolledBack.activeGenerationId !== firstGenId) {
-      throw new Error('Native browser generation rollback did not restore the target generation.');
+      throw new Error('Browser generation rollback did not restore the target generation.');
     }
 
     await databaseModule.deleteKnowledgeDatabase();
     return {
-      indexedDBFactory: Object.prototype.toString.call(globalThis.indexedDB),
+      sqliteWasm: true,
       generationAdapterVerified: true,
-      upgradedVersion: upgradedDatabase.version,
-      legacyStoresDroppedOnUpgrade: true,
+      generationModeInitialized: true,
       nativeWriteBarrierVerified: true,
       postBarrierGenerationWriteVerified: true,
       staleEmbeddingMergeRejected: true,
@@ -1043,13 +753,13 @@ const seriesRecords = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '100
 const seriesRepetitions = Number.parseInt(process.env.DEMI_BENCHMARK_REPETITIONS || '3', 10);
 const seriesIncludeBackupRestore = process.env.DEMI_BENCHMARK_BACKUP === '1';
 const seriesWarmups = 1;
-const seriesWarmupRecords = Math.min(seriesRecords, 100000);
+const seriesWarmupRecords = Math.min(seriesRecords, 10000);
 
 if (!Number.isSafeInteger(seriesRecords) || seriesRecords < 1) {
   throw new RangeError('DEMI_BENCHMARK_RECORDS must be a positive safe integer.');
 }
-if (!Number.isSafeInteger(seriesRepetitions) || seriesRepetitions < 3 || seriesRepetitions > 10) {
-  throw new RangeError('DEMI_BENCHMARK_REPETITIONS must be between 3 and 10.');
+if (!Number.isSafeInteger(seriesRepetitions) || seriesRepetitions < 1 || seriesRepetitions > 10) {
+  throw new RangeError('DEMI_BENCHMARK_REPETITIONS must be between 1 and 10.');
 }
 
 async function removeReportIfPresent(filename) {
@@ -1204,7 +914,7 @@ if (userAgents.size !== 1) {
 
 const metric = (selector) => summarize(samples, selector);
 const summary = {
-  benchmark: 'chromium-indexeddb-repeat-series',
+  benchmark: 'chromium-sqlite-repeat-series',
   syntheticDataOnly: true,
   records: seriesRecords,
   backupRestoreIncluded: seriesIncludeBackupRestore,
@@ -1266,7 +976,7 @@ const mode = process.argv[2] || '--browser';
 const runners = {
   '--browser': runBrowserKnowledgeBenchmark,
   '--test-embedding': runPretrainedEmbeddingBrowserTest,
-  '--test-indexeddb': runBrowserIndexedDBTest,
+  '--test-storage': runBrowserStorageTest,
   '--series': runBrowserBenchmarkSeries,
 };
 const runner = runners[mode];

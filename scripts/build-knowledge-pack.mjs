@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { normalizeText } from './../src/utils/textNormalization.ts';
+import { buildFlatKnowledgeBuffer, FLAT_KNOWLEDGE_BUFFER_VERSION } from './../src/features/knowledge/knowledgePack.ts';
 
 export const KNOWLEDGE_PACK_SCHEMA_VERSION = 1;
 const MAX_PACK_RECORDS = 20000;
@@ -115,8 +116,22 @@ async function writeKnowledgePack(records, options, outputDirectory) {
   const { manifest, jsonl } = buildKnowledgePack(records, options);
   const directory = path.resolve(outputDirectory);
   await mkdir(directory, { recursive: true });
+  // [SQLITE] Also emit the Flat Binary Buffer artifact: one linear ArrayBuffer
+  // (header + Uint32 offset table + UTF-8 payload) that the runtime loads
+  // directly into RAM for O(1) Top-K hydration without per-record JS objects.
+  const flatBuffer = buildFlatKnowledgeBuffer(records);
+  const flatFileName = `${manifest.packId}.flatbin`;
+  const flatSha256 = createHash('sha256').update(Buffer.from(flatBuffer)).digest('hex');
+  manifest.flatbin = {
+    format: 'flatbin',
+    version: FLAT_KNOWLEDGE_BUFFER_VERSION,
+    fileName: flatFileName,
+    bytes: flatBuffer.byteLength,
+    sha256: flatSha256,
+  };
   await Promise.all([
     writeFile(path.join(directory, manifest.fileName), jsonl, 'utf8'),
+    writeFile(path.join(directory, flatFileName), Buffer.from(flatBuffer)),
     writeFile(
       path.join(directory, `${manifest.packId}.manifest.json`),
       `${JSON.stringify(manifest, null, 2)}\n`,

@@ -42,6 +42,7 @@ import {
 } from './../../utils/textNormalization.ts';
 import { createKnowledgeSearchClient, createLLMClient } from './../../infrastructure/workers/workerClients.ts';
 import { cleanupIncompleteKnowledgeRestores } from './../../infrastructure/backup/knowledgeBackup.ts';
+import { SQLITE_SCHEMA_VERSION } from './../../infrastructure/database/generationIndexing.ts';
 import type { GenerationKnowledgeRecord } from './../../infrastructure/database/generationIndexing.ts';
 import type { KnowledgeEntry } from './../../engines/retrieval/chatbotEngine.ts';
 
@@ -985,7 +986,7 @@ function throwIfAborted(signal?: AbortSignal) {
 }
 
 /**
- * Timeout hoặc abort dừng chuỗi khởi tạo; thao tác IndexedDB đang chạy
+ * Timeout hoặc abort dừng chuỗi khởi tạo; thao tác lưu trữ đang chạy
  * không thể bị hủy an toàn và phải tự hoàn tất trước khi được giải phóng.
  */
 async function runStep<T>(
@@ -1070,7 +1071,7 @@ async function runStep<T>(
 
     if (interrupted) {
       stepController.abort();
-      // IndexedDB requests cannot always be cancelled. Drain the active operation
+      // Storage requests cannot always be cancelled. Drain the active operation
       // before allowing a retry to start, preventing overlapping bootstrap writes.
       await operationPromise.catch(() => undefined);
     }
@@ -1110,8 +1111,8 @@ export async function initializeDemi(options: BootstrapOptions) {
     'environment',
     'Kiểm tra môi trường trình duyệt',
     () => {
-      if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
-        throw new Error('Demi cần chạy trong trình duyệt có hỗ trợ IndexedDB.');
+      if (typeof window === 'undefined') {
+        throw new Error('Demi cần chạy trong trình duyệt.');
       }
     },
     onProgress,
@@ -1119,7 +1120,7 @@ export async function initializeDemi(options: BootstrapOptions) {
     signal
   );
 
-  const database = await runStep(
+  await runStep(
     'database',
     'Mở cơ sở dữ liệu kiến thức',
     () => openKnowledgeDatabase(),
@@ -1261,7 +1262,7 @@ export async function initializeDemi(options: BootstrapOptions) {
   }
 
   return {
-    databaseVersion: database.version,
+    databaseVersion: SQLITE_SCHEMA_VERSION,
     learnedRecords: learnedPage.records,
     learnedTotal,
     reviewProposals,
@@ -1381,7 +1382,7 @@ export function useDemiBootstrap({
         }
         disposeClient();
 
-        console.warn('Demi: IndexedDB chưa sẵn sàng. Chỉ sử dụng dữ liệu gốc đã đóng gói; không nạp kho cá nhân vào RAM.', error);
+        console.warn('Demi: kho kiến thức chưa sẵn sàng. Chỉ sử dụng dữ liệu gốc đã đóng gói; không nạp kho cá nhân vào RAM.', error);
 
         onFailureRef.current(error);
 
@@ -1389,7 +1390,7 @@ export function useDemiBootstrap({
         let errorMessage = 'Không thể khởi tạo kho dữ liệu cục bộ.';
         if (error instanceof Error) {
           if (error.name === 'SecurityError') {
-            errorMessage = 'Trình duyệt đang chặn IndexedDB (có thể do chế độ ẩn danh). Vui lòng tắt ẩn danh để lưu dữ liệu.';
+            errorMessage = 'Trình duyệt đang chặn bộ nhớ cục bộ (có thể do chế độ ẩn danh). Vui lòng tắt ẩn danh để lưu dữ liệu.';
           } else {
             errorMessage = error.message;
           }

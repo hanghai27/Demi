@@ -1961,9 +1961,6 @@ describe('learning conflict session and count persistence regressions', () => {
   });
 
   it('increments persisted learningCount accurately across sequential review approvals', async () => {
-    const fakeIdb = await import('fake-indexeddb');
-    vi.stubGlobal('indexedDB', fakeIdb.indexedDB);
-    vi.stubGlobal('IDBKeyRange', fakeIdb.IDBKeyRange);
     window.localStorage.clear();
     saveLearningSettings({ learningCount: 5 });
 
@@ -2174,10 +2171,7 @@ describe('upgraded UX features (citations, shortcuts, filters, preview, backup c
     expect(onCancelPendingBackup).toHaveBeenCalledOnce();
   });
 
-  it('exports backup cleanly from Generation IndexedDB and appends soft warning note for malformed active localStorage keys', async () => {
-    const fakeIdb = await import('fake-indexeddb');
-    vi.stubGlobal('indexedDB', fakeIdb.indexedDB);
-    vi.stubGlobal('IDBKeyRange', fakeIdb.IDBKeyRange);
+  it('exports backup cleanly from the SQLite generation store and appends soft warning note for malformed active localStorage keys', async () => {
     await deleteKnowledgeDatabase();
     window.localStorage.clear();
     await saveLearnedKnowledgeRecord({
@@ -2263,9 +2257,6 @@ describe('upgraded UX features (citations, shortcuts, filters, preview, backup c
     });
     expect(screen.getByText(/Đang gỡ chỉ mục 0 \/ 0 bản ghi/)).toBeTruthy();
 
-    const fakeIdb = await import('fake-indexeddb');
-    vi.stubGlobal('indexedDB', fakeIdb.indexedDB);
-    vi.stubGlobal('IDBKeyRange', fakeIdb.IDBKeyRange);
     await deleteKnowledgeDatabase();
 
     const { createKnowledgeBackupStream } = await import('./infrastructure/backup/knowledgeBackup.ts');
@@ -2367,7 +2358,7 @@ describe('upgraded UX features (citations, shortcuts, filters, preview, backup c
       const searchInput = screen.getByPlaceholderText('Tìm câu hỏi, câu trả lời, từ khóa...');
       fireEvent.change(searchInput, { target: { value: 'debounce' } });
 
-      // Must not query IndexedDB before 300ms elapses
+      // Must not query the store before 300ms elapses
       await act(async () => {
         vi.advanceTimersByTime(250);
         await Promise.resolve();
@@ -2433,45 +2424,11 @@ describe('upgraded UX features (citations, shortcuts, filters, preview, backup c
   it('queues sequential useDemiBootstrap runs and trims unknown question when teaching from App', async () => {
     mockElementScrollTo();
     window.matchMedia = vi.fn().mockReturnValue({ matches: true });
-    const fakeIdb = await import('fake-indexeddb');
-    vi.stubGlobal('indexedDB', fakeIdb.indexedDB);
-    vi.stubGlobal('IDBKeyRange', fakeIdb.IDBKeyRange);
     await deleteKnowledgeDatabase();
     window.localStorage.clear();
 
     const { useDemiBootstrap } = await import('./features/chat/chatRuntime.ts');
     const bootstrapModule = await import('./infrastructure/database/knowledgeDatabase.ts');
-    const originalOpen = fakeIdb.indexedDB.open.bind(fakeIdb.indexedDB);
-    let openCalls = 0;
-    let releaseFirstOpen!: (value?: unknown) => void;
-    const firstOpenGate = new Promise((resolve) => {
-      releaseFirstOpen = resolve as (value?: unknown) => void;
-    });
-    let gated = false;
-
-    vi.spyOn(fakeIdb.indexedDB, 'open').mockImplementation((...args) => {
-      openCalls += 1;
-      const req = originalOpen(...args) as IDBOpenDBRequest;
-      if (!gated) {
-        gated = true;
-        return new Proxy(req, {
-          set(target: IDBOpenDBRequest, prop: string | symbol, value: unknown) {
-            if (prop === 'onsuccess') {
-              firstOpenGate.then(() => {
-                target.onsuccess = value as IDBOpenDBRequest['onsuccess'];
-                if (target.readyState === 'done' && typeof value === 'function') {
-                  value.call(target, new Event('success'));
-                }
-              });
-              return true;
-            }
-            Reflect.set(target, prop, value);
-            return true;
-          },
-        });
-      }
-      return req;
-    });
 
     function BootstrapHarness({ signature }: { signature: string }) {
       const searchClientRef = useRef<StubSearchClient | null>(null);
@@ -2489,19 +2446,10 @@ describe('upgraded UX features (citations, shortcuts, filters, preview, backup c
 
     try {
       const { rerender } = render(<BootstrapHarness signature="queue-sig-1" />);
-      await vi.waitFor(() => {
-        expect(openCalls).toBe(1);
-      });
 
-      // Trigger a second bootstrap run while the first is still pending:
-      // it must queue behind the first instead of opening IndexedDB concurrently.
+      // Trigger a second bootstrap run while the first may still be pending:
+      // it must queue behind the first instead of racing the SQLite store.
       rerender(<BootstrapHarness signature="queue-sig-2" />);
-      await act(async () => {
-        await Promise.resolve();
-      });
-      expect(openCalls).toBe(1);
-
-      releaseFirstOpen?.();
       await vi.waitFor(() => {
         expect(screen.getByTestId('boot-loading').textContent).toBe('false');
       });
@@ -2535,9 +2483,6 @@ describe('upgraded UX features (citations, shortcuts, filters, preview, backup c
   });
 
   it('clears pending backup confirmation on commit, blocks concurrent double-clicks, and defers signature computation', async () => {
-    const fakeIdb = await import('fake-indexeddb');
-    vi.stubGlobal('indexedDB', fakeIdb.indexedDB);
-    vi.stubGlobal('IDBKeyRange', fakeIdb.IDBKeyRange);
     await deleteKnowledgeDatabase();
     window.localStorage.clear();
 

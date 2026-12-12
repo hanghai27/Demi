@@ -16,15 +16,16 @@
     "benchmark:knowledge": "node scripts/benchmark-knowledge.mjs --browser",
     "benchmark:knowledge:browser": "node scripts/benchmark-knowledge.mjs --browser",
     "test:embedding:browser": "node scripts/benchmark-knowledge.mjs --test-embedding",
-    "test:indexeddb:browser": "node scripts/benchmark-knowledge.mjs --test-indexeddb",
+    "test:storage:browser": "node scripts/benchmark-knowledge.mjs --test-storage",
     "test:ui:browser": "node scripts/test-browser.mjs ui",
-    "check:release": "npm run check && npm run test:ui:browser && npm run test:indexeddb:browser && npm run test:embedding:browser",
+    "check:release": "npm run check && npm run test:ui:browser && npm run test:storage:browser && npm run test:embedding:browser",
     "test:llm:browser": "node scripts/test-browser.mjs llm",
     "benchmark:knowledge:series": "node scripts/benchmark-knowledge.mjs --series",
     "test:wasm:browser": "node scripts/test-browser.mjs wasm"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
+    "@sqlite.org/sqlite-wasm": "^3.54.1-build1",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1"
@@ -41,7 +42,6 @@
     "@vitejs/plugin-react": "^6.1.1",
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
-    "fake-indexeddb": "^6.2.4",
     "globals": "^17.14.0",
     "jsdom": "^26.1.0",
     "playwright": "^1.57.0",

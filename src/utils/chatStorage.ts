@@ -24,7 +24,7 @@ export const CUSTOM_KNOWLEDGE_KEY = 'demi_atgt_custom_knowledge_v1';
 export const CUSTOM_KNOWLEDGE_BASE_KEY = 'demi_atgt_custom_knowledge_base_v1';
 
 const KNOWLEDGE_LIMITS = Object.freeze({
-  // IndexedDB is authoritative; these limits validate legacy JSON imports/backups.
+  // The SQLite knowledge store is authoritative; these limits validate legacy JSON imports/backups.
   // Keep them high enough to avoid silently rejecting large local knowledge stores.
   maxFileEntries: KNOWLEDGE_RECORD_LIMITS.maxEntries,
   maxCustomEntries: KNOWLEDGE_RECORD_LIMITS.maxEntries,

@@ -2873,7 +2873,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }: {
     try {
       await saveLearnedKnowledgeRecord(result.entry);
     } catch (error) {
-      appendBotReply(`Không lưu được kiến thức vào IndexedDB: ${formatErrorMessage(error)}`);
+      appendBotReply(`Không lưu được kiến thức vào kho lưu trữ: ${formatErrorMessage(error)}`);
       return;
     }
 
@@ -2966,7 +2966,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }: {
     try {
       await replaceAllLearnedKnowledge((snapshot as { learned: Parameters<typeof replaceAllLearnedKnowledge>[0] }).learned);
     } catch (error) {
-      appendBotReply(`Không thể khôi phục kho kiến thức trong IndexedDB: ${formatErrorMessage(error)}`);
+      appendBotReply(`Không thể khôi phục kho kiến thức: ${formatErrorMessage(error)}`);
       return;
     }
 
@@ -2974,7 +2974,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }: {
     await refreshLearnedKnowledge();
     setUnknownQuestions(loadUnknownQuestions());
     if (!localRestored) {
-      appendBotReply('Đã khôi phục kho kiến thức trong IndexedDB nhưng không cập nhật được lịch sử/câu hỏi chưa biết trong localStorage.');
+      appendBotReply('Đã khôi phục kho kiến thức nhưng không cập nhật được lịch sử/câu hỏi chưa biết trong localStorage.');
       return;
     }
     recordLearningHistory({
@@ -3040,7 +3040,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }: {
     try {
       await saveLearnedKnowledgeRecord(nextEntry);
     } catch (error) {
-      appendBotReply(`Không lưu được thay đổi vào IndexedDB: ${formatErrorMessage(error)}`);
+      appendBotReply(`Không lưu được thay đổi vào kho lưu trữ: ${formatErrorMessage(error)}`);
       return false;
     }
     const { historySaved } = await commitLearningHistoryAndRefresh({
@@ -3061,7 +3061,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }: {
     try {
       await removeLearnedKnowledgeRecord(id);
     } catch (error) {
-      appendBotReply(`Không thể xóa kiến thức khỏi IndexedDB: ${formatErrorMessage(error)}`);
+      appendBotReply(`Không thể xóa kiến thức khỏi kho lưu trữ: ${formatErrorMessage(error)}`);
       return;
     }
 
@@ -3079,7 +3079,7 @@ export function useLearningManagement({ appendBotReply, clearExportReview }: {
     try {
       await replaceAllLearnedKnowledge([]);
     } catch (error) {
-      appendBotReply(`Không thể xóa kho kiến thức trong IndexedDB: ${formatErrorMessage(error)}`);
+      appendBotReply(`Không thể xóa kho kiến thức: ${formatErrorMessage(error)}`);
       return;
     }
 

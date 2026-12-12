@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       records:
-        description: Number of IndexedDB records for the real-browser benchmark
+        description: Number of SQLite records for the real-browser benchmark
         required: false
         default: '1000000'
         type: string
@@ -184,7 +184,7 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run test:ui:browser
-      - run: npm run test:indexeddb:browser
+      - run: npm run test:storage:browser
       - run: npm run test:embedding:browser
 
   validate-release-branch:
@@ -258,7 +258,7 @@ jobs:
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - run: npm run build
       - run: npm run test:ui:browser
-      - run: npm run test:indexeddb:browser
+      - run: npm run test:storage:browser
       - run: npm run test:embedding:browser
 
   browser-knowledge-benchmark:
@@ -332,7 +332,7 @@ jobs:
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - name: Production build
         run: npm run build
-      - name: Run real-browser IndexedDB benchmark
+      - name: Run real-browser SQLite benchmark
         env:
           DEMI_BENCHMARK_RECORDS: ${{ inputs.records || '1000000' }}
           DEMI_BENCHMARK_BACKUP: ${{ github.event_name == 'workflow_dispatch' && inputs.backup_restore == false && '0' || '1' }}

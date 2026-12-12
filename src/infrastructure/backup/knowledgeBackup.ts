@@ -1,31 +1,45 @@
 import {
-  KNOWLEDGE_METADATA_STORE,
-  KNOWLEDGE_RESTORE_STAGING_STORE,
   getGenerationCutoverConfig,
   getKnowledgePage,
   getKnowledgeReviewPage,
   getKnowledgeVersionPage,
   normalizeKnowledgeRecord,
-  openKnowledgeDatabase,
-  requestResult,
   rollbackActiveGeneration,
-  transactionResult,
 } from './../database/knowledgeDatabase.ts';
 import {
-  GENERATION_STORE_NAMES,
-  GenerationKnowledgeRepository,
-  GenerationLifecycleManager,
+  GENERATION_CLEANUP_PREFIX,
+  checkStorageQuotaForBytes,
+  createUniqueId,
+  initSqliteKnowledgeDb,
+  sha256Hex,
+  sqliteActivateGeneration,
+  sqliteAssertWriteBarrierClear,
+  sqliteCleanupOldGenerations,
+  sqliteCountStagedRestore,
+  sqliteCreateBuildingGeneration,
+  sqliteDeleteGenerationById,
+  sqliteDeleteMetadataValue,
+  sqliteDeleteStagedRestoreRows,
+  sqliteGetMetadataValue,
+  sqliteGetPage,
+  sqliteGetReviewPage,
+  sqliteGetVersionPage,
+  sqliteListGenerations,
+  sqliteListMetadataEntries,
+  sqliteMarkGenerationReady,
+  sqlitePutRecordsToGeneration,
+  sqlitePutReviewProposalsToGeneration,
+  sqlitePutVersionsToGeneration,
+  sqliteReadActivePointer,
+  sqliteReadCutoverConfig,
+  sqliteReadStagedRestorePage,
+  sqliteSetMetadataValue,
+  sqliteStageRestoreBatch,
 } from './../database/generationIndexing.ts';
 import type {
   GenerationReviewProposal,
   GenerationVersionRecord,
-} from './../database/generationIndexing.ts';
-import {
-  assertWriteBarrierClear,
-  GENERATION_CLEANUP_PREFIX,
-  checkStorageQuotaForBytes,
-  createUniqueId,
-  sha256Hex,
+  SqliteDatabase,
 } from './../database/generationIndexing.ts';
 import {
   collectPaginatedRecords,
@@ -147,9 +161,12 @@ interface RestoreJournal {
   [key: string]: unknown;
 }
 
-interface MetadataStoreEntry {
-  key?: IDBValidKey;
-  value?: RestoreJournal;
+async function requireSqliteKnowledgeDb(): Promise<SqliteDatabase> {
+  const db = await initSqliteKnowledgeDb();
+  if (!db) {
+    throw new Error('Kho kiến thức SQLite không khả dụng trên trình duyệt này.');
+  }
+  return db;
 }
 
 type StagedRestoreResult = {
@@ -278,7 +295,8 @@ async function* backupLines({
   }
 
   const initialCutover = await getGenerationCutoverConfig().catch(() => null);
-  let pinnedGenerationId = initialCutover?.activeGenerationId || null;
+  const initialActiveId = initialCutover?.activeGenerationId;
+  let pinnedGenerationId: string | null = typeof initialActiveId === 'string' ? initialActiveId : null;
   let pinnedPointerRevision: number | null = null;
   const assertSameSnapshot = (page: SnapshotPageInfo) => {
     if (pinnedGenerationId === null && page?.generationId) {
@@ -408,35 +426,8 @@ async function discardAfterRestoreFailure(restoreId: string, originalError: unkn
   throw originalError;
 }
 
-async function putStagedBatch(database: IDBDatabase, restoreId: string, startIndex: number, records: StagedBackupEntry[]) {
-  const transaction = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readwrite');
-  const done = transactionResult(transaction);
-  const store = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
-  let requestError: DOMException | null = null;
-  records.forEach((record, index) => {
-    const request = store.add({
-      restoreId,
-      source: record.source,
-      id: record.id,
-      index: startIndex + index,
-      record,
-    });
-    request.onerror = () => {
-      requestError ||= request.error;
-    };
-  });
-  try {
-    await done;
-  } catch (error) {
-    const cause = (requestError || error) as { name?: string } | null;
-    if (cause?.name === 'ConstraintError') {
-      throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.', { cause: error });
-    }
-    if (cause?.name === 'QuotaExceededError') {
-      throw new Error('Không đủ dung lượng IndexedDB để staging backup.', { cause: error });
-    }
-    throw cause;
-  }
+async function putStagedBatch(db: SqliteDatabase, restoreId: string, records: StagedBackupEntry[]) {
+  sqliteStageRestoreBatch(db, restoreId, records);
 }
 
 async function* readLines(file: ReadableBackupFile) {
@@ -585,43 +576,30 @@ async function* iterateVerifiedStreamRecords(
   };
 }
 
-async function startStagedRestore(database: IDBDatabase, restoreId: string) {
-  const now = new Date().toISOString();
-  const receiving = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-  const receivingDone = transactionResult(receiving);
-  receiving.objectStore(KNOWLEDGE_METADATA_STORE).put({
-    key: `restore:${restoreId}`,
-    value: { restoreId, state: 'receiving', startedAt: now },
-    updatedAt: now,
+async function startStagedRestore(db: SqliteDatabase, restoreId: string) {
+  sqliteSetMetadataValue(db, `restore:${restoreId}`, {
+    restoreId,
+    state: 'receiving',
+    startedAt: new Date().toISOString(),
   });
-  await receivingDone;
 }
 
 async function finalizeStagedRestore(
-  database: IDBDatabase,
+  db: SqliteDatabase,
   restoreId: string,
   totalRecords: number,
   metadataValue: Record<string, unknown>,
 ) {
-  const readTx = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readonly');
-  const readDone = transactionResult(readTx);
-  const stagedCount = await requestResult(
-    readTx.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE).index('restoreId')
-      .count(IDBKeyRange.only(restoreId))
-  );
-  await readDone;
+  const stagedCount = sqliteCountStagedRestore(db, restoreId);
   if (stagedCount !== totalRecords) {
     throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.');
   }
-
-  const metaTx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-  const metaDone = transactionResult(metaTx);
-  metaTx.objectStore(KNOWLEDGE_METADATA_STORE).put({
-    key: `restore:${restoreId}`,
-    value: { restoreId, state: 'staged', records: totalRecords, ...metadataValue },
-    updatedAt: new Date().toISOString(),
+  sqliteSetMetadataValue(db, `restore:${restoreId}`, {
+    restoreId,
+    state: 'staged',
+    records: totalRecords,
+    ...metadataValue,
   });
-  await metaDone;
 }
 
 /**
@@ -637,14 +615,14 @@ export async function stageKnowledgeRestore(file: ReadableBackupFile, {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000) {
     throw new RangeError('batchSize phải nằm trong khoảng 1–1.000.');
   }
-  const database = await openKnowledgeDatabase();
+  const db = await requireSqliteKnowledgeDb();
   const restoreId = createUniqueId('restore');
   let totalRecords = 0;
   let staged: StagedBackupEntry[] = [];
   let summary: StreamBackupComplete | null = null;
   let currentChunk = 0;
 
-  await startStagedRestore(database, restoreId);
+  await startStagedRestore(db, restoreId);
   onProgress?.({ stage: 'verify', processed: 0, total: 0, chunks: 0 });
 
   try {
@@ -655,7 +633,7 @@ export async function stageKnowledgeRestore(file: ReadableBackupFile, {
       }
       staged.push(entry.type === 'record' ? entry.record : entry.rawRecord);
       if (staged.length >= batchSize) {
-        await putStagedBatch(database, restoreId, totalRecords, staged);
+        await putStagedBatch(db, restoreId, staged);
         totalRecords += staged.length;
         currentChunk += 1;
         staged = [];
@@ -663,7 +641,7 @@ export async function stageKnowledgeRestore(file: ReadableBackupFile, {
       }
     }
     if (staged.length) {
-      await putStagedBatch(database, restoreId, totalRecords, staged);
+      await putStagedBatch(db, restoreId, staged);
       totalRecords += staged.length;
       staged = [];
       onProgress?.({ stage: 'stage', processed: totalRecords, total: totalRecords, chunks: currentChunk });
@@ -672,7 +650,7 @@ export async function stageKnowledgeRestore(file: ReadableBackupFile, {
       throw new Error('Backup streaming thiếu manifest kết thúc.');
     }
 
-    await finalizeStagedRestore(database, restoreId, totalRecords, {
+    await finalizeStagedRestore(db, restoreId, totalRecords, {
       version: summary.version,
       chunks: summary.chunks,
       rootChecksum: summary.rootChecksum,
@@ -721,9 +699,9 @@ export async function stageKnowledgeRecordsRestore({
   const versionRecords = versions as GenerationVersionRecord[];
   const reviewRecords = reviews as GenerationReviewProposal[];
   const expectedTotal = records.length + versionRecords.length + reviewRecords.length;
-  const database = await openKnowledgeDatabase();
+  const db = await requireSqliteKnowledgeDb();
   const restoreId = createUniqueId('restore');
-  await startStagedRestore(database, restoreId);
+  await startStagedRestore(db, restoreId);
   onProgress?.({ stage: 'stage', processed: 0, total: expectedTotal });
 
   let totalRecords = 0;
@@ -731,7 +709,7 @@ export async function stageKnowledgeRecordsRestore({
   const stage = async (record: StagedBackupEntry) => {
     batch.push(record);
     if (batch.length < batchSize) return;
-    await putStagedBatch(database, restoreId, totalRecords, batch);
+    await putStagedBatch(db, restoreId, batch);
     totalRecords += batch.length;
     batch = [];
     onProgress?.({ stage: 'stage', processed: totalRecords, total: expectedTotal });
@@ -763,13 +741,13 @@ export async function stageKnowledgeRecordsRestore({
       });
     }
     if (batch.length) {
-      await putStagedBatch(database, restoreId, totalRecords, batch);
+      await putStagedBatch(db, restoreId, batch);
       totalRecords += batch.length;
       batch = [];
     }
 
     const chunks = Math.ceil(totalRecords / batchSize);
-    await finalizeStagedRestore(database, restoreId, totalRecords, { chunks });
+    await finalizeStagedRestore(db, restoreId, totalRecords, { chunks });
     return {
       restoreId,
       records: totalRecords,
@@ -781,81 +759,53 @@ export async function stageKnowledgeRecordsRestore({
   }
 }
 
-async function deleteStagedRestoreRows(database: IDBDatabase, restoreId: string, batchSize = 1000) {
-  let deleted = 0;
-  let afterKey: IDBValidKey | null = null;
-  while (true) {
-    const transaction = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readwrite');
-    const done = transactionResult(transaction);
-    const store = transaction.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE);
-    const range = afterKey
-      ? IDBKeyRange.bound(afterKey, [restoreId, '\uffff', '\uffff'], true, false)
-      : IDBKeyRange.bound([restoreId, '', ''], [restoreId, '\uffff', '\uffff']);
-    const request = store.getAllKeys(range, batchSize);
-    let keys: IDBValidKey[] = [];
-    request.onsuccess = () => {
-      keys = request.result;
-      for (const key of keys) store.delete(key);
-    };
-    await done;
-    deleted += keys.length;
-    if (keys.length < batchSize) break;
-    afterKey = keys[keys.length - 1] ?? null;
-  }
-  return deleted;
+function deleteStagedRestoreRows(db: SqliteDatabase, restoreId: string) {
+  return sqliteDeleteStagedRestoreRows(db, restoreId);
 }
 
-async function cleanupCommittedRestore(database: IDBDatabase, restoreId: string) {
-  await deleteStagedRestoreRows(database, restoreId);
-  const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-  const done = transactionResult(transaction);
-  transaction.objectStore(KNOWLEDGE_METADATA_STORE).delete('restore:cleanup:' + restoreId);
-  await done;
+function cleanupCommittedRestore(db: SqliteDatabase, restoreId: string) {
+  deleteStagedRestoreRows(db, restoreId);
+  sqliteDeleteMetadataValue(db, 'restore:cleanup:' + restoreId);
 }
 
 async function discardStagedKnowledgeRestore(restoreId: string) {
   if (typeof restoreId !== 'string' || !restoreId.startsWith('restore-')) return false;
-  const database = await openKnowledgeDatabase();
-  await deleteStagedRestoreRows(database, restoreId);
-  const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-  const done = transactionResult(transaction);
-  transaction.objectStore(KNOWLEDGE_METADATA_STORE).delete('restore:' + restoreId);
-  await done;
+  const db = await requireSqliteKnowledgeDb();
+  deleteStagedRestoreRows(db, restoreId);
+  sqliteDeleteMetadataValue(db, 'restore:' + restoreId);
   return true;
 }
 
 async function preserveUnreplacedSourcesAndLocalHistory({
-  database,
-  repo,
+  db,
+  targetGenerationId,
   replaceSources,
   sourceCounts,
   pinnedGenerationId,
-  pinnedPointerRevision,
 }: {
-  database: IDBDatabase;
-  repo: GenerationKnowledgeRepository;
+  db: SqliteDatabase;
+  targetGenerationId: string;
   replaceSources: RestoreSources;
   sourceCounts: Record<string, number>;
   pinnedGenerationId: string | null;
-  pinnedPointerRevision: number | null;
 }) {
   if (!pinnedGenerationId) {
     return { preservedRecords: 0, preservedVersions: 0, preservedReviews: 0 };
   }
-  const pinOpts = { expectedGenerationId: pinnedGenerationId, expectedPointerRevision: pinnedPointerRevision };
-  const pinnedRepo = new GenerationKnowledgeRepository(database, pinnedGenerationId, {
-    metadataStore: KNOWLEDGE_METADATA_STORE,
-    expectedPointerRevision: pinnedPointerRevision,
-  });
 
   let preservedRecords = 0;
   for (const source of KNOWLEDGE_SOURCES) {
     if (replaceSources.includes(source)) continue;
     let afterId: string | null = null;
     while (true) {
-      const page = await pinnedRepo.getPage({ source, afterId, limit: 200, approvedOnly: false });
+      const page = sqliteGetPage(db, pinnedGenerationId, {
+        source,
+        afterId,
+        limit: 200,
+        approvedOnly: false,
+      });
       if (page.records.length) {
-        const res = await repo.putRecords(page.records, {
+        const res = await sqlitePutRecordsToGeneration(db, targetGenerationId, page.records, {
           source,
           conflictPolicy: 'skip',
           batchSize: Math.max(200, page.records.length),
@@ -872,9 +822,9 @@ async function preserveUnreplacedSourcesAndLocalHistory({
   let preservedVersions = 0;
   let afterKey: string[] | null = null;
   while (true) {
-    const page = await getKnowledgeVersionPage({ afterKey, limit: 500, ...pinOpts });
+    const page = sqliteGetVersionPage(db, pinnedGenerationId, { afterKey, limit: 500 });
     if (page.records.length) {
-      const res = await repo.putVersions(page.records, { ignoreConflicts: true });
+      const res = sqlitePutVersionsToGeneration(db, targetGenerationId, page.records, { ignoreConflicts: true });
       preservedVersions += res.written;
     }
     if (!page.hasMore) break;
@@ -884,9 +834,9 @@ async function preserveUnreplacedSourcesAndLocalHistory({
   let preservedReviews = 0;
   let afterReviewId: string | null = null;
   while (true) {
-    const page = await getKnowledgeReviewPage({ afterId: afterReviewId, limit: 500, ...pinOpts });
+    const page = sqliteGetReviewPage(db, pinnedGenerationId, { afterId: afterReviewId, limit: 500 });
     if (page.records.length) {
-      const res = await repo.putReviewProposals(page.records, { ignoreConflicts: true });
+      const res = sqlitePutReviewProposalsToGeneration(db, targetGenerationId, page.records, { ignoreConflicts: true });
       preservedReviews += res.written;
     }
     if (!page.hasMore) break;
@@ -930,26 +880,16 @@ export async function restoreKnowledgeStreamToGeneration(file: ReadableBackupFil
     await checkStorageQuotaForBytes(file.size * 2, { safetyFactor: 1.0 });
   }
 
-  const database = await openKnowledgeDatabase();
-  const lifecycle = new GenerationLifecycleManager(database, {
-    metadataStore: KNOWLEDGE_METADATA_STORE,
-    batchSize: Math.min(batchSize, 500),
-  });
-  const [currentCutover, currentPointer] = await Promise.all([
-    getGenerationCutoverConfig(database),
-    lifecycle.getPointer(),
-  ]);
+  const db = await requireSqliteKnowledgeDb();
+  const currentCutover = sqliteReadCutoverConfig(db);
+  const currentPointer = sqliteReadActivePointer(db);
   const pinnedGenerationId = currentCutover?.mode === 'generation' ? (currentPointer?.generationId || null) : null;
-  const pinnedPointerRevision = pinnedGenerationId ? (currentPointer?.revision ?? null) : null;
 
   const generationId = createUniqueId('gen-restore');
-  await lifecycle.createGeneration({
+  sqliteCreateBuildingGeneration(db, {
     generationId,
     parentGenerationId: pinnedGenerationId,
     reason,
-  });
-  const repo = new GenerationKnowledgeRepository(database, generationId, {
-    metadataStore: KNOWLEDGE_METADATA_STORE,
   });
 
   let recordBatch: StagedBackupEntry[] = [];
@@ -965,7 +905,7 @@ export async function restoreKnowledgeStreamToGeneration(file: ReadableBackupFil
     if (recordBatch.length) {
       const currentBatch = recordBatch;
       recordBatch = [];
-      const res = await repo.putRecords(currentBatch, {
+      const res = await sqlitePutRecordsToGeneration(db, generationId, currentBatch, {
         conflictPolicy: 'skip',
         respectVerified: false,
         batchSize: Math.max(batchSize, currentBatch.length),
@@ -978,7 +918,7 @@ export async function restoreKnowledgeStreamToGeneration(file: ReadableBackupFil
     if (versionBatch.length) {
       const currentBatch = versionBatch;
       versionBatch = [];
-      const res = await repo.putVersions(currentBatch);
+      const res = sqlitePutVersionsToGeneration(db, generationId, currentBatch);
       if (res.skipped > 0) {
         throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.');
       }
@@ -987,7 +927,7 @@ export async function restoreKnowledgeStreamToGeneration(file: ReadableBackupFil
     if (reviewBatch.length) {
       const currentBatch = reviewBatch;
       reviewBatch = [];
-      const res = await repo.putReviewProposals(currentBatch);
+      const res = sqlitePutReviewProposalsToGeneration(db, generationId, currentBatch);
       if (res.skipped > 0) {
         throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.');
       }
@@ -1020,18 +960,17 @@ export async function restoreKnowledgeStreamToGeneration(file: ReadableBackupFil
     await flushBatches();
 
     const preserved = await preserveUnreplacedSourcesAndLocalHistory({
-      database,
-      repo,
+      db,
+      targetGenerationId: generationId,
       replaceSources,
       sourceCounts: expectedSourceCounts,
       pinnedGenerationId,
-      pinnedPointerRevision,
     });
     expectedRecordCount += preserved.preservedRecords;
     expectedVersionCount += preserved.preservedVersions;
     expectedReviewCount += preserved.preservedReviews;
 
-    const ready = await lifecycle.markGenerationReady(generationId, {
+    const ready = await sqliteMarkGenerationReady(db, generationId, {
       expectedRecordCount,
       expectedVersionCount,
       expectedReviewCount,
@@ -1039,7 +978,7 @@ export async function restoreKnowledgeStreamToGeneration(file: ReadableBackupFil
     });
 
     const completedAt = new Date().toISOString();
-    const pointer = await lifecycle.activateGeneration(generationId, {
+    const pointer = sqliteActivateGeneration(db, generationId, {
       activatedAt: completedAt,
       cutover: { reason },
       checkWriteBarrier: true,
@@ -1055,9 +994,11 @@ export async function restoreKnowledgeStreamToGeneration(file: ReadableBackupFil
       }],
     });
 
-    void lifecycle.cleanupOldGenerations({ retainCount }).catch(() => {
+    try {
+      sqliteCleanupOldGenerations(db, { retainCount });
+    } catch {
       // Retention sweep failures do not roll back an already-activated generation.
-    });
+    }
 
     return {
       committed: true,
@@ -1070,52 +1011,37 @@ export async function restoreKnowledgeStreamToGeneration(file: ReadableBackupFil
       rootChecksum: summary.rootChecksum,
     };
   } catch (error) {
-    await lifecycle.deleteGeneration(generationId).catch(() => {});
+    try {
+      sqliteDeleteGenerationById(db, generationId);
+    } catch {
+      // Best-effort cleanup of the failed building generation.
+    }
     throw error;
   }
 }
 
-async function commitStagedRestoreToGeneration(database: IDBDatabase, restoreId: string, {
+async function commitStagedRestoreToGeneration(db: SqliteDatabase, restoreId: string, {
   replaceSources = KNOWLEDGE_SOURCES,
   retainCount = 1,
 }: CommitStagedRestoreOptions = {}) {
-  const lifecycle = new GenerationLifecycleManager(database, {
-    metadataStore: KNOWLEDGE_METADATA_STORE,
-    batchSize: 500,
-  });
-  const [currentCutover, currentPointer] = await Promise.all([
-    getGenerationCutoverConfig(database),
-    lifecycle.getPointer(),
-  ]);
+  const currentCutover = sqliteReadCutoverConfig(db);
+  const currentPointer = sqliteReadActivePointer(db);
   const pinnedGenerationId = currentCutover?.mode === 'generation' ? (currentPointer?.generationId || null) : null;
-  const pinnedPointerRevision = pinnedGenerationId ? (currentPointer?.revision ?? null) : null;
 
-  const readMeta = database.transaction([KNOWLEDGE_METADATA_STORE, KNOWLEDGE_RESTORE_STAGING_STORE], 'readonly');
-  const readMetaDone = transactionResult(readMeta);
-  const journalEntry = await requestResult(
-    readMeta.objectStore(KNOWLEDGE_METADATA_STORE).get(`restore:${restoreId}`)
-  );
-  const journal = journalEntry?.value;
+  const journal = sqliteGetMetadataValue(db, `restore:${restoreId}`) as RestoreJournal | null | undefined;
   if (!journal || journal.state !== 'staged') {
-    await readMetaDone.catch(() => {});
     throw new Error('Phiên khôi phục staging không hợp lệ hoặc chưa sẵn sàng.');
   }
-  const stagedCount = await requestResult(
-    readMeta.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE).index('restoreId').count(IDBKeyRange.only(restoreId))
-  );
-  await readMetaDone;
+  const stagedCount = sqliteCountStagedRestore(db, restoreId);
   if (stagedCount !== journal.records) {
     throw new Error('Số lượng bản ghi trong staging không khớp với manifest.');
   }
 
   const generationId = createUniqueId('gen-staged');
-  await lifecycle.createGeneration({
+  sqliteCreateBuildingGeneration(db, {
     generationId,
     parentGenerationId: pinnedGenerationId,
     reason: 'staged-restore',
-  });
-  const repo = new GenerationKnowledgeRepository(database, generationId, {
-    metadataStore: KNOWLEDGE_METADATA_STORE,
   });
 
   let expectedRecordCount = 0;
@@ -1124,34 +1050,32 @@ async function commitStagedRestoreToGeneration(database: IDBDatabase, restoreId:
   const expectedSourceCounts = Object.fromEntries(KNOWLEDGE_SOURCES.map((source) => [source, 0]));
 
   try {
-    let range = IDBKeyRange.bound([restoreId, '', ''], [restoreId, '\uffff', '\uffff']);
+    let after: { source: string; id: string } | null = null;
     while (true) {
-      const tx = database.transaction(KNOWLEDGE_RESTORE_STAGING_STORE, 'readonly');
-      const done = transactionResult(tx);
-      const rows = await requestResult(tx.objectStore(KNOWLEDGE_RESTORE_STAGING_STORE).getAll(range, 500));
-      await done;
+      const rows = sqliteReadStagedRestorePage(db, restoreId, after, 500);
       if (!rows.length) break;
 
-      const records = [];
-      const versions = [];
-      const reviews = [];
+      const records: StagedBackupEntry[] = [];
+      const versions: GenerationVersionRecord[] = [];
+      const reviews: GenerationReviewProposal[] = [];
       for (const row of rows) {
         const stagedRecord = row.record;
         if (stagedRecord.backupType === 'knowledge-version') {
-          versions.push(stagedRecord.version);
+          versions.push(stagedRecord.version as GenerationVersionRecord);
         } else if (stagedRecord.backupType === 'knowledge-review') {
-          reviews.push(stagedRecord.proposal);
+          reviews.push(stagedRecord.proposal as GenerationReviewProposal);
         } else {
-          if (!replaceSources.includes(stagedRecord.source)) {
-            throw new Error(`Staging chứa nguồn "${stagedRecord.source}" không nằm trong danh sách thay thế.`);
+          const stagedSource = stagedRecord.source;
+          if (typeof stagedSource !== 'string' || !replaceSources.includes(stagedSource)) {
+            throw new Error(`Staging chứa nguồn "${String(stagedSource)}" không nằm trong danh sách thay thế.`);
           }
-          expectedSourceCounts[stagedRecord.source] += 1;
-          records.push(stagedRecord);
+          expectedSourceCounts[stagedSource] += 1;
+          records.push(stagedRecord as StagedBackupEntry);
         }
       }
 
       if (records.length) {
-        const res = await repo.putRecords(records, {
+        const res = await sqlitePutRecordsToGeneration(db, generationId, records, {
           conflictPolicy: 'skip',
           respectVerified: false,
           batchSize: Math.max(250, records.length),
@@ -1160,45 +1084,39 @@ async function commitStagedRestoreToGeneration(database: IDBDatabase, restoreId:
         expectedRecordCount += res.written;
       }
       if (versions.length) {
-        const res = await repo.putVersions(versions);
+        const res = sqlitePutVersionsToGeneration(db, generationId, versions);
         if (res.skipped > 0) throw new Error('Staging chứa phiên bản bị trùng.');
         expectedVersionCount += res.written;
       }
       if (reviews.length) {
-        const res = await repo.putReviewProposals(reviews);
+        const res = sqlitePutReviewProposalsToGeneration(db, generationId, reviews);
         if (res.skipped > 0) throw new Error('Staging chứa đề xuất rà soát bị trùng.');
         expectedReviewCount += res.written;
       }
 
       const last = rows[rows.length - 1];
-      range = IDBKeyRange.bound(
-        [restoreId, last.source, last.id],
-        [restoreId, '\uffff', '\uffff'],
-        true,
-        false
-      );
+      after = { source: last.source, id: last.id };
     }
 
     const preserved = await preserveUnreplacedSourcesAndLocalHistory({
-      database,
-      repo,
+      db,
+      targetGenerationId: generationId,
       replaceSources,
       sourceCounts: expectedSourceCounts,
       pinnedGenerationId,
-      pinnedPointerRevision,
     });
     expectedRecordCount += preserved.preservedRecords;
     expectedVersionCount += preserved.preservedVersions;
     expectedReviewCount += preserved.preservedReviews;
 
-    const ready = await lifecycle.markGenerationReady(generationId, {
+    const ready = await sqliteMarkGenerationReady(db, generationId, {
       expectedRecordCount,
       expectedVersionCount,
       expectedReviewCount,
       sourceCounts: expectedSourceCounts,
     });
     const completedAt = new Date().toISOString();
-    const pointer = await lifecycle.activateGeneration(generationId, {
+    const pointer = sqliteActivateGeneration(db, generationId, {
       activatedAt: completedAt,
       cutover: { reason: 'staged-restore' },
       checkWriteBarrier: true,
@@ -1215,8 +1133,16 @@ async function commitStagedRestoreToGeneration(database: IDBDatabase, restoreId:
       deleteMetadataKeys: [`restore:${restoreId}`],
     });
 
-    void cleanupCommittedRestore(database, restoreId).catch(() => {});
-    void lifecycle.cleanupOldGenerations({ retainCount }).catch(() => {});
+    try {
+      cleanupCommittedRestore(db, restoreId);
+    } catch {
+      // Staged-row cleanup failures do not roll back an activated generation.
+    }
+    try {
+      sqliteCleanupOldGenerations(db, { retainCount });
+    } catch {
+      // Retention sweep failures do not roll back an already-activated generation.
+    }
     return {
       restoreId,
       committed: true,
@@ -1226,7 +1152,11 @@ async function commitStagedRestoreToGeneration(database: IDBDatabase, restoreId:
       records: ready.recordCount,
     };
   } catch (error) {
-    await lifecycle.deleteGeneration(generationId).catch(() => {});
+    try {
+      sqliteDeleteGenerationById(db, generationId);
+    } catch {
+      // Best-effort cleanup of the failed building generation.
+    }
     throw error;
   }
 }
@@ -1247,22 +1177,20 @@ export async function commitStagedKnowledgeRestore(restoreId: string, {
     new Set(replaceSources).size !== replaceSources.length) {
     throw new TypeError('Nguồn kiến thức cần thay thế không hợp lệ.');
   }
-  const database = await openKnowledgeDatabase();
-  await assertWriteBarrierClear(database, KNOWLEDGE_METADATA_STORE);
-  return commitStagedRestoreToGeneration(database, restoreId, {
+  const db = await requireSqliteKnowledgeDb();
+  sqliteAssertWriteBarrierClear(db);
+  return commitStagedRestoreToGeneration(db, restoreId, {
     replaceSources,
     retainCount,
   });
 }
 
-export async function getKnowledgeRestoreStatus(restoreId: string) {
-  const database = await openKnowledgeDatabase();
-  const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readonly');
-  const done = transactionResult(transaction);
-  const request = transaction.objectStore(KNOWLEDGE_METADATA_STORE).get(`restore:${restoreId}`);
-  const result = await requestResult(request);
-  await done;
-  return result?.value || null;
+export async function getKnowledgeRestoreStatus(restoreId: string): Promise<RestoreJournal> {
+  const db = await requireSqliteKnowledgeDb();
+  const journal = sqliteGetMetadataValue(db, `restore:${restoreId}`);
+  return (journal && typeof journal === 'object' && !Array.isArray(journal)
+    ? journal
+    : null) as RestoreJournal;
 }
 
 
@@ -1270,15 +1198,14 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
   if (!Number.isFinite(olderThanMs) || olderThanMs < 0) {
     throw new RangeError('olderThanMs phải là số không âm.');
   }
-  const database = await openKnowledgeDatabase();
-  const read = database.transaction(KNOWLEDGE_METADATA_STORE, 'readonly');
-  const readDone = transactionResult(read);
-  const all = await requestResult(read.objectStore(KNOWLEDGE_METADATA_STORE).getAll()) as MetadataStoreEntry[];
-  await readDone;
+  const db = await requireSqliteKnowledgeDb();
+  const all = sqliteListMetadataEntries(db);
   const cutoff = Date.now() - olderThanMs;
   const journalValues = all
     .map((entry) => entry.value)
-    .filter((value): value is RestoreJournal => Boolean(value));
+    .filter((value): value is RestoreJournal => Boolean(
+      value && typeof value === 'object' && !Array.isArray(value)
+    ));
   const staleIds = new Set(journalValues
     .filter((value) => value.state === 'receiving' &&
       Date.parse(value.startedAt || '') < cutoff)
@@ -1290,29 +1217,31 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
     .filter((id): id is string => typeof id === 'string'));
 
   for (const restoreId of staleIds) {
-    await deleteStagedRestoreRows(database, restoreId);
-    const transaction = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-    const done = transactionResult(transaction);
-    transaction.objectStore(KNOWLEDGE_METADATA_STORE).delete('restore:' + restoreId);
-    await done;
+    deleteStagedRestoreRows(db, restoreId);
+    sqliteDeleteMetadataValue(db, 'restore:' + restoreId);
   }
   for (const restoreId of cleanupIds) {
-    await cleanupCommittedRestore(database, restoreId);
+    cleanupCommittedRestore(db, restoreId);
   }
 
   let cleanedGenerations = 0;
-  if (database.objectStoreNames.contains(GENERATION_STORE_NAMES.manifests)) {
-    const lifecycle = new GenerationLifecycleManager(database, { metadataStore: KNOWLEDGE_METADATA_STORE });
-    const [pointer, manifests] = await Promise.all([
-      lifecycle.getPointer(),
-      lifecycle.listGenerations(),
-    ]);
+  {
+    const pointer = sqliteReadActivePointer(db);
+    const manifests = sqliteListGenerations(db);
     const manifestMap = new Map(manifests.map((manifest) => [manifest.generationId, manifest]));
     const activeId = pointer?.generationId || null;
 
     const genCleanupIds = new Set(all
-      .filter((entry) => typeof entry.key === 'string' && entry.key.startsWith(GENERATION_CLEANUP_PREFIX))
-      .map((entry) => entry.value?.generationId || (entry.key as string).slice(GENERATION_CLEANUP_PREFIX.length))
+      .filter((entry) => entry.key.startsWith(GENERATION_CLEANUP_PREFIX))
+      .map((entry) => {
+        const value = entry.value;
+        const generationId = value && typeof value === 'object' && !Array.isArray(value)
+          ? (value as { generationId?: unknown }).generationId
+          : null;
+        return typeof generationId === 'string' && generationId
+          ? generationId
+          : entry.key.slice(GENERATION_CLEANUP_PREFIX.length);
+      })
       .filter((id): id is string => typeof id === 'string' && id.length > 0));
 
     const staleRestoreGenIds = manifests
@@ -1330,13 +1259,15 @@ export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60
     for (const genId of targets) {
       if (genId === activeId) continue;
       if (manifestMap.has(genId)) {
-        const deleted = await lifecycle.deleteGeneration(genId).catch(() => false);
+        let deleted = false;
+        try {
+          deleted = sqliteDeleteGenerationById(db, genId);
+        } catch {
+          deleted = false;
+        }
         if (deleted) cleanedGenerations += 1;
       } else if (genCleanupIds.has(genId)) {
-        const tx = database.transaction(KNOWLEDGE_METADATA_STORE, 'readwrite');
-        const done = transactionResult(tx);
-        tx.objectStore(KNOWLEDGE_METADATA_STORE).delete(`${GENERATION_CLEANUP_PREFIX}${genId}`);
-        await done;
+        sqliteDeleteMetadataValue(db, `${GENERATION_CLEANUP_PREFIX}${genId}`);
         cleanedGenerations += 1;
       }
     }
@@ -1494,7 +1425,7 @@ export async function restoreFullBackupData(
       stage: 'commit',
       processed: staged.records,
       total: staged.records,
-      label: 'Đang áp dụng dữ liệu khôi phục vào IndexedDB...',
+      label: 'Đang áp dụng dữ liệu khôi phục vào kho kiến thức...',
     });
     committedResult = await commitStagedKnowledgeRestore(staged.restoreId, {
       replaceSources: ['bundled', 'custom', 'learned'],
@@ -1516,7 +1447,7 @@ export async function restoreFullBackupData(
     if (committedResult?.committed) {
       if (committedResult.previousGenerationId) {
         await rollbackActiveGeneration(committedResult.previousGenerationId).catch((error) => {
-          rollbackFailures.push(formatErrorMessage(error, 'không thể hoàn tác Generation IndexedDB'));
+          rollbackFailures.push(formatErrorMessage(error, 'không thể hoàn tác Generation'));
         });
       }
     } else {
@@ -1621,7 +1552,7 @@ export function createBackupManagement({
           });
         },
       }).pipeTo(writable);
-      appendBotReply('Đã xuất backup streaming cho toàn bộ kho kiến thức IndexedDB và xác minh checksum từng chunk.');
+      appendBotReply('Đã xuất backup streaming cho toàn bộ kho kiến thức và xác minh checksum từng chunk.');
     } catch (error) {
       if ((error as { name?: string } | null)?.name === 'AbortError') return;
       appendBotReply(`Không tạo được backup streaming: ${formatErrorMessage(error)}`);
@@ -1677,7 +1608,7 @@ export function createBackupManagement({
       await refreshReviewProposals();
       activePendingBackup = null;
       setPendingBackupConfirm?.(null);
-      appendBotReply('Đã khôi phục kho kiến thức từ backup streaming trong một transaction IndexedDB nguyên tử. Lịch sử phiên bản và đề xuất rà soát được giữ lại hoặc bổ sung, không bị xóa.');
+      appendBotReply('Đã khôi phục kho kiến thức từ backup streaming trong một transaction SQLite nguyên tử. Lịch sử phiên bản và đề xuất rà soát được giữ lại hoặc bổ sung, không bị xóa.');
       return true;
     } catch (error) {
       let reportedError = error;

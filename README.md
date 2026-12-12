@@ -1,6 +1,6 @@
 # Demi — Trợ lý AI đa lĩnh vực
 
-Demi là ứng dụng trợ lý AI chạy trực tiếp trong trình duyệt. Ứng dụng kết hợp kho kiến thức cục bộ trên IndexedDB, tìm kiếm lai (từ khóa kết hợp ngữ nghĩa), công cụ học kiến thức từ người dùng (`/learn`), quy trình xuất/nhập JSON có ký xác thực SHA-256 và mô hình ngôn ngữ tùy chọn chạy hoàn toàn trên thiết bị.
+Demi là ứng dụng trợ lý AI chạy trực tiếp trong trình duyệt. Ứng dụng kết hợp kho kiến thức cục bộ trên SQLite (OPFS), tìm kiếm lai (từ khóa kết hợp ngữ nghĩa), công cụ học kiến thức từ người dùng (`/learn`), quy trình xuất/nhập JSON có ký xác thực SHA-256 và mô hình ngôn ngữ tùy chọn chạy hoàn toàn trên thiết bị.
 
 > **Nguyên tắc cốt lõi:** ưu tiên dữ liệu cục bộ, không gửi prompt hay dữ liệu cá nhân đến dịch vụ AI đám mây, bảo toàn dữ liệu người dùng bằng transaction nguyên tử và không nạp toàn bộ kho kiến thức lớn vào bộ nhớ giao diện.
 
@@ -43,8 +43,8 @@ Demi là ứng dụng trợ lý AI chạy trực tiếp trong trình duyệt. �
 | Giao diện | React `^19.0.1`, Tailwind CSS `^4.3.3`, `lucide-react` |
 | Đóng gói & Dev Server | Vite `^8.3.0`, `@vitejs/plugin-react` `^6.1.1` |
 | AI & Embedding cục bộ | `@huggingface/transformers` `^4.3.2` (WebGPU / WASM + `coi-serviceworker.js`) |
-| Lưu trữ cục bộ | IndexedDB (schema v16), Web Workers, `BroadcastChannel` |
-| Kiểm thử | Node.js Test Runner (`node --experimental-strip-types --test`), Vitest `^4.0.0`, Testing Library, `fake-indexeddb`, Playwright Chromium |
+| Lưu trữ cục bộ | SQLite qua OPFS (`@sqlite.org/sqlite-wasm`, schema v14), Web Workers, `BroadcastChannel` |
+| Kiểm thử | Node.js Test Runner (`node --experimental-strip-types --test`), Vitest `^4.0.0`, Testing Library, Playwright Chromium |
 | Kiểm tra tĩnh | ESLint `^10.16.0`, TypeScript (`typescript-7` `^7.0.2` `--noEmit`) |
 
 ---
@@ -117,17 +117,17 @@ Demi là ứng dụng trợ lý AI chạy trực tiếp trong trình duyệt. �
 
 1. Người dùng nhập câu hỏi hoặc lệnh từ khung chat.
 2. Nếu là lệnh `/learn`, `learningEngine.ts` phân tích cú pháp, chuẩn hóa từ khóa và lưu bản ghi vào kho học tập.
-3. Với câu hỏi thông thường, Demi tìm kiếm trên kho kiến thức cục bộ trước (qua `knowledgeSearch.worker.ts` và IndexedDB).
+3. Với câu hỏi thông thường, Demi tìm kiếm trên kho kiến thức cục bộ trước (qua `knowledgeSearch.worker.ts` và SQLite).
 4. Khi tìm thấy kết quả đạt ngưỡng tin cậy, hệ thống trả về câu trả lời trực tiếp kèm nguồn tham chiếu.
 5. Nếu câu hỏi mở hoặc kho cục bộ chưa đủ thông tin và người dùng đã nạp mô hình LLM, Demi xây dựng ngữ cảnh an toàn (tách biệt tài liệu tham khảo khỏi chỉ thị hệ thống) và gọi `llm.worker.ts` để sinh phản hồi dạng streaming.
 6. **Tách biệt thành phần:** Knowledge Engine và LLM Engine vận hành độc lập; gỡ bỏ mô hình hội thoại không làm ảnh hưởng đến kho kiến thức, chỉ mục tìm kiếm hay embedding.
 
-### 2. Kiến trúc lưu trữ IndexedDB (Schema v16)
+### 2. Kiến trúc lưu trữ SQLite (Schema v14)
 
-- **Kho dữ liệu theo thế hệ (authoritative):** các object store tách biệt theo thế hệ gồm `knowledgeGenerations`, `knowledgeByGeneration`, `knowledgeVersionsByGeneration`, `knowledgeReviewsByGeneration` cùng các bảng chỉ mục đảo (`knowledgeTokenLookup`, `knowledgeAliasLookup`, `knowledgeVectorLookup`, `knowledgePretrainedVectorLookup`), kèm `metadata` và `restoreStaging`. Mọi thao tác khôi phục và ghi chép chạy trong transaction nguyên tử với kiểm đếm toàn vẹn trước khi chuyển con trỏ.
-- **Legacy stores đã loại bỏ:** `knowledge`, `knowledgeVersions`, `knowledgeReviews` là deprecated và bị xóa khi nâng cấp lên schema v16.
+- **Kho dữ liệu theo thế hệ (authoritative):** một file SQLite duy nhất `demi-knowledge.sqlite3` trên OPFS (SAHPool VFS), fallback `:memory:` khi OPFS bị chặn (Incognito). Các bảng chính gồm `knowledge_records`, `knowledge_versions`, `knowledge_reviews`, `knowledge_generations`, `metadata`, `restore_staging`, các bảng chỉ mục đảo (`knowledge_token_lookup`, `knowledge_alias_lookup`, `knowledge_vector_lookup`, `knowledge_pretrained_vector_lookup`) và FTS5 `knowledge_fts` (BM25). Mọi thao tác khôi phục và ghi chép chạy trong transaction `BEGIN IMMEDIATE` nguyên tử với kiểm đếm toàn vẹn trước khi chuyển con trỏ.
+- **IndexedDB đã loại bỏ hoàn toàn:** không còn object store, `fake-indexeddb` hay fallback IndexedDB; `localStorage` chỉ giữ dữ liệu phiên chat và các khóa legacy được purge khi bootstrap.
 - **Cơ chế hàng rào ghi liên tab (`generationIndexing.ts`)** kết hợp `BroadcastChannel('demi-generation')` giúp đồng bộ revision nguồn, dual-write và chuyển đổi con trỏ nguyên tử.
-- **Cờ cutover** `knowledge:generation-cutover-v1` quản lý trạng thái kích hoạt chế độ generation; việc benchmark 1 triệu bản ghi trên Chromium CI vẫn là tiêu chí phát hành.
+- **Cờ cutover** `knowledge:generation-cutover-v1` quản lý trạng thái kích hoạt chế độ generation; write barrier đa tab qua `BroadcastChannel('demi-generation')` đồng bộ revision nguồn và chuyển con trỏ nguyên tử. Việc benchmark 1 triệu bản ghi trên Chromium CI vẫn là tiêu chí phát hành.
 
 ---
 
@@ -142,7 +142,7 @@ Demi là ứng dụng trợ lý AI chạy trực tiếp trong trình duyệt. �
 ### 2. Quy trình Xuất & Nhập `demi-knowledge.json`
 
 1. **Rà soát xung đột trước khi xuất:** Nếu phát hiện câu trả lời mới học trùng chủ đề/câu hỏi với bản ghi có sẵn, giao diện `ExportConflictReview` cho phép chọn cách xử lý cho từng mục:
-   - **Thay thế bản ghi cũ bằng câu trả lời đã học:** Giữ nguyên mã ID của bản ghi cũ, ghi đè nội dung mới; khi bật tùy chọn xóa cũ, bản ghi cũ trong kho cục bộ (IndexedDB và `localStorage`) cũng được xóa đồng bộ cùng lúc với tệp JSON xuất ra.
+   - **Thay thế bản ghi cũ bằng câu trả lời đã học:** Giữ nguyên mã ID của bản ghi cũ, ghi đè nội dung mới; khi bật tùy chọn xóa cũ, bản ghi cũ trong kho cục bộ (kho SQLite và `localStorage`) cũng được xóa đồng bộ cùng lúc với tệp JSON xuất ra.
    - **Giữ riêng thành bản ghi mới:** Lưu bản ghi mới độc lập bên cạnh bản ghi cũ.
    - **Giữ bản ghi cũ / Bỏ qua mục này:** Không ghi đè dữ liệu gốc.
    - Khung thông báo trên giao diện tự động cập nhật nội dung tóm tắt chính xác theo các hành động đã chọn.
@@ -152,7 +152,7 @@ Demi là ứng dụng trợ lý AI chạy trực tiếp trong trình duyệt. �
 ### 3. Sao lưu toàn bộ & Khôi phục
 
 - Sao lưu đầy đủ bao gồm toàn bộ kho kiến thức (`bundled`, `custom`, `learned`, `pack`), lịch sử phiên bản, danh sách đề xuất rà soát và metadata cần thiết.
-- Quá trình khôi phục kiểm tra toàn bộ bản ghi qua vùng staging trước khi commit trong một transaction IndexedDB duy nhất; nếu bước commit gặp lỗi và `localStorage` đã thay đổi, hệ thống tự động khôi phục lại snapshot trước đó.
+- Quá trình khôi phục kiểm tra toàn bộ bản ghi qua vùng staging trước khi commit trong một transaction SQLite duy nhất; nếu bước commit gặp lỗi và `localStorage` đã thay đổi, hệ thống tự động khôi phục lại snapshot trước đó.
 
 ---
 
@@ -215,10 +215,10 @@ Các kịch bản kiểm thử trình duyệt thật:
 
 ```bash
 npm run test:ui:browser         # Kiểm tra responsive từ 320 px đến desktop
-npm run test:indexeddb:browser  # Kiểm tra IndexedDB thật, migration, restore & rollback
+npm run test:storage:browser     # Kiểm tra SQLite/OPFS thật, write barrier, restore & rollback
 npm run test:embedding:browser  # Kiểm tra embedding pretrained ở cả chế độ online/offline
 npm run test:llm:browser        # Kiểm tra suy luận mô hình ngôn ngữ trên trình duyệt thật
-npm run check:release           # Chạy npm run check + ui + indexeddb + embedding trên Chromium
+npm run check:release           # Chạy npm run check + ui + storage + embedding trên Chromium
 ```
 
 ### Benchmark & Đóng gói tri thức
@@ -293,18 +293,18 @@ Demi tách biệt hoàn toàn giữa hai mô hình:
 - **`.github/workflows/pipeline.yml`** (workflow duy nhất "Demi CI and browser benchmark"):
   - `hybrid-validation` trên nhánh `development` và PR vào `development`: lint, unit/UI tests, typecheck, build.
   - `validate-pull-request` cho PR vào `main` và `validate-release-branch` cho nhánh `release/**`: chạy `npm run check` đầy đủ.
-  - `browser-responsive-smoke` và `browser-knowledge-benchmark`: kiểm thử Chromium thật (responsive UI, IndexedDB, embedding); benchmark 1 triệu bản ghi chạy qua `workflow_dispatch` với input `records`.
+  - `browser-responsive-smoke` và `browser-knowledge-benchmark`: kiểm thử Chromium thật (responsive UI, SQLite storage, embedding); benchmark 1 triệu bản ghi chạy qua `workflow_dispatch` với input `records`.
   - `build-pages` + `deploy-pages`: build WASM (`wasm-pack` + Emscripten SDK) và triển khai tự động lên **GitHub Pages** trên nhánh `main`.
 
 ### Trạng thái xác minh hiện tại & Quy tắc bảo trì
 
-- **Kết quả kiểm tra cục bộ mới nhất:** `npm test` (**213** Node tests + **79** Vitest UI tests đạt), `npm run lint` (0 lỗi, 0 cảnh báo), `npm run typecheck` (0 lỗi), `npm run build` (thành công).
+- **Kết quả kiểm tra cục bộ mới nhất:** `npm test` (**190** Node tests + **79** Vitest UI tests đạt), `npm run lint` (0 lỗi, 0 cảnh báo), `npm run typecheck` (0 lỗi), `npm run build` (thành công).
 - **Cờ storage mặc định:** `knowledge:generation-cutover-v1` quản lý trạng thái kích hoạt generation stores; benchmark 1 triệu bản ghi trên Chromium CI vẫn là tiêu chí phát hành.
 - **Quy tắc tài liệu & đóng góp:**
   1. Giữ `README.md` là tài liệu Markdown duy nhất của dự án.
   2. Giữ ranh giới rõ ràng giữa `app`, `features`, `engines`, `infrastructure` và `utils`.
   3. Bổ sung regression test cho mỗi lỗi được sửa hoặc tính năng thay đổi logic lưu trữ/tìm kiếm.
-  4. Chạy `npm run check` (và các bài test Chromium liên quan nếu thay đổi UI/IndexedDB/embedding) trước khi gửi PR.
+  4. Chạy `npm run check` (và các bài test Chromium liên quan nếu thay đổi UI/storage/embedding) trước khi gửi PR.
 
 ---
 
@@ -319,7 +319,7 @@ Nhánh `development` đã hoàn tất migration toàn bộ mã nguồn sang **Ty
 - Header C API và Emscripten side module do dự án cung cấp được lưu tại `crates/demi-core/vendor/usearch/`; `.so` ở đây là WebAssembly side module có section `dylink.0`, không phải Linux ELF.
 - `usearch_bridge.cpp` tạo Emscripten main module và liên kết động side module bằng `loadDynamicLibrary`.
 - Khi xây dựng pretrained embedding index, worker đưa vector pretrained 384 chiều vào USearch HNSW, dùng cosine distance và quantization INT8. Ánh xạ khóa HNSW sang `{ source, id }` được giữ trong worker.
-- Truy vấn ANN được kết hợp với posting index trong IndexedDB; kết quả ANN được đối chiếu lại với bản ghi hiện hành trước khi trả về. Nếu WASM/USearch lỗi hoặc không khả dụng, hệ thống vẫn dùng posting index làm fallback.
+- Truy vấn ANN được kết hợp với posting index trong SQLite; kết quả ANN được đối chiếu lại với bản ghi hiện hành trước khi trả về. Nếu WASM/USearch lỗi hoặc không khả dụng, hệ thống vẫn dùng posting index làm fallback.
 - Chromium smoke test đã kiểm tra nạp side module, thêm vector, tìm kiếm nearest-neighbor, serialize/restore checkpoint và xóa vector.
 
 ### Engine ports sang Rust/WASM (development)
@@ -342,17 +342,17 @@ Các differential parity tests so sánh từng hàm Rust/WASM với implementati
 ### Việc còn phải hoàn thiện
 
 1. ~~Differential tests đầy đủ giữa Rust/WASM và TypeScript~~ (đã có parity tests trong `src/core.test.ts` cho các engine đã port; mở rộng khi port thêm module).
-2. Đồng bộ HNSW với các bản ghi thêm/sửa/xóa sau lần rebuild; hiện tại posting index vẫn bảo đảm fallback và các kết quả ANN được xác minh lại với IndexedDB.
-3. Lưu checkpoint USearch và ánh xạ ID một cách an toàn trong IndexedDB, hoặc tự warm-up HNSW từ pretrained vectors đã lưu. Hiện cache HNSW nằm trong worker memory; sau khi worker khởi động lại, truy vấn dùng posting fallback cho tới khi HNSW được rebuild.
+2. Đồng bộ HNSW với các bản ghi thêm/sửa/xóa sau lần rebuild; hiện tại posting index vẫn bảo đảm fallback và các kết quả ANN được xác minh lại với kho SQLite.
+3. Lưu checkpoint USearch và ánh xạ ID một cách an toàn trong SQLite, hoặc tự warm-up HNSW từ pretrained vectors đã lưu. Hiện cache HNSW nằm trong worker memory; sau khi worker khởi động lại, truy vấn dùng posting fallback cho tới khi HNSW được rebuild.
 4. Hoàn thiện streaming backup/restore, checksum, staging, rollback và phục hồi sau quota/transaction/tab interruption.
-5. Chạy benchmark Chromium thật với 1 triệu bản ghi; đo RAM, tốc độ ghi/đọc/tìm kiếm, recall@k và latency. Không dùng `fake-indexeddb` làm bằng chứng hiệu năng trình duyệt.
+5. Chạy benchmark Chromium thật với 1 triệu bản ghi; đo RAM, tốc độ ghi/đọc/tìm kiếm, recall@k và latency. Không dùng chế độ `:memory:` làm bằng chứng hiệu năng lưu trữ trình duyệt.
 6. Chỉ bật generation cutover hoặc loại bỏ compatibility path sau khi parity, benchmark và recovery tests đạt.
 
 ### Giới hạn và tiêu chí phát hành
 
 - Không mô tả feature hashing hoặc lexical overlap là neural embedding.
 - USearch HNSW hiện là tầng ANN cho pretrained vectors; nó không tự tạo embedding.
-- Không xem checkpoint smoke test là bằng chứng checkpoint đã được lưu bền vững trong IndexedDB.
+- Không xem checkpoint smoke test là bằng chứng checkpoint đã được lưu bền vững trong SQLite.
 - CI thành công ở commit trước không thay thế việc xác minh lại HEAD hiện tại.
 - `development` vẫn là nhánh làm việc, chưa phải bản phát hành production.
 

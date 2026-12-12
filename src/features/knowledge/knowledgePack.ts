@@ -480,6 +480,15 @@ export async function installKnowledgePack({ manifest, file }: { manifest: unkno
   }
   const records = parseKnowledgePackJsonl(text, manifest);
   const result = await replaceKnowledgePack(manifest.packId, records);
+  // [SQLITE] Persist the linear Flat Binary Buffer so the search runtime can
+  // hydrate Top-K hits without re-reading JSONL. Failure is non-fatal: the
+  // buffer stays rebuildable from SQLite at any time.
+  try {
+    const flatBuffer = buildFlatKnowledgeBuffer(records);
+    await persistFlatKnowledgeBuffer(manifest.packId, flatBuffer);
+  } catch {
+    // Flat buffer cache is best-effort (incognito/Node have no durable storage).
+  }
   return {
     ...result,
     checksum: actualChecksum,
@@ -487,6 +496,273 @@ export async function installKnowledgePack({ manifest, file }: { manifest: unkno
     categoryId: manifest.categoryId,
     version: typeof manifest.version === 'string' ? manifest.version : '1',
   };
+}
+
+// ---------------------------------------------------------------------------
+// Flat Binary Buffer: one linear ArrayBuffer holding every record's
+// id/question/answer as length-prefixed UTF-8 payload plus a Uint32 offset
+// table, so the runtime can hydrate Top-K hits with O(1) random access and no
+// per-record JS objects until decode time.
+// ---------------------------------------------------------------------------
+
+export const FLAT_KNOWLEDGE_BUFFER_MAGIC = 0x44454d46; // 'DEMF'
+export const FLAT_KNOWLEDGE_BUFFER_VERSION = 1;
+const FLAT_KNOWLEDGE_HEADER_BYTES = 16;
+const FLAT_KNOWLEDGE_ENTRY_U32 = 6; // idOff,idLen,qOff,qLen,aOff,aLen
+
+interface FlatKnowledgeRecordInput {
+  id: string;
+  question: string;
+  answer: string;
+}
+
+function flatKnowledgeRecordParts(record: UnknownRecord): FlatKnowledgeRecordInput {
+  const id = typeof record.id === 'string' ? record.id : '';
+  const question = typeof record.question === 'string' && record.question.trim()
+    ? record.question
+    : (typeof record.title === 'string' ? record.title : '');
+  const answer = typeof record.answer === 'string' && record.answer.trim()
+    ? record.answer
+    : (typeof record.content === 'string' ? record.content : '');
+  if (!id || !question || !answer) {
+    throw new Error(`Bản ghi phẳng thiếu id/question/answer: "${id}".`);
+  }
+  return { id, question, answer };
+}
+
+/**
+ * Serializes records into a single linear ArrayBuffer:
+ *   [u32 magic][u32 version][u32 recordCount][u32 flags]
+ *   [recordCount × 6 u32 offset table]
+ *   [UTF-8 payload: id bytes, question bytes, answer bytes per record]
+ */
+export function buildFlatKnowledgeBuffer(records: readonly UnknownRecord[]): ArrayBuffer {
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error('Flat knowledge buffer cần ít nhất một bản ghi.');
+  }
+  const encoder = new TextEncoder();
+  const parts = records.map(flatKnowledgeRecordParts);
+  const encoded = parts.map((part) => ({
+    id: encoder.encode(part.id),
+    question: encoder.encode(part.question),
+    answer: encoder.encode(part.answer),
+  }));
+
+  let payloadBytes = 0;
+  for (const entry of encoded) {
+    payloadBytes += entry.id.length + entry.question.length + entry.answer.length;
+  }
+  const tableBytes = parts.length * FLAT_KNOWLEDGE_ENTRY_U32 * 4;
+  const buffer = new ArrayBuffer(FLAT_KNOWLEDGE_HEADER_BYTES + tableBytes + payloadBytes);
+  const view = new DataView(buffer);
+  const bytes = new Uint8Array(buffer);
+  view.setUint32(0, FLAT_KNOWLEDGE_BUFFER_MAGIC, true);
+  view.setUint32(4, FLAT_KNOWLEDGE_BUFFER_VERSION, true);
+  view.setUint32(8, parts.length, true);
+  view.setUint32(12, 0, true);
+
+  let cursor = FLAT_KNOWLEDGE_HEADER_BYTES + tableBytes;
+  for (let index = 0; index < encoded.length; index += 1) {
+    const entry = encoded[index];
+    const tableOffset = FLAT_KNOWLEDGE_HEADER_BYTES + index * FLAT_KNOWLEDGE_ENTRY_U32 * 4;
+    const idOffset = cursor;
+    bytes.set(entry.id, cursor);
+    cursor += entry.id.length;
+    const questionOffset = cursor;
+    bytes.set(entry.question, cursor);
+    cursor += entry.question.length;
+    const answerOffset = cursor;
+    bytes.set(entry.answer, cursor);
+    cursor += entry.answer.length;
+    view.setUint32(tableOffset + 0, idOffset, true);
+    view.setUint32(tableOffset + 4, entry.id.length, true);
+    view.setUint32(tableOffset + 8, questionOffset, true);
+    view.setUint32(tableOffset + 12, entry.question.length, true);
+    view.setUint32(tableOffset + 16, answerOffset, true);
+    view.setUint32(tableOffset + 20, entry.answer.length, true);
+  }
+  return buffer;
+}
+
+/** O(1) random-access reader over a Flat Binary Buffer payload. */
+export class FlatKnowledgeBufferReader {
+  private readonly view: DataView;
+  private readonly data: Uint8Array;
+  private readonly decoder = new TextDecoder('utf-8');
+  private readonly source: ArrayBuffer;
+  private idIndex: Map<string, number> | null = null;
+
+  constructor(buffer: ArrayBuffer) {
+    this.source = buffer;
+    this.view = new DataView(buffer);
+    this.data = new Uint8Array(buffer);
+    if (buffer.byteLength < FLAT_KNOWLEDGE_HEADER_BYTES ||
+      this.view.getUint32(0, true) !== FLAT_KNOWLEDGE_BUFFER_MAGIC ||
+      this.view.getUint32(4, true) !== FLAT_KNOWLEDGE_BUFFER_VERSION) {
+      throw new Error('Flat knowledge buffer có header không hợp lệ.');
+    }
+    const recordCount = this.view.getUint32(8, true);
+    const required = FLAT_KNOWLEDGE_HEADER_BYTES + recordCount * FLAT_KNOWLEDGE_ENTRY_U32 * 4;
+    if (!Number.isInteger(recordCount) || recordCount < 1 || buffer.byteLength < required) {
+      throw new Error('Flat knowledge buffer bị cắt ngắn hoặc sai số bản ghi.');
+    }
+  }
+
+  get recordCount(): number {
+    return this.view.getUint32(8, true);
+  }
+
+  /** Raw buffer for zero-copy transfer to workers / persistent cache. */
+  get arrayBuffer(): ArrayBuffer {
+    return this.source;
+  }
+
+  private entryOffset(index: number): number {
+    return FLAT_KNOWLEDGE_HEADER_BYTES + index * FLAT_KNOWLEDGE_ENTRY_U32 * 4;
+  }
+
+  private decodeField(offset: number, length: number): string {
+    return this.decoder.decode(this.data.subarray(offset, offset + length));
+  }
+
+  /** Decodes exactly one record — strings are only materialized for hits. */
+  get(index: number): FlatKnowledgeRecordInput {
+    if (!Number.isInteger(index) || index < 0 || index >= this.recordCount) {
+      throw new RangeError('Flat knowledge buffer index ngoài phạm vi.');
+    }
+    const base = this.entryOffset(index);
+    return {
+      id: this.decodeField(this.view.getUint32(base, true), this.view.getUint32(base + 4, true)),
+      question: this.decodeField(this.view.getUint32(base + 8, true), this.view.getUint32(base + 12, true)),
+      answer: this.decodeField(this.view.getUint32(base + 16, true), this.view.getUint32(base + 20, true)),
+    };
+  }
+
+  /**
+   * O(1) lookup by record id. The id→slot map is built lazily on first use so
+   * sequential Top-K hydration never pays the O(n) scan.
+   */
+  getById(id: string): FlatKnowledgeRecordInput | null {
+    if (typeof id !== 'string' || !id) return null;
+    if (!this.idIndex) {
+      const map = new Map<string, number>();
+      for (let index = 0; index < this.recordCount; index += 1) {
+        const base = this.entryOffset(index);
+        map.set(
+          this.decodeField(this.view.getUint32(base, true), this.view.getUint32(base + 4, true)),
+          index,
+        );
+      }
+      this.idIndex = map;
+    }
+    const slot = this.idIndex.get(id);
+    return slot === undefined ? null : this.get(slot);
+  }
+}
+
+/** Parses and validates a flat buffer, returning the O(1) reader. */
+export function parseFlatKnowledgeBuffer(buffer: ArrayBuffer | Uint8Array): FlatKnowledgeBufferReader {
+  const arrayBuffer = buffer instanceof Uint8Array
+    ? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer
+    : buffer;
+  return new FlatKnowledgeBufferReader(arrayBuffer);
+}
+
+// ---------------------------------------------------------------------------
+// Durable flat-pack cache: Cache Storage first, OPFS file fallback. Every
+// operation is wrapped so incognito/private modes degrade to RAM-only.
+// ---------------------------------------------------------------------------
+
+const FLAT_PACK_CACHE_NAME = 'demi-flat-knowledge-packs';
+const FLAT_PACK_OPFS_DIRECTORY = 'demi-flat-packs';
+const FLAT_PACK_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,100}$/i;
+
+interface OpfsFileHandleLike {
+  createWritable(): Promise<{ write(data: BufferSource): Promise<void>; close(): Promise<void> }>;
+  getFile(): Promise<{ arrayBuffer(): Promise<ArrayBuffer> }>;
+}
+
+interface OpfsDirectoryHandleLike {
+  getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<OpfsDirectoryHandleLike>;
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<OpfsFileHandleLike>;
+}
+
+function flatPackStorageAvailable(): boolean {
+  return typeof caches !== 'undefined' ||
+    (typeof navigator !== 'undefined' &&
+      typeof (navigator as { storage?: { getDirectory?: unknown } }).storage?.getDirectory === 'function');
+}
+
+async function writeOpfsFlatPack(name: string, buffer: ArrayBuffer): Promise<boolean> {
+  const getDirectory = (navigator as { storage?: { getDirectory?: () => Promise<OpfsDirectoryHandleLike> } })
+    .storage?.getDirectory;
+  if (typeof getDirectory !== 'function') return false;
+  try {
+    const root = await getDirectory.call((navigator as { storage: { getDirectory: () => Promise<OpfsDirectoryHandleLike> } }).storage);
+    const directory = await root.getDirectoryHandle(FLAT_PACK_OPFS_DIRECTORY, { create: true });
+    const handle = await directory.getFileHandle(name, { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(buffer);
+    await writable.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readOpfsFlatPack(name: string): Promise<ArrayBuffer | null> {
+  const getDirectory = (navigator as { storage?: { getDirectory?: () => Promise<OpfsDirectoryHandleLike> } })
+    .storage?.getDirectory;
+  if (typeof getDirectory !== 'function') return null;
+  try {
+    const root = await getDirectory.call((navigator as { storage: { getDirectory: () => Promise<OpfsDirectoryHandleLike> } }).storage);
+    const directory = await root.getDirectoryHandle(FLAT_PACK_OPFS_DIRECTORY);
+    const handle = await directory.getFileHandle(name);
+    const file = await handle.getFile();
+    return await file.arrayBuffer();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persists a flat knowledge buffer to Cache Storage (primary) or OPFS (fallback).
+ * Returns false silently in environments without durable storage (incognito).
+ */
+export async function persistFlatKnowledgeBuffer(name: string, buffer: ArrayBuffer): Promise<boolean> {
+  if (typeof name !== 'string' || !FLAT_PACK_NAME_PATTERN.test(name) ||
+    !(buffer instanceof ArrayBuffer) || buffer.byteLength === 0) {
+    return false;
+  }
+  if (!flatPackStorageAvailable()) return false;
+  try {
+    if (typeof caches !== 'undefined') {
+      const cache = await caches.open(FLAT_PACK_CACHE_NAME);
+      await cache.put(`/packs/${name}`, new Response(buffer.slice(0), {
+        headers: { 'content-type': 'application/octet-stream' },
+      }));
+      return true;
+    }
+  } catch {
+    // Cache Storage may be unavailable even when OPFS works; try OPFS next.
+  }
+  return writeOpfsFlatPack(name, buffer);
+}
+
+/** Loads a previously persisted flat buffer; returns null when absent/unavailable. */
+export async function readPersistedFlatKnowledgeBuffer(name: string): Promise<ArrayBuffer | null> {
+  if (typeof name !== 'string' || !FLAT_PACK_NAME_PATTERN.test(name)) return null;
+  if (!flatPackStorageAvailable()) return null;
+  try {
+    if (typeof caches !== 'undefined') {
+      const cache = await caches.open(FLAT_PACK_CACHE_NAME);
+      const response = await cache.match(`/packs/${name}`);
+      if (response) return await response.arrayBuffer();
+    }
+  } catch {
+    // fall through to OPFS
+  }
+  return readOpfsFlatPack(name);
 }
 
 function resolutionPairKey(question: unknown, answer: unknown) {
@@ -902,7 +1178,7 @@ export function createKnowledgeController({
       if (!indexReadyRef.current || !searchClientRef.current) {
         throw new Error('Kho tìm kiếm cục bộ chưa sẵn sàng. Hãy tải lại ứng dụng trước khi cài gói.');
       }
-      reportExportProgress({ stage: 'pack-install', processed: 1, total: 2, label: `Đang cài gói "${(manifest as { packId?: unknown })?.packId || 'kiến thức'}" vào IndexedDB...` });
+      reportExportProgress({ stage: 'pack-install', processed: 1, total: 2, label: `Đang cài gói "${(manifest as { packId?: unknown })?.packId || 'kiến thức'}" vào kho kiến thức...` });
       const packClient = searchClientRef.current as KnowledgeSearchClientLike;
       const result = (await packClient.installPack?.(manifest, dataFile)) as UnknownRecord | null | undefined;
       appendBotReply(
