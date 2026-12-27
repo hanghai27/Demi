@@ -48,7 +48,7 @@ import {
   parseLearnCommandPayload,
   validateLearnedKnowledge,
 } from './../../engines/learning/learningEngine.ts';
-import type { ChatMessage, EmbeddingRuntimeState, LLMRuntimeState } from './chatRuntime.ts';
+import { LLM_LOCAL_FALLBACK_NOTE, type ChatMessage, type EmbeddingRuntimeState, type LLMRuntimeState } from './chatRuntime.ts';
 import type { GenerationKnowledgeRecord, GenerationVersionRecord } from './../../infrastructure/database/generationIndexing.ts';
 import type { BackupNotice, BackupProgressState, PendingBackup } from './../../infrastructure/backup/knowledgeBackup.ts';
 
@@ -928,7 +928,7 @@ export const MessageBubble = memo(function MessageBubble({ message, onTeachQuest
   const hasTokenSpeed = !isUser && tokenSpeed > 0;
   const sourceBadgeText = !isUser
     ? message.aiMode === 'llm'
-      ? `${DEFAULT_LLM_MODEL.shortLabel} · ${citations.length ? 'AI + Kho tri thức' : 'AI tự sinh'}`
+      ? `${DEFAULT_LLM_MODEL.shortLabel} · ${citations.length ? 'AI + Kho tri thức' : (message.llmFallback ? 'AI cục bộ (ngoài kho)' : 'AI tự sinh')}`
       : message.aiMode === 'knowledge'
         ? message.unknownQuestion
           ? 'Chưa tìm thấy kiến thức phù hợp'
@@ -966,6 +966,11 @@ export const MessageBubble = memo(function MessageBubble({ message, onTeachQuest
           {!isUser && message.knowledgeOrigin === 'user_learning' && !message.isStreaming && !(typeof message.text === 'string' && message.text.includes('Nguồn:')) && (
             <span className="mt-2 block text-[11px] font-medium text-[var(--warning)]">
               Nguồn: Kiến thức người dùng dạy
+            </span>
+          )}
+          {!isUser && message.llmFallback && !message.isStreaming && (
+            <span className="mt-2 block text-[11px] font-medium text-[var(--text-muted)]">
+              {message.llmFallbackNote || LLM_LOCAL_FALLBACK_NOTE}
             </span>
           )}
           {!isUser && message.unknownQuestion && !message.isStreaming && (

@@ -58,6 +58,8 @@ export const TIER1_DIRECT_THRESHOLD = 0.85;
 export const TIER2_LLM_THRESHOLD = 0.55;
 export const TIER3_INSUFFICIENT_DATA_MESSAGE =
   'Chưa tìm thấy dữ liệu chính xác cho câu hỏi này trong kho tri thức. Bạn có thể bấm "Dạy bot câu này" hoặc dùng lệnh /learn [câu hỏi] | [câu trả lời] để bổ sung kiến thức mới.';
+export const LLM_LOCAL_FALLBACK_NOTE =
+  'Lưu ý: Câu trả lời từ mô hình AI cục bộ (Gemma 3 270M), không nằm trong kho tri thức.';
 
 export type ChatAnswerResult = ReturnType<typeof findBestAnswer> & {
   questionCoverage?: number;
@@ -99,6 +101,8 @@ export interface ChatMessage {
   knowledgeSource?: string;
   knowledgeOrigin?: string;
   unknownQuestion?: string;
+  llmFallback?: boolean;
+  llmFallbackNote?: string;
   [key: string]: unknown;
 }
 
@@ -540,6 +544,10 @@ function isCandidateRelevantToQuery(
   if (typeof score === 'number' && Number.isFinite(score) && score >= 0.45) {
     return true;
   }
+  const lexicalScore = (item as { lexicalScore?: unknown }).lexicalScore;
+  if (typeof lexicalScore === 'number' && Number.isFinite(lexicalScore) && lexicalScore >= 0.45) {
+    return true;
+  }
 
   const phrases = [
     item.question,
@@ -559,7 +567,7 @@ function isCandidateRelevantToQuery(
     }
   }
 
-  if (querySignificantTokens.length < 2) {
+  if (querySignificantTokens.length < 1) {
     return false;
   }
 
@@ -568,7 +576,16 @@ function isCandidateRelevantToQuery(
   for (const token of querySignificantTokens) {
     if (candidateTokens.has(token)) matchedCount += 1;
   }
-  return matchedCount >= 2;
+  if (matchedCount >= 2) {
+    return true;
+  }
+  // Cho phép khớp 1 từ khóa đặc trưng (ví dụ tên riêng "demi") khi nó xuất hiện ở câu hỏi.
+  if (matchedCount === 1) {
+    const foldedQueryTokens = new Set(querySignificantTokens.map(foldVietnameseText));
+    const questionTokens = extractSignificantTokens(String(item.question || '')).map(foldVietnameseText);
+    return questionTokens.some((token) => token.length >= 3 && foldedQueryTokens.has(token));
+  }
+  return false;
 }
 
 function selectRelevantContextEntries(
@@ -856,8 +873,13 @@ export function createChatController({
       }
 
       const liveStatus = getLiveLLMStatus();
-      const shouldUseLLM = orchestrator.shouldUseLLM(result, liveStatus, cleanText);
-      const citations = isTier3Insufficient
+      const shouldUseGroundedLLM = orchestrator.shouldUseLLM(result, liveStatus, cleanText);
+      const isLLMFallback = isTier3Insufficient && liveStatus === 'loaded' && Boolean(llmClientRef.current);
+      const shouldUseLLM = shouldUseGroundedLLM || isLLMFallback;
+      const llmContext = shouldUseLLM
+        ? buildLLMContext(result, retrievedContext, retrievalQuery, { includeSource: true })
+        : [];
+      const citations = isTier3Insufficient && llmContext.length === 0
         ? []
         : buildMessageCitations(result, retrievedContext, retrievalQuery);
 
@@ -904,6 +926,13 @@ export function createChatController({
           time: formatMessageTime(new Date()),
           isStreaming: true,
           aiMode: 'llm',
+          ...(isLLMFallback
+            ? {
+                llmFallback: true,
+                llmFallbackNote: LLM_LOCAL_FALLBACK_NOTE,
+                unknownQuestion: cleanText,
+              }
+            : {}),
           ...(citations.length ? { citations } : {}),
         },
       ]);
@@ -975,7 +1004,8 @@ export function createChatController({
         const generationResult = await llmClientRef.current.generate({
           prompt: cleanText,
           history,
-          context: buildLLMContext(result, retrievedContext, retrievalQuery, { includeSource: true }),
+          context: llmContext,
+          ...(isLLMFallback && llmContext.length === 0 ? { fallbackMode: true } : {}),
         }, {
           onToken: (token) => {
             if (!isCurrentLLMGeneration(generationId) || !isCurrentConversationTurn(turnId) || !token) return;

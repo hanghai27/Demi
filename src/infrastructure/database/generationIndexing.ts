@@ -365,6 +365,7 @@ async function attachCachedPretrainedEmbeddings(
   knownMetadata: PretrainedEmbeddingMetadata | null,
   getMetadataFn: () => Promise<PretrainedEmbeddingMetadata | null>,
   getEmbeddingInput: (record: GenerationKnowledgeRecord) => string,
+  rawVectorsOut?: Map<string, Float32Array>,
 ) {
   try {
     if (!Array.isArray(records) || !records.length) return;
@@ -374,9 +375,13 @@ async function attachCachedPretrainedEmbeddings(
     if (!vectors) return;
     for (let index = 0; index < records.length; index += 1) {
       const vector = vectors[index];
-      records[index].pretrainedEmbedding = quantizePretrainedEmbedding(vector);
-      records[index].pretrainedVectorKeys = pretrainedEmbeddingKeys(vector);
-      records[index].pretrainedEmbeddingVersion = PRETRAINED_EMBEDDING_VERSION;
+      const record = records[index];
+      record.pretrainedEmbedding = quantizePretrainedEmbedding(vector);
+      record.pretrainedVectorKeys = pretrainedEmbeddingKeys(vector);
+      record.pretrainedEmbeddingVersion = PRETRAINED_EMBEDDING_VERSION;
+      if (rawVectorsOut && record.source && record.id) {
+        rawVectorsOut.set(`${record.source}\0${record.id}`, vector);
+      }
     }
   } catch {
     // Fallback cleanly to deterministic lexical/subword indexes if model cache is unavailable.
@@ -388,6 +393,7 @@ async function attachCachedPretrainedEmbeddingsInBatches(
   getMetadataFn: () => Promise<PretrainedEmbeddingMetadata | null>,
   getEmbeddingInput: (record: GenerationKnowledgeRecord) => string,
   batchSize = 16,
+  rawVectorsOut?: Map<string, Float32Array>,
 ) {
   const metadata = await getMetadataFn?.();
   if (!metadata?.ready || !Array.isArray(records) || !records.length) return;
@@ -397,6 +403,7 @@ async function attachCachedPretrainedEmbeddingsInBatches(
       metadata,
       getMetadataFn,
       getEmbeddingInput,
+      rawVectorsOut,
     );
   }
 }
@@ -3190,6 +3197,7 @@ function withSqliteRecordWriterTx<T>(
 async function attachSqlitePretrainedEmbeddings(
   db: SqliteDatabase,
   records: GenerationKnowledgeRecord[],
+  rawVectorsOut?: Map<string, Float32Array>,
 ): Promise<void> {
   const missing = records.filter((record) => !record.pretrainedEmbedding);
   if (!missing.length) return;
@@ -3200,7 +3208,45 @@ async function attachSqlitePretrainedEmbeddings(
     () => Promise.resolve(metadata),
     getRecordEmbeddingInput,
     16,
+    rawVectorsOut,
   );
+}
+
+function syncPretrainedUsearchRecord(
+  generationId: string,
+  source: string,
+  recordId: string,
+  rawVector?: Float32Array,
+): void {
+  const cacheKey = `sqlite:${generationId}`;
+  const cached = pretrainedUsearchIndexCache.get(cacheKey);
+  if (!cached || cached.generationId !== generationId) return;
+  try {
+    let existingKey: number | null = null;
+    let maxKey = 0;
+    for (const [key, identity] of cached.keyToRecord) {
+      if (key > maxKey) maxKey = key;
+      if (identity.source === source && identity.id === recordId) {
+        existingKey = key;
+      }
+    }
+    if (existingKey !== null) {
+      cached.index.remove(existingKey);
+      cached.keyToRecord.delete(existingKey);
+    }
+    if (rawVector instanceof Float32Array && rawVector.length === PRETRAINED_EMBEDDING_DIMENSIONS) {
+      const nextKey = existingKey ?? (maxKey + 1);
+      cached.index.add(nextKey, rawVector);
+      cached.keyToRecord.set(nextKey, { source, id: recordId });
+      cached.indexed = cached.keyToRecord.size;
+    } else if (existingKey !== null) {
+      cached.indexed = cached.keyToRecord.size;
+    } else {
+      disposePretrainedUsearchIndexCache(generationId);
+    }
+  } catch {
+    disposePretrainedUsearchIndexCache(generationId);
+  }
 }
 
 /** Runs a SELECT returning a `record` JSON column and deserializes each row. */
@@ -3235,7 +3281,8 @@ export async function sqlitePutKnowledgeRecord(
   const canonical: GenerationKnowledgeRecord = { ...normalized, generationId, source };
   const recordId = canonical.id;
 
-  await attachSqlitePretrainedEmbeddings(db, [canonical]);
+  const rawVectors = new Map<string, Float32Array>();
+  await attachSqlitePretrainedEmbeddings(db, [canonical], rawVectors);
 
   let nextRecord = canonical;
   withSqliteRecordWriterTx(
@@ -3252,6 +3299,10 @@ export async function sqlitePutKnowledgeRecord(
       writer.upsert(nextRecord);
     },
   );
+  const rawVector = rawVectors.get(`${source}\0${recordId}`);
+  if (rawVector || nextRecord.pretrainedEmbedding instanceof Int8Array) {
+    syncPretrainedUsearchRecord(generationId, source, recordId, rawVector);
+  }
   return nextRecord;
 }
 
@@ -3276,6 +3327,7 @@ export function sqliteDeleteKnowledgeRecord(
       writer.remove(source, recordId);
     },
   );
+  syncPretrainedUsearchRecord(generationId, source, recordId);
   return true;
 }
 
@@ -3669,6 +3721,10 @@ async function sqliteAcceptKnowledgeReviewProposal(
       resolution = { status: 'accepted', record: acceptedRecord };
     },
   );
+  if (resolution && (resolution as { status?: string }).status === 'accepted') {
+    const accepted = (resolution as { record: GenerationKnowledgeRecord }).record;
+    syncPretrainedUsearchRecord(generationId, accepted.source, accepted.id);
+  }
   return resolution as ReviewResolution;
 }
 

@@ -1327,24 +1327,26 @@ describe('WASM thread resolution and chat streaming optimization', () => {
       clearConversation: vi.fn(),
     });
 
-    // Tier 3 unrelated query: MUST NOT invoke Gemma 3
+    // Tier 3 unrelated query with loaded Gemma 3: falls back to local LLM with disclaimer metadata
     controller.handleSendMessage('bạn thấy thế nào');
     await vi.waitFor(() => {
-      expect(startTypewriterReply).toHaveBeenCalledTimes(1);
+      expect(generateMock).toHaveBeenCalledTimes(1);
     });
-    expect(generateMock).not.toHaveBeenCalled();
-    expect(startTypewriterReply.mock.calls[0][1]).toEqual({
-      aiMode: 'knowledge',
-      unknownQuestion: 'bạn thấy thế nào',
+    expect(generateMock.mock.calls[0][0].fallbackMode).toBe(true);
+    expect(messages[messages.length - 1].llmFallback).toBe(true);
+    expect(messages[messages.length - 1].unknownQuestion).toBe('bạn thấy thế nào');
+    resolveGenerate.resolve({ type: 'complete', device: 'wasm', dtype: 'int8' });
+    await vi.waitFor(() => {
+      expect(messages[messages.length - 1].isStreaming).toBe(false);
     });
 
     // Tier 2 partial match (0.55 <= S < 0.85): invokes Gemma 3 with grounded context & streams via RAF
     controller.handleSendMessage('bảng chữ cái tiếng anh gồm những chữ');
     await vi.waitFor(() => {
-      expect(generateMock).toHaveBeenCalledTimes(1);
+      expect(generateMock).toHaveBeenCalledTimes(2);
     });
 
-    expect(generateMock.mock.calls[0][0].context).toEqual([
+    expect(generateMock.mock.calls[1][0].context).toEqual([
       {
         title: 'Bảng chữ cái tiếng Anh gồm những chữ nào?',
         content: 'Bảng chữ cái tiếng Anh gồm 26 chữ cái.',

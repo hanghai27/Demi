@@ -25,6 +25,7 @@ import {
   getNextStreamIndex,
   HELP_COMMAND_MESSAGE,
   initializeDemi,
+  LLM_LOCAL_FALLBACK_NOTE,
   parseSlashCommand,
   TIER1_DIRECT_THRESHOLD,
   TIER2_LLM_THRESHOLD,
@@ -36,7 +37,7 @@ import { embedTextOffline, embedTextOfflineInto, cosineSimilarity, getOfflineVec
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/embeddingEngine.ts';
 import { selectTopVectorKeys, tryNormalizeQueryVectorL2 } from './engines/retrieval/embeddingEngine.ts';
 import { DEMF_MAGIC, DEMF_VERSION, FlatKnowledgeIndexBuffer } from './infrastructure/workers/knowledgeSearch.worker.ts';
-import { buildAlternatingChatMessages, LLM_SYSTEM_PROMPT, normalizeConversationHistory } from './engines/llm/modelCatalog.ts';
+import { buildAlternatingChatMessages, LLM_FALLBACK_SYSTEM_PROMPT, LLM_SYSTEM_PROMPT, normalizeConversationHistory } from './engines/llm/modelCatalog.ts';
 import {
   clearPretrainedEmbeddingIndex,
   countKnowledgeRecords,
@@ -7056,7 +7057,7 @@ describe('Hybrid Search, Global BM25, 3-Tier Accuracy, and Conversational Expans
     assert.equal(noContext.expandedQuery, 'chi tiết hơn đi');
   });
 
-  test('7. controller keeps Tier 3 unknownQuestion unmutated and supports WASM/JS fallback parity', async () => {
+  test('7. controller falls back to loaded Gemma 3 270M on Tier 3 with disclaimer note while keeping unknownQuestion unmutated, and returns insufficient message when unloaded', async () => {
     const retrievedQueries: string[] = [];
     let messages: ChatMessage[] = [
       { id: 'u1', sender: 'user', text: 'Chủ đề lượng tử ABC-999' },
@@ -7064,8 +7065,9 @@ describe('Hybrid Search, Global BM25, 3-Tier Accuracy, and Conversational Expans
     ];
     const replies: Array<{ text: string; meta: Record<string, unknown> }> = [];
     let llmCalled = 0;
+    let lastFallbackMode: unknown;
 
-    const controller = createChatController({
+    const makeController = (status: string) => createChatController({
       setMessages: (updater) => {
         messages = typeof updater === 'function' ? updater(messages) : updater;
       },
@@ -7092,11 +7094,13 @@ describe('Hybrid Search, Global BM25, 3-Tier Accuracy, and Conversational Expans
       handleExportButtonClick: () => {},
       clearLLMIdleUnload: () => {},
       thinkingTimerRef: { current: null },
-      llmState: { status: 'loaded', progress: null, error: '', modelId: '', device: 'wasm', dtype: 'int8', cached: true },
+      llmState: { status, progress: null, error: '', modelId: '', device: 'wasm', dtype: 'int8', cached: true },
       llmClientRef: {
         current: {
-          generate: async () => {
+          generate: async (payload: { fallbackMode?: unknown }, callbacks?: { onToken?: (t: string) => void }) => {
             llmCalled += 1;
+            lastFallbackMode = payload.fallbackMode;
+            callbacks?.onToken?.('Trả lời từ Gemma 3 cục bộ.');
             return {};
           },
         } as unknown as Parameters<typeof createChatController>[0]['llmClientRef']['current'],
@@ -7114,18 +7118,30 @@ describe('Hybrid Search, Global BM25, 3-Tier Accuracy, and Conversational Expans
       clearConversation: () => {},
     });
 
-    controller.handleSendMessage('chi tiết hơn đi');
+    // When LLM is loaded, Tier 3 falls back to Gemma 3 270M with disclaimer & unmutated unknownQuestion
+    makeController('loaded').handleSendMessage('chi tiết hơn đi');
     await new Promise((resolve) => setTimeout(resolve, 30));
 
-    assert.equal(llmCalled, 0);
+    assert.equal(llmCalled, 1);
+    assert.equal(lastFallbackMode, true);
     assert.equal(retrievedQueries.length, 1);
     assert.ok(retrievedQueries[0].includes('Chủ đề lượng tử ABC-999'));
     assert.ok(retrievedQueries[0].includes('chi tiết hơn đi'));
-    // Original user message & unknownQuestion must NOT be overwritten by expandedQuery
     const appendedUser = messages.find((m) => m.sender === 'user' && m.id !== 'u1');
     assert.equal(appendedUser?.text, 'chi tiết hơn đi');
+    const fallbackBot = messages.find((m) => m.sender === 'bot' && m.aiMode === 'llm');
+    assert.equal(fallbackBot?.llmFallback, true);
+    assert.equal(fallbackBot?.llmFallbackNote, LLM_LOCAL_FALLBACK_NOTE);
+    assert.equal(fallbackBot?.unknownQuestion, 'chi tiết hơn đi');
+    assert.equal(fallbackBot?.text, 'Trả lời từ Gemma 3 cục bộ.');
+
+    // When LLM is NOT loaded, Tier 3 still returns TIER3_INSUFFICIENT_DATA_MESSAGE without calling LLM
+    llmCalled = 0;
+    makeController('not-loaded').handleSendMessage('chưa nạp model');
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    assert.equal(llmCalled, 0);
     assert.equal(replies.length, 1);
-    assert.equal(replies[0].meta.unknownQuestion, 'chi tiết hơn đi');
+    assert.equal(replies[0].meta.unknownQuestion, 'chưa nạp model');
     assert.equal(replies[0].text, TIER3_INSUFFICIENT_DATA_MESSAGE);
 
     // JS fallback parity check for chatbotEngine & textNormalization when WASM normalizer is null
@@ -7205,6 +7221,78 @@ describe('Hybrid Search, Global BM25, 3-Tier Accuracy, and Conversational Expans
       alternatingPrompt.map((item) => item.role),
       ['user', 'assistant', 'user'],
     );
+    const fallbackPrompt = buildAlternatingChatMessages({
+      prompt: 'Giải thích ngắn về lực hấp dẫn',
+      history: [],
+      context: [],
+      fallbackMode: true,
+    });
+    assert.ok(fallbackPrompt[0].content.includes(LLM_FALLBACK_SYSTEM_PROMPT));
+    assert.equal(fallbackPrompt[0].content.includes('<reference_data>'), false);
+  });
+
+  test('9. FlatKnowledgeIndexBuffer rescues paraphrased and diacritic-free Vietnamese /learn entries via folded keyword/BM25 index', () => {
+    const index = new FlatKnowledgeIndexBuffer({ initialSlotCapacity: 64, initialBlobCapacity: 4096 });
+    index.upsertRecord({
+      id: 'demi-intro',
+      source: 'learned',
+      question: 'DEMI là gì?',
+      answer: 'DEMI là trợ lý AI đa lĩnh vực hỗ trợ tra cứu và học tập cục bộ.',
+      keywords: ['demi', 'tro ly demi', 'gioi thieu'],
+      status: 'approved',
+    });
+
+    for (let i = 0; i < 40; i += 1) {
+      index.upsertRecord({
+        id: `filler-${i}`,
+        source: 'bundled',
+        question: `Giới thiệu ngắn gọn về chủ đề số ${i}`,
+        answer: `Giới thiệu ngắn gọn giúp tôi hiểu thêm về chủ đề ${i}.`,
+        status: 'approved',
+      });
+    }
+
+    const paraphrased = index.searchTopK('Giới thiệu ngắn gọn về trợ lý DEMI giúp tôi', {
+      limit: 5,
+      minScore: 0.05,
+    });
+    assert.ok(paraphrased.length > 0);
+    assert.equal(paraphrased[0].record.id, 'demi-intro');
+    assert.ok((paraphrased[0].lexicalScore ?? 0) > 0.4);
+
+    const folded = index.searchTopK('tro ly demi', {
+      limit: 5,
+      minScore: 0.05,
+    });
+    assert.ok(folded.length > 0);
+    assert.equal(folded[0].record.id, 'demi-intro');
+
+    const ragContext = buildLLMContext(
+      {
+        status: 'unknown',
+        answer: paraphrased[0].record.answer,
+        question: 'Giới thiệu ngắn gọn về trợ lý DEMI giúp tôi',
+        score: paraphrased[0].score,
+        entry: { ...paraphrased[0].record },
+      },
+      [
+        {
+          id: paraphrased[0].record.id,
+          generationId: 'g1',
+          source: paraphrased[0].record.source,
+          question: paraphrased[0].record.question,
+          answer: paraphrased[0].record.answer,
+          keywords: paraphrased[0].record.keywords,
+          vectorKeys: [],
+          status: 'approved',
+          score: paraphrased[0].score,
+        },
+      ],
+      'Giới thiệu ngắn gọn về trợ lý DEMI giúp tôi',
+      { includeSource: true },
+    );
+    assert.equal(ragContext.length, 1);
+    assert.equal(ragContext[0].source, 'learned');
   });
 });
 

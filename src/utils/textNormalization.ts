@@ -1349,7 +1349,7 @@ export function formatKnowledgeSourceLabel(
   return (table as Record<string, string>)[key] || table.fallback;
 }
 
-const DEMF_QUERY_FILLER_TOKENS = new Set([
+export const DEMF_QUERY_FILLER_TOKENS = new Set([
   'là', 'gì', 'nào', 'sao', 'vậy', 'thế', 'có', 'không', 'được', 'cho', 'tôi',
   'mình', 'bạn', 'em', 'anh', 'chị', 'của', 'và', 'hay', 'hoặc', 'với', 'trong',
   'ngoài', 'trên', 'dưới', 'về', 'đến', 'từ', 'khi', 'nếu', 'thì', 'mà', 'để',
