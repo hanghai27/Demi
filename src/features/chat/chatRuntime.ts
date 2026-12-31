@@ -818,14 +818,6 @@ export class FlatKnowledgeBufferReader {
   }
 }
 
-/** Parses and validates a flat buffer, returning the O(1) reader. */
-export function parseFlatKnowledgeBuffer(buffer: ArrayBuffer | Uint8Array): FlatKnowledgeBufferReader {
-  const arrayBuffer = buffer instanceof Uint8Array
-    ? buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer
-    : buffer;
-  return new FlatKnowledgeBufferReader(arrayBuffer);
-}
-
 // ---------------------------------------------------------------------------
 // Durable flat-pack cache: Cache Storage first, OPFS file fallback. Every
 // operation is wrapped so incognito/private modes degrade to RAM-only.
@@ -868,21 +860,6 @@ async function writeOpfsFlatPack(name: string, buffer: ArrayBuffer): Promise<boo
   }
 }
 
-async function readOpfsFlatPack(name: string): Promise<ArrayBuffer | null> {
-  const getDirectory = (navigator as { storage?: { getDirectory?: () => Promise<OpfsDirectoryHandleLike> } })
-    .storage?.getDirectory;
-  if (typeof getDirectory !== 'function') return null;
-  try {
-    const root = await getDirectory.call((navigator as { storage: { getDirectory: () => Promise<OpfsDirectoryHandleLike> } }).storage);
-    const directory = await root.getDirectoryHandle(FLAT_PACK_OPFS_DIRECTORY);
-    const handle = await directory.getFileHandle(name);
-    const file = await handle.getFile();
-    return await file.arrayBuffer();
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Persists a flat knowledge buffer to Cache Storage (primary) or OPFS (fallback).
  * Returns false silently in environments without durable storage (incognito).
@@ -905,22 +882,6 @@ export async function persistFlatKnowledgeBuffer(name: string, buffer: ArrayBuff
     // Cache Storage may be unavailable even when OPFS works; try OPFS next.
   }
   return writeOpfsFlatPack(name, buffer);
-}
-
-/** Loads a previously persisted flat buffer; returns null when absent/unavailable. */
-export async function readPersistedFlatKnowledgeBuffer(name: string): Promise<ArrayBuffer | null> {
-  if (typeof name !== 'string' || !FLAT_PACK_NAME_PATTERN.test(name)) return null;
-  if (!flatPackStorageAvailable()) return null;
-  try {
-    if (typeof caches !== 'undefined') {
-      const cache = await caches.open(FLAT_PACK_CACHE_NAME);
-      const response = await cache.match(`/packs/${name}`);
-      if (response) return await response.arrayBuffer();
-    }
-  } catch {
-    // fall through to OPFS
-  }
-  return readOpfsFlatPack(name);
 }
 
 function resolutionPairKey(question: unknown, answer: unknown) {

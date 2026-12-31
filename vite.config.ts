@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+import { transformWithOxc } from 'vite';
 
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 const repositoryName = process.env.GITHUB_REPOSITORY?.split('/')[1];
@@ -16,70 +17,16 @@ const crossOriginIsolationHeaders = {
 };
 
 const COI_SERVICE_WORKER_FILENAME = 'coi-serviceworker.js';
-const COI_SERVICE_WORKER_SOURCE = `/* Demi COOP/COEP Isolation Service Worker */
-self.addEventListener('install', () => {
-  self.skipWaiting();
-});
+const COI_SERVICE_WORKER_ENTRY = path.resolve(projectRoot, 'src/coi-serviceworker.ts');
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
-});
-
-self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'deregister') {
-    self.registration
-      .unregister()
-      .then(() => self.clients.matchAll())
-      .then((clients) => {
-        for (const client of clients) {
-          client.navigate(client.url);
-        }
-      })
-      .catch(() => {});
-  }
-});
-
-self.addEventListener('fetch', (event) => {
-  const { request } = event;
-  if (request.cache === 'only-if-cached' && request.mode !== 'same-origin') {
-    return;
-  }
-
-  let requestUrl;
-  try {
-    requestUrl = new URL(request.url);
-  } catch {
-    return;
-  }
-
-  if (requestUrl.origin !== self.location.origin) {
-    return;
-  }
-
-  event.respondWith(
-    fetch(request).then((response) => {
-      if (
-        response.status === 0 ||
-        response.type === 'opaque' ||
-        response.type === 'opaqueredirect'
-      ) {
-        return response;
-      }
-      const headers = new Headers(response.headers);
-      headers.set('Cross-Origin-Opener-Policy', 'same-origin');
-      headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
-      if (!headers.has('Cross-Origin-Resource-Policy')) {
-        headers.set('Cross-Origin-Resource-Policy', 'same-origin');
-      }
-      return new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-      });
-    })
-  );
-});
-`;
+async function buildCoiServiceWorkerSource(): Promise<string> {
+  const tsSource = await readFile(COI_SERVICE_WORKER_ENTRY, 'utf8');
+  const transformed = await transformWithOxc(tsSource, COI_SERVICE_WORKER_ENTRY, {
+    lang: 'ts',
+    target: 'es2022',
+  });
+  return transformed.code;
+}
 
 const base =
   process.env.GITHUB_ACTIONS === 'true' &&
@@ -102,21 +49,26 @@ export default defineConfig({
             pathname === `${base}${COI_SERVICE_WORKER_FILENAME}` ||
             pathname === `/${COI_SERVICE_WORKER_FILENAME}`
           ) {
-            res.statusCode = 200;
-            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-            res.setHeader('Service-Worker-Allowed', base);
-            res.setHeader('Cache-Control', 'no-cache');
-            res.end(COI_SERVICE_WORKER_SOURCE);
+            void buildCoiServiceWorkerSource()
+              .then((source) => {
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+                res.setHeader('Service-Worker-Allowed', base);
+                res.setHeader('Cache-Control', 'no-cache');
+                res.end(source);
+              })
+              .catch(next);
             return;
           }
           next();
         });
       },
-      generateBundle() {
+      async generateBundle() {
+        const source = await buildCoiServiceWorkerSource();
         this.emitFile({
           type: 'asset',
           fileName: COI_SERVICE_WORKER_FILENAME,
-          source: COI_SERVICE_WORKER_SOURCE,
+          source,
         });
       },
     },

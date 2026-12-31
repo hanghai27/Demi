@@ -5,7 +5,11 @@
  *
  * The JavaScript adapter remains the fallback until parity and browser gates pass.
  */
-import { installWasmTextNormalizer } from '../utils/coreUtils.ts';
+import {
+  installWasmBackupReconcileEngine,
+  installWasmStorageOpsEngine,
+  installWasmTextNormalizer,
+} from '../utils/coreUtils.ts';
 import { installWasmSimilarityEngine } from '../engines/engines.ts';
 import { installWasmEmbeddingEngine } from '../engines/engines.ts';
 import { installWasmLearningEngine } from '../engines/engines.ts';
@@ -77,6 +81,36 @@ export interface DemiWasmModule {
     excludeIdsJson: string,
   ): string;
   evaluate_answer_tier?(inputJson: string): string;
+  sha256_hex?(input: string): string;
+  compute_record_fingerprint?(question: string, answer: string): string;
+  next_backup_chain_hash?(prevChain: string, chunkIndex: number, chunkChecksum: string): string;
+  semantic_duplicate?(leftJson: string, rightJson: string, threshold: number): boolean;
+  create_knowledge_export_report?(
+    baseDataJson: string,
+    learnedEntriesJson: string,
+    threshold: number,
+  ): string;
+  parse_backup_ndjson_line?(rawLine: string): string;
+  validate_stream_backup_header?(headerJson: string): string;
+  verify_backup_chunk_line?(
+    itemJson: string,
+    recordsPayloadJson: string,
+    expectedChunkIndex: number,
+    prevChain: string,
+    headerVersion: number,
+    allowedSourcesJson: string,
+  ): string;
+  validate_backup_ndjson?(ndjson: string, allowedSourcesJson: string): string;
+  query_knowledge_page?(recordsJson: string, queryJson: string): string;
+  prepare_write_batches?(recordsJson: string, source: string, batchSize: number): string;
+  compute_generation_chain_checksum?(pagePayloadsJson: string): string;
+  validate_generation_transition?(
+    fromStatus: string,
+    toStatus: string,
+    checksum: string | null,
+  ): boolean;
+  validate_restore_stage_transition?(fromStatus: string, toStatus: string): boolean;
+  summarize_knowledge_corpus?(recordsJson: string): string;
   DemiFlatIndex?: DemiWasmFlatIndexConstructor;
 }
 
@@ -637,6 +671,96 @@ export function installWasmEngines(wasm: DemiWasmModule | null): void {
               newIdFresh,
               now,
             ),
+        }
+      : null,
+  );
+
+  installWasmBackupReconcileEngine(
+    wasm && (wasm.validate_backup_ndjson || wasm.create_knowledge_export_report || wasm.sha256_hex)
+      ? {
+          sha256Hex: wasm.sha256_hex
+            ? (input: string) => wasm.sha256_hex!(input)
+            : undefined,
+          computeRecordFingerprint: wasm.compute_record_fingerprint
+            ? (question: string, answer: string) =>
+                wasm.compute_record_fingerprint!(question, answer)
+            : undefined,
+          nextBackupChainHash: wasm.next_backup_chain_hash
+            ? (prevChain: string, chunkIndex: number, chunkChecksum: string) =>
+                wasm.next_backup_chain_hash!(prevChain, chunkIndex, chunkChecksum)
+            : undefined,
+          semanticDuplicate: wasm.semantic_duplicate
+            ? (leftJson: string, rightJson: string, threshold: number) =>
+                wasm.semantic_duplicate!(leftJson, rightJson, threshold)
+            : undefined,
+          createKnowledgeExportReport: wasm.create_knowledge_export_report
+            ? (baseDataJson: string, learnedEntriesJson: string, threshold: number) =>
+                wasm.create_knowledge_export_report!(baseDataJson, learnedEntriesJson, threshold)
+            : undefined,
+          parseBackupNdjsonLine: wasm.parse_backup_ndjson_line
+            ? (rawLine: string) => wasm.parse_backup_ndjson_line!(rawLine)
+            : undefined,
+          validateStreamBackupHeader: wasm.validate_stream_backup_header
+            ? (headerJson: string) => wasm.validate_stream_backup_header!(headerJson)
+            : undefined,
+          verifyBackupChunkLine: wasm.verify_backup_chunk_line
+            ? (
+                itemJson: string,
+                recordsPayloadJson: string,
+                expectedChunkIndex: number,
+                prevChain: string,
+                headerVersion: number,
+                allowedSourcesJson: string,
+              ) =>
+                wasm.verify_backup_chunk_line!(
+                  itemJson,
+                  recordsPayloadJson,
+                  expectedChunkIndex,
+                  prevChain,
+                  headerVersion,
+                  allowedSourcesJson,
+                )
+            : undefined,
+          validateBackupNdjson: wasm.validate_backup_ndjson
+            ? (ndjson: string, allowedSourcesJson: string) =>
+                wasm.validate_backup_ndjson!(ndjson, allowedSourcesJson)
+            : undefined,
+        }
+      : null,
+  );
+
+  installWasmStorageOpsEngine(
+    wasm &&
+      (wasm.query_knowledge_page ||
+        wasm.prepare_write_batches ||
+        wasm.compute_generation_chain_checksum ||
+        wasm.validate_generation_transition ||
+        wasm.validate_restore_stage_transition ||
+        wasm.summarize_knowledge_corpus)
+      ? {
+          queryKnowledgePage: wasm.query_knowledge_page
+            ? (recordsJson: string, queryJson: string) =>
+                wasm.query_knowledge_page!(recordsJson, queryJson)
+            : undefined,
+          prepareWriteBatches: wasm.prepare_write_batches
+            ? (recordsJson: string, source: string, batchSize: number) =>
+                wasm.prepare_write_batches!(recordsJson, source, batchSize)
+            : undefined,
+          computeGenerationChainChecksum: wasm.compute_generation_chain_checksum
+            ? (pagePayloadsJson: string) =>
+                wasm.compute_generation_chain_checksum!(pagePayloadsJson)
+            : undefined,
+          validateGenerationTransition: wasm.validate_generation_transition
+            ? (fromStatus: string, toStatus: string, checksum: string | null) =>
+                wasm.validate_generation_transition!(fromStatus, toStatus, checksum)
+            : undefined,
+          validateRestoreStageTransition: wasm.validate_restore_stage_transition
+            ? (fromStatus: string, toStatus: string) =>
+                wasm.validate_restore_stage_transition!(fromStatus, toStatus)
+            : undefined,
+          summarizeKnowledgeCorpus: wasm.summarize_knowledge_corpus
+            ? (recordsJson: string) => wasm.summarize_knowledge_corpus!(recordsJson)
+            : undefined,
         }
       : null,
   );

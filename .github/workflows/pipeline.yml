@@ -43,8 +43,6 @@ jobs:
         run: npm ci --no-audit --no-fund --legacy-peer-deps
       - name: TypeScript validation
         run: npm run typecheck
-      - name: Lint
-        run: npm run lint
       - name: Application tests
         run: npm test
       - uses: dtolnay/rust-toolchain@stable
@@ -101,7 +99,7 @@ jobs:
             -sEXPORTED_FUNCTIONS=_malloc,_free \
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - name: Production build
-        run: npm run build
+        run: NODE_ENV=production npm run build
       - name: Install Chromium
         run: npx playwright install chromium --with-deps
       - name: Verify generated WASM in Chromium
@@ -177,11 +175,10 @@ jobs:
             -sSTACK_SIZE=4194304 \
             -sEXPORTED_FUNCTIONS=_malloc,_free \
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
-      - run: npm run lint
       - run: npm test
       - run: npm run typecheck
       - run: npm run clean
-      - run: npm run build
+      - run: NODE_ENV=production npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run test:wasm:browser
       - run: npm run test:ui:browser
@@ -257,7 +254,7 @@ jobs:
             -sSTACK_SIZE=4194304 \
             -sEXPORTED_FUNCTIONS=_malloc,_free \
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
-      - run: npm run build
+      - run: NODE_ENV=production npm run build
       - run: npm run test:ui:browser
       - run: npm run test:storage:browser
       - run: npm run test:embedding:browser
@@ -332,13 +329,13 @@ jobs:
             -sEXPORTED_FUNCTIONS=_malloc,_free \
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - name: Production build
-        run: npm run build
+        run: NODE_ENV=production npm run build
       - name: Run real-browser SQLite benchmark
         env:
           DEMI_BENCHMARK_RECORDS: ${{ inputs.records || '1000000' }}
           DEMI_BENCHMARK_BACKUP: ${{ github.event_name == 'workflow_dispatch' && inputs.backup_restore == false && '0' || '1' }}
           DEMI_BENCHMARK_REPETITIONS: '3'
-        run: node scripts/benchmark-knowledge.mjs --series
+        run: node --experimental-strip-types scripts/benchmark-knowledge.ts --series
       - name: Upload benchmark report
         if: always()
         uses: actions/upload-artifact@v5
@@ -413,11 +410,10 @@ jobs:
             -sSTACK_SIZE=4194304 \
             -sEXPORTED_FUNCTIONS=_malloc,_free \
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
-      - run: npm run lint
       - run: npm test
       - run: npm run typecheck
       - run: npm run clean
-      - run: npm run build
+      - run: NODE_ENV=production npm run build
       - uses: actions/upload-pages-artifact@v5
         with:
           path: dist

@@ -6,11 +6,13 @@ use unicode_general_category::{get_general_category, GeneralCategory};
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
+pub mod backup_reconcile;
 pub mod embedding;
 pub mod flat_index;
 pub mod learning;
 pub mod nlp;
 pub mod similarity;
+pub mod storage_ops;
 pub mod text {
     //! Text utilities ported from `src/utils/textNormalization.ts`.
     //! Semantics intentionally mirror the TypeScript implementation so the WASM
@@ -1083,4 +1085,189 @@ pub fn wasm_evaluate_answer_tier(input_json: &str) -> Result<String, JsValue> {
     let result = nlp::evaluate_answer_tier(&input);
     serde_json::to_string(&result)
         .map_err(|error| JsValue::from_str(&format!("Cannot encode tier evaluation: {error}")))
+}
+
+// ---------------------------------------------------------------------------
+// Backup reconciliation, SHA-256 checksums & NDJSON streaming validation
+// ---------------------------------------------------------------------------
+
+#[wasm_bindgen(js_name = sha256_hex)]
+pub fn wasm_sha256_hex(input: &str) -> String {
+    backup_reconcile::sha256_hex(input.as_bytes())
+}
+
+#[wasm_bindgen(js_name = compute_record_fingerprint)]
+pub fn wasm_compute_record_fingerprint(question: &str, answer: &str) -> String {
+    backup_reconcile::compute_record_fingerprint(question, answer)
+}
+
+#[wasm_bindgen(js_name = next_backup_chain_hash)]
+pub fn wasm_next_backup_chain_hash(
+    prev_chain: &str,
+    chunk_index: u32,
+    chunk_checksum: &str,
+) -> String {
+    backup_reconcile::next_backup_chain_hash(prev_chain, u64::from(chunk_index), chunk_checksum)
+}
+
+#[wasm_bindgen(js_name = semantic_duplicate)]
+pub fn wasm_semantic_duplicate(
+    left_json: &str,
+    right_json: &str,
+    threshold: f64,
+) -> Result<bool, JsValue> {
+    let left: serde_json::Value = serde_json::from_str(left_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid left record JSON: {error}")))?;
+    let right: serde_json::Value = serde_json::from_str(right_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid right record JSON: {error}")))?;
+    Ok(backup_reconcile::semantic_duplicate(&left, &right, threshold))
+}
+
+#[wasm_bindgen(js_name = create_knowledge_export_report)]
+pub fn wasm_create_knowledge_export_report(
+    base_data_json: &str,
+    learned_entries_json: &str,
+    threshold: f64,
+) -> Result<String, JsValue> {
+    let base_data: serde_json::Value = serde_json::from_str(base_data_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid base data JSON: {error}")))?;
+    let learned_entries: Vec<serde_json::Value> = serde_json::from_str(learned_entries_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid learned entries JSON: {error}")))?;
+    let report =
+        backup_reconcile::create_knowledge_export_report(&base_data, &learned_entries, threshold)
+            .map_err(|error| JsValue::from_str(&error))?;
+    serde_json::to_string(&report)
+        .map_err(|error| JsValue::from_str(&format!("Cannot encode export report: {error}")))
+}
+
+#[wasm_bindgen(js_name = parse_backup_ndjson_line)]
+pub fn wasm_parse_backup_ndjson_line(raw_line: &str) -> Result<String, JsValue> {
+    let parsed = backup_reconcile::parse_backup_ndjson_line(raw_line)
+        .map_err(|error| JsValue::from_str(&error))?;
+    serde_json::to_string(&parsed)
+        .map_err(|error| JsValue::from_str(&format!("Cannot encode NDJSON line: {error}")))
+}
+
+#[wasm_bindgen(js_name = validate_stream_backup_header)]
+pub fn wasm_validate_stream_backup_header(header_json: &str) -> Result<String, JsValue> {
+    let item: serde_json::Value = serde_json::from_str(header_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid header JSON: {error}")))?;
+    let header = backup_reconcile::validate_stream_backup_header(&item)
+        .map_err(|error| JsValue::from_str(&error))?;
+    serde_json::to_string(&header)
+        .map_err(|error| JsValue::from_str(&format!("Cannot encode header info: {error}")))
+}
+
+#[wasm_bindgen(js_name = verify_backup_chunk_line)]
+pub fn wasm_verify_backup_chunk_line(
+    item_json: &str,
+    records_payload_json: &str,
+    expected_chunk_index: u32,
+    prev_chain: &str,
+    header_version: u32,
+    allowed_sources_json: &str,
+) -> Result<String, JsValue> {
+    let item: serde_json::Value = serde_json::from_str(item_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid chunk JSON: {error}")))?;
+    let allowed_sources: Vec<String> = serde_json::from_str(allowed_sources_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid allowed sources JSON: {error}")))?;
+    let result = backup_reconcile::verify_backup_chunk_line(
+        &item,
+        records_payload_json,
+        u64::from(expected_chunk_index),
+        prev_chain,
+        u64::from(header_version),
+        &allowed_sources,
+    )
+    .map_err(|error| JsValue::from_str(&error))?;
+    serde_json::to_string(&result)
+        .map_err(|error| JsValue::from_str(&format!("Cannot encode verified chunk: {error}")))
+}
+
+#[wasm_bindgen(js_name = validate_backup_ndjson)]
+pub fn wasm_validate_backup_ndjson(
+    ndjson: &str,
+    allowed_sources_json: &str,
+) -> Result<String, JsValue> {
+    let allowed_sources: Vec<String> = serde_json::from_str(allowed_sources_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid allowed sources JSON: {error}")))?;
+    let summary = backup_reconcile::validate_backup_ndjson(ndjson, &allowed_sources)
+        .map_err(|error| JsValue::from_str(&error))?;
+    serde_json::to_string(&summary)
+        .map_err(|error| JsValue::from_str(&format!("Cannot encode validation summary: {error}")))
+}
+
+// ---------------------------------------------------------------------------
+// Storage pagination, batch preparation & generation/restore state machines
+// ---------------------------------------------------------------------------
+
+#[wasm_bindgen(js_name = query_knowledge_page)]
+pub fn wasm_query_knowledge_page(records_json: &str, query_json: &str) -> Result<String, JsValue> {
+    let records: Vec<serde_json::Value> = serde_json::from_str(records_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid records JSON: {error}")))?;
+    let query: storage_ops::RecordPageQuery = serde_json::from_str(query_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid page query JSON: {error}")))?;
+    let result = storage_ops::query_knowledge_page(&records, &query)
+        .map_err(|error| JsValue::from_str(&error))?;
+    serde_json::to_string(&result)
+        .map_err(|error| JsValue::from_str(&format!("Cannot encode page result: {error}")))
+}
+
+#[wasm_bindgen(js_name = prepare_write_batches)]
+pub fn wasm_prepare_write_batches(
+    records_json: &str,
+    source: &str,
+    batch_size: usize,
+) -> Result<String, JsValue> {
+    let records: Vec<serde_json::Value> = serde_json::from_str(records_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid records JSON: {error}")))?;
+    let result = storage_ops::prepare_write_batches(&records, source, batch_size)
+        .map_err(|error| JsValue::from_str(&error))?;
+    serde_json::to_string(&result)
+        .map_err(|error| JsValue::from_str(&format!("Cannot encode write batches: {error}")))
+}
+
+#[wasm_bindgen(js_name = compute_generation_chain_checksum)]
+pub fn wasm_compute_generation_chain_checksum(page_payloads_json: &str) -> Result<String, JsValue> {
+    let pages: Vec<String> = serde_json::from_str(page_payloads_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid page payloads JSON: {error}")))?;
+    Ok(storage_ops::compute_generation_chain_checksum(&pages))
+}
+
+#[wasm_bindgen(js_name = validate_generation_transition)]
+pub fn wasm_validate_generation_transition(
+    from_status: &str,
+    to_status: &str,
+    checksum: Option<String>,
+) -> Result<bool, JsValue> {
+    let from: storage_ops::GenerationStatus = serde_json::from_value(serde_json::json!(from_status))
+        .map_err(|error| JsValue::from_str(&format!("Invalid from status: {error}")))?;
+    let to: storage_ops::GenerationStatus = serde_json::from_value(serde_json::json!(to_status))
+        .map_err(|error| JsValue::from_str(&format!("Invalid to status: {error}")))?;
+    storage_ops::validate_generation_transition(&from, &to, checksum.as_deref())
+        .map_err(|error| JsValue::from_str(&error))?;
+    Ok(true)
+}
+
+#[wasm_bindgen(js_name = validate_restore_stage_transition)]
+pub fn wasm_validate_restore_stage_transition(
+    from_status: &str,
+    to_status: &str,
+) -> Result<bool, JsValue> {
+    let from: storage_ops::RestoreStageStatus = serde_json::from_value(serde_json::json!(from_status))
+        .map_err(|error| JsValue::from_str(&format!("Invalid from restore status: {error}")))?;
+    let to: storage_ops::RestoreStageStatus = serde_json::from_value(serde_json::json!(to_status))
+        .map_err(|error| JsValue::from_str(&format!("Invalid to restore status: {error}")))?;
+    storage_ops::validate_restore_stage_transition(&from, &to)
+        .map_err(|error| JsValue::from_str(&error))?;
+    Ok(true)
+}
+
+#[wasm_bindgen(js_name = summarize_knowledge_corpus)]
+pub fn wasm_summarize_knowledge_corpus(records_json: &str) -> Result<String, JsValue> {
+    let records: Vec<serde_json::Value> = serde_json::from_str(records_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid records JSON: {error}")))?;
+    let summary = storage_ops::summarize_knowledge_corpus(&records);
+    serde_json::to_string(&summary)
+        .map_err(|error| JsValue::from_str(&format!("Cannot encode corpus summary: {error}")))
 }

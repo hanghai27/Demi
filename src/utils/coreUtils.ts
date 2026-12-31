@@ -45,6 +45,62 @@ export function installWasmTextNormalizer(normalizer: WasmTextNormalizer | null)
   wasmTextNormalizer = normalizer;
 }
 
+export interface WasmBackupReconcileEngine {
+  sha256Hex?: (input: string) => string;
+  computeRecordFingerprint?: (question: string, answer: string) => string;
+  nextBackupChainHash?: (prevChain: string, chunkIndex: number, chunkChecksum: string) => string;
+  semanticDuplicate?: (leftJson: string, rightJson: string, threshold: number) => boolean;
+  createKnowledgeExportReport?: (
+    baseDataJson: string,
+    learnedEntriesJson: string,
+    threshold: number,
+  ) => string;
+  parseBackupNdjsonLine?: (rawLine: string) => string;
+  validateStreamBackupHeader?: (headerJson: string) => string;
+  verifyBackupChunkLine?: (
+    itemJson: string,
+    recordsPayloadJson: string,
+    expectedChunkIndex: number,
+    prevChain: string,
+    headerVersion: number,
+    allowedSourcesJson: string,
+  ) => string;
+  validateBackupNdjson?: (ndjson: string, allowedSourcesJson: string) => string;
+}
+
+let wasmBackupReconcileEngine: WasmBackupReconcileEngine | null = null;
+
+export function installWasmBackupReconcileEngine(engine: WasmBackupReconcileEngine | null) {
+  wasmBackupReconcileEngine = engine;
+}
+
+export function getWasmBackupReconcileEngine(): WasmBackupReconcileEngine | null {
+  return wasmBackupReconcileEngine;
+}
+
+export interface WasmStorageOpsEngine {
+  queryKnowledgePage?: (recordsJson: string, queryJson: string) => string;
+  prepareWriteBatches?: (recordsJson: string, source: string, batchSize: number) => string;
+  computeGenerationChainChecksum?: (pagePayloadsJson: string) => string;
+  validateGenerationTransition?: (
+    fromStatus: string,
+    toStatus: string,
+    checksum: string | null,
+  ) => boolean;
+  validateRestoreStageTransition?: (fromStatus: string, toStatus: string) => boolean;
+  summarizeKnowledgeCorpus?: (recordsJson: string) => string;
+}
+
+let wasmStorageOpsEngine: WasmStorageOpsEngine | null = null;
+
+export function installWasmStorageOpsEngine(engine: WasmStorageOpsEngine | null) {
+  wasmStorageOpsEngine = engine;
+}
+
+export function getWasmStorageOpsEngine(): WasmStorageOpsEngine | null {
+  return wasmStorageOpsEngine;
+}
+
 export function tryWasmWithFallback<T>(scope: string, invoke: () => T): T | undefined {
   try {
     return invoke();
@@ -3063,6 +3119,16 @@ function questionText(item: unknown) {
   ].join(' ');
 }
 export function semanticDuplicate(left: unknown, right: unknown) {
+  const wasmResult = wasmBackupReconcileEngine?.semanticDuplicate
+    ? tryWasmWithFallback('semanticDuplicate', () =>
+        wasmBackupReconcileEngine!.semanticDuplicate!(
+          JSON.stringify(left ?? {}),
+          JSON.stringify(right ?? {}),
+          SEMANTIC_DUPLICATE_THRESHOLD,
+        ),
+      )
+    : undefined;
+  if (typeof wasmResult === 'boolean') return wasmResult;
   const a = prepareComparableText(questionText(left));
   const b = prepareComparableText(questionText(right));
   return Boolean(
@@ -3536,6 +3602,20 @@ function finalizeExportReportState(baseData: unknown, learnedEntries: readonly u
 }
 
 export function createKnowledgeExportReport(baseData: unknown, learnedEntries: readonly unknown[]): KnowledgeExportReport {
+  const wasmReport = wasmBackupReconcileEngine?.createKnowledgeExportReport
+    ? tryWasmWithFallback('createKnowledgeExportReport', () =>
+        JSON.parse(
+          wasmBackupReconcileEngine!.createKnowledgeExportReport!(
+            JSON.stringify(baseData),
+            JSON.stringify(learnedEntries),
+            SEMANTIC_DUPLICATE_THRESHOLD,
+          ),
+        ) as KnowledgeExportReport,
+      )
+    : undefined;
+  if (wasmReport && wasmReport.data && wasmReport.stats) {
+    return wasmReport;
+  }
   const state = initExportReportState(baseData, learnedEntries);
   for (let learnedIndex = 0; learnedIndex < learnedEntries.length; learnedIndex += 1) {
     stepExportReportEntry(state, learnedEntries[learnedIndex], learnedIndex);

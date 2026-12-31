@@ -1,6 +1,6 @@
-# Demi — Trợ lý AI đa lĩnh vực Local-First (60% TypeScript — 40% Rust)
+# Demi — Trợ lý AI đa lĩnh vực Local-First (TypeScript Strict + Rust/WASM, 0% JavaScript)
 
-Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / Offline-Ready**) theo kiến trúc **60% TypeScript** (React 19, điều phối SQLite OPFS, chạy mô hình AI cục bộ) và **40% Rust** (lõi bộ nhớ phẳng **DEMF v2** trên WebAssembly, thuật toán **Hybrid Search 2 giai đoạn + Global BM25**, xử lý tiếng Việt, phân tầng độ tin cậy và công cụ CLI đóng gói tri thức **`demi-pack`**).
+Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / Offline-Ready**) theo kiến trúc **TypeScript Strict** (React 19, điều phối SQLite OPFS, chạy mô hình AI cục bộ) và **Rust/WASM** (lõi bộ nhớ phẳng **DEMF v2**, thuật toán **Hybrid Search 2 giai đoạn + Global BM25**, xử lý tiếng Việt, phân tầng độ tin cậy, đối soát sao lưu/xung đột + **SHA-256** trong `backup_reconcile.rs`, phân trang/lô ghi/máy trạng thái generation & restore trong `storage_ops.rs`, và công cụ CLI đóng gói tri thức **`demi-pack`**). Không còn tệp `.js`/`.mjs` nguồn nào trong repository.
 
 ---
 
@@ -20,10 +20,10 @@ Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / O
 
 | Thành phần | Triển khai hiện tại |
 | --- | --- |
-| **Lõi Rust/WASM (`crates/demi-core`)** | Biên dịch tự động qua `scripts/build-wasm.ts` (`wasm-pack` → `public/wasm/demi_wasm_bg.wasm`), quản lý bộ nhớ tuyến tính DEMF v2 (`DemiFlatIndex`), tìm kiếm lai 2 giai đoạn, BM25 toàn cục, chuẩn hóa tiếng Việt, mở rộng truy vấn hội thoại, phân tích `/learn` và đánh giá 3 tầng |
-| **Công cụ đóng gói Rust CLI (`crates/demi-pack`)** | Thay thế `scripts/build-knowledge-pack.mjs`; xác thực bản ghi, kiểm tra trùng lặp bằng dấu vân tay chuẩn hóa, xuất `.jsonl` theo luồng, đóng gói `.flatbin` nhị phân và ký **SHA-256** |
-| **Tầng TypeScript (Strict)** | React `^19.0.1`, Tailwind CSS `^4.3.3`, điều phối Web Workers (`knowledgeSearch.worker.ts`, `llm.worker.ts`), SQLite OPFS-SAHPool, chạy mô hình Transformers.js và tự động lùi về bản dự phòng TypeScript khi trình duyệt không hỗ trợ WebAssembly |
-| **Đa luồng & Bảo toàn dữ liệu** | Tự bật `SharedArrayBuffer` / WASM threads qua `COOP`/`COEP` + `coi-serviceworker.js`; sao lưu/khôi phục JSON & NDJSON có **staging**, **SHA-256**, đối soát trùng lặp/xuất file (ngưỡng ngữ nghĩa `SEMANTIC_DUPLICATE_THRESHOLD = 0.78`) và rollback nguyên tử |
+| **Lõi Rust/WASM (`crates/demi-core`)** | Biên dịch tự động qua `scripts/build-wasm.ts` (`wasm-pack` → `public/wasm/demi_wasm_bg.wasm` với `[profile.release]` tối ưu dung lượng), gồm `flat_index.rs` (DEMF v2), Hybrid Search + Global BM25, `nlp.rs`, `learning.rs`, `similarity.rs`, `embedding.rs`, `backup_reconcile.rs` (SHA-256 thuần Rust, dấu vân tay chuẩn hóa, đối soát trùng lặp/xuất file ngưỡng `0.78`, xác thực NDJSON streaming) và `storage_ops.rs` (lọc/sắp xếp/phân trang cursor, gộp & chia batch ghi SQLite, checksum chuỗi generation, máy trạng thái generation & restore staging) |
+| **Công cụ đóng gói Rust CLI (`crates/demi-pack`)** | CLI đóng gói tri thức thuần Rust; xác thực bản ghi, kiểm tra trùng lặp bằng dấu vân tay chuẩn hóa, xuất `.jsonl` theo luồng, đóng gói `.flatbin` nhị phân và ký **SHA-256** |
+| **Tầng TypeScript (Strict, 0% JS)** | React `^19.0.1`, Tailwind CSS `^4.3.3`, điều phối Web Workers (`knowledgeSearch.worker.ts`, `llm.worker.ts`), SQLite OPFS-SAHPool, chạy mô hình Transformers.js và giữ bản dự phòng TypeScript để ứng dụng chạy mượt khi chưa có `public/wasm/demi_wasm_bg.wasm` |
+| **Đa luồng & Bảo toàn dữ liệu** | `src/coi-serviceworker.ts` (TypeScript strict) được Vite biên dịch bằng `transformWithOxc` ra `dist/coi-serviceworker.js` để bật `SharedArrayBuffer` / WASM threads cùng header `COOP`/`COEP`; sao lưu/khôi phục JSON & NDJSON có **staging**, **SHA-256**, đối soát trùng lặp/xuất file (ngưỡng ngữ nghĩa `SEMANTIC_DUPLICATE_THRESHOLD = 0.78`) và rollback nguyên tử |
 
 ---
 
@@ -66,29 +66,41 @@ Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / O
 
 ```text
 .
-├── Cargo.toml                    # Rust workspace (demi-core + demi-pack)
+├── Cargo.toml                    # Rust workspace (demi-core + demi-pack) & [profile.release] tối ưu WASM
 ├── crates/
-│   ├── demi-core/                # Lõi Rust/WASM (DEMF v2, Hybrid Search, NLP, Learning, Similarity)
+│   ├── demi-core/                # Lõi Rust/WASM (DEMF v2, Hybrid Search, NLP, Learning, Similarity, backup_reconcile, storage_ops)
 │   └── demi-pack/                # Rust CLI đóng gói tri thức (.jsonl, .flatbin, SHA-256 manifest)
 ├── scripts/
 │   ├── build-wasm.ts             # Tự động biên dịch Rust/WASM -> public/wasm (có kiểm tra mtime)
-│   ├── benchmark-knowledge.mjs   # Benchmark 1M bản ghi & kiểm thử SQLite/Embedding trên Chromium
-│   └── test-browser.mjs          # Bộ kiểm thử E2E Chromium (ui / llm / wasm)
+│   ├── benchmark-knowledge.ts    # Benchmark 1M bản ghi & kiểm thử SQLite/Embedding trên Chromium (TS strict)
+│   └── test-browser.ts           # Bộ kiểm thử E2E Chromium (ui / llm / wasm, TS strict)
 ├── src/
 │   ├── app/                      # App shell (App.tsx) & Tailwind CSS (index.css)
 │   ├── bindings/                 # Cầu nối WASM typed nghiêm ngặt & zero-copy memory (demiWasm.ts)
 │   ├── data/                     # Kho tri thức mặc định (demi-knowledge.json)
 │   ├── engines/                  # Mô-đun hợp nhất engines.ts (learning, llm Gemma 3, retrieval)
 │   ├── features/chat/            # UI chat (ChatComponents.tsx) & runtime 3 tầng (chatRuntime.ts)
-│   ├── infrastructure/           # knowledgeStore.ts (SQLite OPFS, backup/restore) & workers (Search + LLM)
-│   ├── utils/                    # coreUtils.ts (chuẩn hóa tiếng Việt, tokenize, đối soát trùng lặp 0.78)
+│   ├── infrastructure/           # knowledgeStore.ts (SQLite OPFS, backup/restore gọi WASM) & workers (Search + LLM)
+│   ├── utils/                    # coreUtils.ts (chuẩn hóa tiếng Việt, tokenize, đối soát 0.78 + adapter WASM)
+│   ├── coi-serviceworker.ts      # Service Worker COOP/COEP viết bằng TypeScript strict (xuất dist/coi-serviceworker.js)
 │   ├── core.test.ts              # Suite unit/integration & WASM parity test (208 tests / 17 suites)
 │   └── ui.test.tsx               # Suite 79 UI test (Vitest + Testing Library)
 ├── benchmark.html                # Trang đo hiệu năng 1M bản ghi trên trình duyệt thật
-├── eslint.config.js              # Cấu hình ESLint cho scripts/*.mjs
 ├── tsconfig.json                 # TypeScript strict mode
-└── vite.config.ts                # Vite + coi-serviceworker.js
+└── vite.config.ts                # Vite + biên dịch src/coi-serviceworker.ts -> dist/coi-serviceworker.js
 ```
+
+## Tỷ lệ ngôn ngữ mã nguồn thực tế (không dùng `.gitattributes`)
+
+Đo trực tiếp trên toàn bộ tệp nguồn `.rs`, `.ts`, `.tsx`, `.js`, `.mjs`, `.cjs` (loại trừ `node_modules/`, `dist/`, `.git/`, `target/`, `vendor/`):
+
+| Ngôn ngữ | Toàn bộ mã nguồn (kể cả test) | Chỉ mã sản xuất & script (trừ `core.test.ts`, `ui.test.tsx`) |
+| --- | --- | --- |
+| **Rust (`.rs`)** | 9 tệp / 8.126 dòng / **287.455 B (15,81%)** | 9 tệp / 8.126 dòng / **287.455 B (20,39%)** |
+| **TypeScript (`.ts`/`.tsx`)** | 17 tệp / 40.748 dòng / **1.530.557 B (84,19%)** | 15 tệp / 30.521 dòng / **1.122.070 B (79,61%)** |
+| **JavaScript (`.js`/`.mjs`/`.cjs`)** | **0 tệp / 0 B (0,00%)** | **0 tệp / 0 B (0,00%)** |
+
+> *Lưu ý:* Phần dự phòng TypeScript trong `coreUtils.ts`, `knowledgeStore.ts` và `knowledgeSearch.worker.ts` được giữ lại để ứng dụng và bộ kiểm thử hoạt động đầy đủ khi chưa có `public/wasm/demi_wasm_bg.wasm` (ví dụ trong môi trường không cài sẵn `cargo`/`wasm-pack`).
 
 ---
 
@@ -121,7 +133,6 @@ npm run rust:test   # Unit test Rust workspace (demi-core + demi-pack)
 npm run wasm:build  # Biên dịch tăng dần Rust/WASM -> public/wasm/ (cần wasm-pack)
 npx tsc --noEmit    # Kiểm tra kiểu TypeScript 6 strict (0 lỗi)
 npm run typecheck   # Kiểm tra kiểu TypeScript 7 strict (0 lỗi)
-npm run lint        # Kiểm tra ESLint trên scripts/*.mjs (0 lỗi)
 npm test            # Chạy core.test.ts (208 tests; 21 test WASM tự bỏ qua nếu thiếu public/wasm) & 79 UI test (Vitest)
 NODE_ENV=production npm run build # Build production sạch trong dist/ (không kèm jsxDEV)
 ```

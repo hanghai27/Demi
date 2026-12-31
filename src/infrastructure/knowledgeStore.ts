@@ -21,6 +21,8 @@ import {
   rankVectorMatches,
   resolveRecordConflictPolicy,
   selectRarestKeys,
+  getWasmBackupReconcileEngine,
+  getWasmStorageOpsEngine,
   sha256Hex,
   uniqueTrimmedStrings,
   validateBatchSize,
@@ -929,23 +931,6 @@ export async function requireSqliteKnowledgeDb(
   return db;
 }
 
-/**
- * [SQLITE] Closes the cached SQLite handle and resets the module singleton so
- * the next initSqliteKnowledgeDb() opens a fresh database. Used by
- * deleteKnowledgeDatabase; safe to call when no DB was ever opened.
- */
-export async function closeSqliteKnowledgeDb(): Promise<void> {
-  const pending = sqliteKnowledgePromise;
-  sqliteKnowledgePromise = null;
-  if (!pending) return;
-  try {
-    const db = await pending;
-    if (db && db.isOpen()) db.close();
-  } catch {
-    // ignore close errors; the store is being discarded anyway
-  }
-}
-
 function bytesToBase64(bytes: Uint8Array | Int8Array): string {
   let binary = '';
   const chunkSize = 0x8000;
@@ -1291,26 +1276,6 @@ export function sqliteEnsureActiveGeneration(db: SqliteDatabase): SqliteActivePo
   return { generationId: SQLITE_INITIAL_GENERATION_ID, revision: 1, updatedAt: now };
 }
 
-/** True once the SQLite store owns an active generation pointer. */
-export function sqliteHasActiveGeneration(db: SqliteDatabase): boolean {
-  try {
-    return Boolean(sqliteGetActivePointer(db)?.generationId);
-  } catch {
-    return false;
-  }
-}
-
-/** Record count of the SQLite active generation (0 when no pointer). */
-export function sqliteActiveGenerationRecordCount(db: SqliteDatabase): number {
-  try {
-    const pointer = sqliteGetActivePointer(db);
-    if (!pointer?.generationId) return 0;
-    return sqliteCountWhere(db, 'knowledge_records', pointer.generationId);
-  } catch {
-    return 0;
-  }
-}
-
 function sqliteTableExists(db: SqliteDatabase, tableName: string): boolean {
   const statement = db.prepare(
     "SELECT 1 AS found FROM sqlite_master WHERE type IN ('table','view') AND name = ? LIMIT 1"
@@ -1318,67 +1283,6 @@ function sqliteTableExists(db: SqliteDatabase, tableName: string): boolean {
   try {
     statement.bind([tableName]);
     return statement.step();
-  } finally {
-    statement.finalize();
-  }
-}
-
-/**
- * [SQLITE] BM25 (FTS5) keyword search over the active generation's records.
- * Returns lightweight {recordId, source, score} hits; callers hydrate records
- * from knowledge_records and re-rank with rankLexicalCandidates.
- */
-export function searchKnowledgeFts5Sqlite(
-  db: SqliteDatabase,
-  {
-    query,
-    generationId = null,
-    source = null,
-    limit = 50,
-  }: {
-    query?: string;
-    generationId?: string | null;
-    source?: string | null;
-    limit?: number;
-  } = {},
-): Array<{ recordId: string; source: string; score: number }> {
-  if (!sqliteTableExists(db, 'knowledge_fts')) return [];
-  if (typeof query !== 'string' || !query.trim()) return [];
-  if (!Number.isInteger(limit) || limit < 1 || limit > 5000) {
-    throw new RangeError('limit must be between 1 and 5000.');
-  }
-  const tokens = normalizeText(query).split(/\s+/).filter(Boolean).slice(0, 12);
-  if (!tokens.length) return [];
-  const matchQuery = tokens.map((token) => `"${token.replace(/"/g, '""')}"`).join(' OR ');
-  const effectiveGeneration = generationId || sqliteGetActivePointer(db)?.generationId || null;
-  if (!effectiveGeneration) return [];
-  const clauses = ['knowledge_fts MATCH ?', 'generation_id = ?'];
-  const bindings: SqliteBindable[] = [matchQuery, effectiveGeneration];
-  if (source) {
-    clauses.push('source = ?');
-    bindings.push(source);
-  }
-  const statement = db.prepare(
-    `SELECT record_id, source, bm25(knowledge_fts) AS score
-     FROM knowledge_fts
-     WHERE ${clauses.join(' AND ')}
-     ORDER BY score ASC
-     LIMIT ?`
-  );
-  try {
-    statement.bind([...bindings, limit]);
-    const hits: Array<{ recordId: string; source: string; score: number }> = [];
-    while (statement.step()) {
-      const row = statement.get({});
-      if (row) {
-        hits.push({
-          recordId: String(row.record_id),
-          source: String(row.source),
-          score: Number(row.score),
-        });
-      }
-    }
-    return hits;
   } finally {
     statement.finalize();
   }
@@ -1942,6 +1846,14 @@ export function switchActiveGenerationSqlite(
       (disallowCurrentTarget && current?.generationId === generationId)) {
       throw new Error(abortMessage ||
         (rollback ? 'Generation rollback was aborted.' : 'Generation activation was aborted.'));
+    }
+    const wasmStorageOps = getWasmStorageOpsEngine();
+    if (wasmStorageOps?.validateGenerationTransition) {
+      wasmStorageOps.validateGenerationTransition(
+        target.state,
+        'active',
+        typeof target.checksum === 'string' ? target.checksum : null,
+      );
     }
     const revision = (current?.revision || 0) + 1;
     if (current?.generationId && current.generationId !== generationId) {
@@ -4598,30 +4510,6 @@ export function sqliteActivateGeneration(
   return switched.pointer;
 }
 
-/** [SQLITE] Mirror of GenerationLifecycleManager.rollbackGeneration (retained → active + broadcast). */
-export function sqliteRollbackGeneration(
-  db: SqliteDatabase,
-  generationId: string,
-  {
-    rolledBackAt = new Date().toISOString(),
-    cutover = null,
-  }: {
-    rolledBackAt?: string;
-    cutover?: { reason?: string } | null;
-  } = {},
-): ActiveGenerationPointer {
-  const switched = switchActiveGenerationSqlite(db, generationId, {
-    timestamp: rolledBackAt,
-    requiredState: 'retained',
-    disallowCurrentTarget: true,
-    cutover,
-    rollback: true,
-    abortMessage: 'Generation rollback was aborted.',
-  });
-  sqliteEmitGenerationMessages(switched.pointer, switched.cutover, true);
-  return switched.pointer;
-}
-
 // ---- [SQLITE] Staged restore (restore_staging table replaces the IDB staging store) ----
 
 /** [SQLITE] Inserts one batch of staged backup entries; duplicate keys abort the batch. */
@@ -6199,13 +6087,6 @@ export async function acquireKnowledgeWriteBarrier({ leaseMs }: { leaseMs?: numb
   return acquireLegacyKnowledgeWriteBarrier(sqliteDb, { leaseMs });
 }
 
-export async function renewKnowledgeWriteBarrier(token: WriteBarrierToken) {
-  const remote = invokeKnowledgeStore('renewLegacyKnowledgeWriteBarrier', [token]);
-  if (remote) return remote;
-  const sqliteDb = await resolveSqliteKnowledgeDb();
-  return renewLegacyKnowledgeWriteBarrier(sqliteDb, token);
-}
-
 export async function releaseKnowledgeWriteBarrier(token: WriteBarrierToken) {
   const remote = invokeKnowledgeStore('releaseLegacyKnowledgeWriteBarrier', [token]);
   if (remote) return remote;
@@ -6415,6 +6296,11 @@ interface BackupImportEvent {
 
 
 function validateStreamBackupHeader(item: Record<string, unknown>): StreamBackupHeader {
+  const wasmEngine = getWasmBackupReconcileEngine();
+  if (wasmEngine?.validateStreamBackupHeader) {
+    wasmEngine.validateStreamBackupHeader(JSON.stringify(item));
+    return item as unknown as StreamBackupHeader;
+  }
   const version = item.version;
   const sources = item.sources;
   if (item.type !== 'header' || item.format !== KNOWLEDGE_BACKUP_FORMAT ||
@@ -6644,9 +6530,14 @@ async function* iterateVerifiedStreamRecords(
 
   for await (const rawLine of readLines(file)) {
     sawAnyLine = true;
+    const wasmEngine = getWasmBackupReconcileEngine();
     let item: Record<string, unknown>;
-    try { item = JSON.parse(rawLine) as Record<string, unknown>; }
-    catch { throw new Error('Backup chứa dòng JSON không hợp lệ.'); }
+    if (wasmEngine?.parseBackupNdjsonLine) {
+      item = JSON.parse(wasmEngine.parseBackupNdjsonLine(rawLine)) as Record<string, unknown>;
+    } else {
+      try { item = JSON.parse(rawLine) as Record<string, unknown>; }
+      catch { throw new Error('Backup chứa dòng JSON không hợp lệ.'); }
+    }
 
     if (!header) {
       header = validateStreamBackupHeader(item);
@@ -6664,10 +6555,24 @@ async function* iterateVerifiedStreamRecords(
       }
       const records = chunkRecords as unknown[];
       const payload = JSON.stringify(records);
-      const checksum = await sha256Hex(payload, BACKUP_CRYPTO_ERROR);
-      if (checksum !== item.checksum) throw new Error(`Checksum chunk ${chunkIndex} không khớp.`);
-      chain = await sha256Hex(`${chain}:${chunkIndex}:${checksum}`, BACKUP_CRYPTO_ERROR);
-      if (chain !== item.chain) throw new Error(`Chuỗi checksum chunk ${chunkIndex} không khớp.`);
+      if (wasmEngine?.verifyBackupChunkLine) {
+        const verifiedChunk = JSON.parse(
+          wasmEngine.verifyBackupChunkLine(
+            rawLine,
+            payload,
+            chunkIndex,
+            chain,
+            header.version,
+            JSON.stringify(allowedSources),
+          ),
+        ) as { nextChain: string };
+        chain = verifiedChunk.nextChain;
+      } else {
+        const checksum = await sha256Hex(payload, BACKUP_CRYPTO_ERROR);
+        if (checksum !== item.checksum) throw new Error(`Checksum chunk ${chunkIndex} không khớp.`);
+        chain = await sha256Hex(`${chain}:${chunkIndex}:${checksum}`, BACKUP_CRYPTO_ERROR);
+        if (chain !== item.chain) throw new Error(`Chuỗi checksum chunk ${chunkIndex} không khớp.`);
+      }
 
       for (const rawValue of records) {
         totalItems += 1;
