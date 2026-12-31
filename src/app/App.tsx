@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import ChatWindow, { ChatSidebar, LearningManager, useLearningManagement } from './../features/chat/ChatComponents.tsx';
 import demiKnowledgeData from '../data/demi-knowledge.json';
-import { createBackupManagement, type BackupNotice, type BackupProgressState, type PendingBackup } from './../infrastructure/backup/knowledgeBackup.ts';
-import { createKnowledgeController } from './../features/knowledge/knowledgePack.ts';
-import { createChatController, useChatConversation, useDemiBootstrap, useModelRuntime } from './../features/chat/chatRuntime.ts';
+import { createBackupManagement, type BackupNotice, type BackupProgressState, type PendingBackup } from '../infrastructure/knowledgeStore.ts';
+import { createKnowledgeController } from '../features/chat/chatRuntime.ts';
+import { createChatController, installWasmChatEngine, useChatConversation, useDemiBootstrap, useModelRuntime } from './../features/chat/chatRuntime.ts';
 import { createKnowledgeSearchClient } from './../infrastructure/workers/workerClients.ts';
-import { createKnowledgeSignature } from './../utils/textNormalization.ts';
+import { createKnowledgeSignature } from '../utils/coreUtils.ts';
 import { installWasmEngines, loadDemiWasm } from './../bindings/demiWasm.ts';
 
 const EMPTY_SUGGESTED_QUESTIONS = Object.freeze([]);
@@ -27,6 +27,22 @@ export default function App() {
     void loadDemiWasm().then((wasm) => {
       if (!active) return;
       installWasmEngines(wasm);
+      installWasmChatEngine(
+        wasm
+          ? {
+              isSocialGreetingOrFiller: wasm.is_social_greeting_or_filler
+                ? (text: string) => wasm.is_social_greeting_or_filler!(text)
+                : undefined,
+              expandConversationalQuery: wasm.expand_conversational_query
+                ? (currentQuery: string, messagesJson: string, excludeIdsJson: string) =>
+                    wasm.expand_conversational_query!(currentQuery, messagesJson, excludeIdsJson)
+                : undefined,
+              evaluateAnswerTier: wasm.evaluate_answer_tier
+                ? (inputJson: string) => wasm.evaluate_answer_tier!(inputJson)
+                : undefined,
+            }
+          : null,
+      );
     });
     return () => {
       active = false;

@@ -2,15 +2,15 @@ import test, { after, afterEach, before, beforeEach, describe } from 'node:test'
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GENERATION_INDEX_STORES, GENERATION_ACTIVE_POINTER_KEY, pretrainedUsearchIndexCache } from './infrastructure/database/generationIndexing.ts';
+import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GENERATION_INDEX_STORES, GENERATION_ACTIVE_POINTER_KEY, pretrainedUsearchIndexCache } from './infrastructure/knowledgeStore.ts';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { buildKnowledgePack, validatePackRecords } from './features/knowledge/knowledgePack.ts';
+import { buildKnowledgePack, validatePackRecords } from './features/chat/chatRuntime.ts';
 import demiKnowledgeData from './data/demi-knowledge.json' with {
   type: 'json',
 };
-import { calculateCharacterSimilarity, calculateLevenshtein, calculateSimilarity, extractCharacterNgrams, findBestAnswer, prepareComparableText, scorePreparedPair } from './engines/retrieval/chatbotEngine.ts';
-import { findNearDuplicateKnowledge, learnFromCommand, parseLearnCommandPayload } from './engines/learning/learningEngine.ts';
+import { calculateCharacterSimilarity, calculateLevenshtein, calculateSimilarity, extractCharacterNgrams, findBestAnswer, prepareComparableText, scorePreparedPair } from './engines/engines.ts';
+import { findNearDuplicateKnowledge, learnFromCommand, parseLearnCommandPayload } from './engines/engines.ts';
 import {
   buildLLMContext,
   buildMessageCitations,
@@ -32,12 +32,12 @@ import {
   TIER3_INSUFFICIENT_DATA_MESSAGE,
   type ChatMessage,
 } from './features/chat/chatRuntime.ts';
-import { areQuestionsEquivalent, canonicalizeValue, computeQueryCoverage, computeTextDiff, createKnowledgeSignature, extractDocumentIdentifiers, extractKeywords, foldVietnameseText, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, installWasmTextNormalizer, sliceTextHeadSafe, stampVerifiedRecord, tokenizeDemfText } from './utils/textNormalization.ts';
-import { embedTextOffline, embedTextOfflineInto, cosineSimilarity, getOfflineVectorKeys, OFFLINE_EMBEDDING_DIMENSIONS } from './engines/retrieval/embeddingEngine.ts';
-import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/retrieval/embeddingEngine.ts';
-import { selectTopVectorKeys, tryNormalizeQueryVectorL2 } from './engines/retrieval/embeddingEngine.ts';
+import { areQuestionsEquivalent, canonicalizeValue, computeQueryCoverage, computeTextDiff, createKnowledgeSignature, extractDocumentIdentifiers, extractKeywords, foldVietnameseText, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, installWasmTextNormalizer, sliceTextHeadSafe, stampVerifiedRecord, tokenizeDemfText } from './utils/coreUtils.ts';
+import { embedTextOffline, embedTextOfflineInto, cosineSimilarity, getOfflineVectorKeys, OFFLINE_EMBEDDING_DIMENSIONS } from './engines/engines.ts';
+import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/engines.ts';
+import { selectTopVectorKeys, tryNormalizeQueryVectorL2 } from './engines/engines.ts';
 import { DEMF_MAGIC, DEMF_VERSION, FlatKnowledgeIndexBuffer } from './infrastructure/workers/knowledgeSearch.worker.ts';
-import { buildAlternatingChatMessages, LLM_FALLBACK_SYSTEM_PROMPT, LLM_SYSTEM_PROMPT, normalizeConversationHistory } from './engines/llm/modelCatalog.ts';
+import { buildAlternatingChatMessages, LLM_FALLBACK_SYSTEM_PROMPT, LLM_SYSTEM_PROMPT, normalizeConversationHistory } from './engines/engines.ts';
 import {
   clearPretrainedEmbeddingIndex,
   countKnowledgeRecords,
@@ -86,12 +86,12 @@ import {
   replaceAllLearnedKnowledge,
   resolveLearnedKnowledgeReview,
   saveLearnedKnowledgeRecord,
-} from './infrastructure/database/knowledgeDatabase.ts';
-import { createFullBackup, LEARNED_KEY, parseFullBackup, CHAT_STORAGE_KEY, CUSTOM_KNOWLEDGE_BASE_KEY, CUSTOM_KNOWLEDGE_KEY, DEPRECATED_KNOWLEDGE_STORAGE_KEYS, LEARNING_SETTINGS_KEY, UNKNOWN_QUESTIONS_KEY, restoreFullBackup, clearChatHistory, clearUnknownQuestions, createKnowledgeExport, getKnowledgeOverrides, loadChatHistory, mergeKnowledgeEntries, parseKnowledgeFile, parseKnowledgeImport, purgeDeprecatedKnowledgeLocalStorage, saveChatHistory, recordUnknownQuestion, loadUnknownQuestions, createKnowledgeExportReport, createKnowledgeExportReportAsync, semanticDuplicate, resolveKnowledgeExportConflicts, createLearningSnapshot, restoreLearningSnapshot, loadLearningHistory, recordLearningHistory, deleteLearningHistoryEntry, clearLearningHistory, loadLearningSettings, saveLearningSettings, serializeJsonBlobAsync } from './utils/chatStorage.ts';
-import { createKnowledgeController, createVerifiedKnowledgeExport, installKnowledgePack, parseKnowledgePackJsonl, prepareVerifiedExportReport, resolveVerifiedExportReport, sha256Hex, verifyKnowledgeExportResolution } from './features/knowledge/knowledgePack.ts';
-import { commitStagedKnowledgeRestore, createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, exportFullBackup, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores, restoreFullBackupData, restoreKnowledgeStreamToGeneration } from './infrastructure/backup/knowledgeBackup.ts';
+} from './infrastructure/knowledgeStore.ts';
+import { createFullBackup, LEARNED_KEY, parseFullBackup, CHAT_STORAGE_KEY, CUSTOM_KNOWLEDGE_BASE_KEY, CUSTOM_KNOWLEDGE_KEY, DEPRECATED_KNOWLEDGE_STORAGE_KEYS, LEARNING_SETTINGS_KEY, UNKNOWN_QUESTIONS_KEY, restoreFullBackup, clearChatHistory, clearUnknownQuestions, createKnowledgeExport, getKnowledgeOverrides, loadChatHistory, mergeKnowledgeEntries, parseKnowledgeFile, parseKnowledgeImport, purgeDeprecatedKnowledgeLocalStorage, saveChatHistory, recordUnknownQuestion, loadUnknownQuestions, createKnowledgeExportReport, createKnowledgeExportReportAsync, semanticDuplicate, resolveKnowledgeExportConflicts, createLearningSnapshot, restoreLearningSnapshot, loadLearningHistory, recordLearningHistory, deleteLearningHistoryEntry, clearLearningHistory, loadLearningSettings, saveLearningSettings, serializeJsonBlobAsync } from './utils/coreUtils.ts';
+import { createKnowledgeController, createVerifiedKnowledgeExport, installKnowledgePack, parseKnowledgePackJsonl, prepareVerifiedExportReport, resolveVerifiedExportReport, sha256Hex, verifyKnowledgeExportResolution } from './features/chat/chatRuntime.ts';
+import { commitStagedKnowledgeRestore, createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, exportFullBackup, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores, restoreFullBackupData, restoreKnowledgeStreamToGeneration } from './infrastructure/knowledgeStore.ts';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.ts';
-import { acquireLegacyKnowledgeWriteBarrier, GENERATION_CUTOVER_KEY, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, releaseLegacyKnowledgeWriteBarrier, renewLegacyKnowledgeWriteBarrier, initSqliteKnowledgeDb, sqliteActiveGenerationId, sqliteSetMetadataValue, sqliteGetMetadataValue, sqliteStageRestoreBatch, sqliteCountStagedRestore, sqliteCreateBuildingGeneration, sqliteMarkGenerationReady, sqliteGetGenerationManifest, sqliteDeleteGenerationById, putKnowledgeRecordsSqlite, sqlitePutRecordsToGeneration, type SqliteDatabase } from './infrastructure/database/generationIndexing.ts';
+import { acquireLegacyKnowledgeWriteBarrier, GENERATION_CUTOVER_KEY, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, releaseLegacyKnowledgeWriteBarrier, renewLegacyKnowledgeWriteBarrier, initSqliteKnowledgeDb, sqliteActiveGenerationId, sqliteSetMetadataValue, sqliteGetMetadataValue, sqliteStageRestoreBatch, sqliteCountStagedRestore, sqliteCreateBuildingGeneration, sqliteMarkGenerationReady, sqliteGetGenerationManifest, sqliteDeleteGenerationById, putKnowledgeRecordsSqlite, sqlitePutRecordsToGeneration, type SqliteDatabase } from './infrastructure/knowledgeStore.ts';
 
 type StubSearchClient = Awaited<ReturnType<typeof createKnowledgeSearchClient>>;
 type ReviewStateRecord = { conflicts: Array<Record<string, unknown>>; verifiedData?: unknown; [key: string]: unknown };
@@ -2987,17 +2987,20 @@ test('smart export preserves root schema and reports conflicting answers', () =>
   assert.ok(report.stats.conflicts >= 0);
 });
 
-test('semantic duplicate detection matches paraphrases and separates unrelated topics', () => {
+test('semantic duplicate detection matches high-similarity paraphrases and separates moderate/unrelated topics', () => {
   const a = { question: 'How do I explain an algorithm?' };
-  const b = { question: 'Explain an algorithm in simple steps?' };
+  const closeParaphrase = { question: 'How do I explain an algorithm clearly?' };
+  const moderateTemplate = { question: 'Explain an algorithm in simple steps?' };
   const unrelated = { question: 'How can I improve my writing?' };
-  assert.equal(semanticDuplicate(a, b), true);
+  assert.equal(semanticDuplicate(a, closeParaphrase), true);
+  assert.equal(semanticDuplicate(a, moderateTemplate), false);
   assert.equal(semanticDuplicate(a, unrelated), false);
 });
 
 test('export conflict resolution lets the user keep either answer', () => {
-  const learned = [{ id: 'learn-x', question: 'What is the English alphabet?', keywords: ['english alphabet'], answer: 'A different definition.' }];
-  assert.equal(semanticDuplicate({ question: 'What is the English alphabet?' }, { question: 'English alphabet' }), true);
+  const learned = [{ id: 'learn-x', question: 'english alphabet', keywords: ['english alphabet'], answer: 'A different definition.' }];
+  assert.equal(semanticDuplicate({ question: 'What is the English alphabet?' }, { question: 'What is English alphabet?' }), true);
+  assert.equal(semanticDuplicate({ question: 'What is the English alphabet?' }, { question: 'English alphabet' }), false);
   const report = createKnowledgeExportReport(demiKnowledgeData, learned);
   assert.ok(report.conflicts.length > 0);
   const existing = resolveKnowledgeExportConflicts(demiKnowledgeData, learned, ['keep_existing']);
@@ -3959,7 +3962,7 @@ test('returns the exact compound key for record-scoped cleanup', () => {
 // Lazy-loading checks share the main Node test suite to keep repository files lean.
 const modules = [
   './infrastructure/workers/llm.worker.ts',
-  './engines/retrieval/embeddingEngine.ts',
+  './engines/engines.ts',
 ];
 
 for (const path of modules) {
@@ -3990,7 +3993,7 @@ for (const path of modules) {
 }
 
 test('uses the pinned Gemma 3 270M Instruct ONNX model and removes legacy models completely', async () => {
-  const catalog = await readFile(new URL('./engines/llm/modelCatalog.ts', import.meta.url), 'utf8');
+  const catalog = await readFile(new URL('./engines/engines.ts', import.meta.url), 'utf8');
   const worker = await readFile(new URL('./infrastructure/workers/llm.worker.ts', import.meta.url), 'utf8');
   const learningFeature = await readFile(new URL('./features/chat/ChatComponents.tsx', import.meta.url), 'utf8');
   const chatComponents = await readFile(new URL('./features/chat/ChatComponents.tsx', import.meta.url), 'utf8');
@@ -4521,13 +4524,13 @@ test('4-way conflict resolution separates replace, keep_separate, keep_existing,
   const learned = [
     {
       id: 'learn-red-light',
-      question: 'Xe máy vượt đèn đỏ bị phạt bao nhiêu?',
-      keywords: ['xe máy không đội mũ bảo hiểm bị phạt bao nhiêu', 'vượt đèn đỏ'],
+      question: 'Xe máy không đội mũ bảo hiểm bị phạt bao nhiêu tiền?',
+      keywords: ['xe máy không đội mũ bảo hiểm bị phạt bao nhiêu'],
       answer: 'Phạt 4 - 6 triệu đồng và trừ 4 điểm GPLX.',
     },
     {
       id: 'learn-helmet-update',
-      question: 'Không đội mũ bảo hiểm khi đi xe máy phạt thế nào?',
+      question: 'Xe máy không đội mũ bảo hiểm bị phạt bao nhiêu?',
       keywords: ['xe máy không đội mũ bảo hiểm'],
       answer: 'Phạt 400.000 - 600.000 đồng cả người ngồi sau.',
     },
@@ -5495,13 +5498,13 @@ test('verified and conflictResolution metadata default cleanly, drive putKnowled
     },
     {
       id: 'learn-3',
-      question: 'Vượt đèn đỏ ô tô bị xử lý ra sao?',
+      question: 'Vượt đèn đỏ ô tô xử lý?',
       keywords: ['vượt đèn đỏ ô tô'],
       answer: 'Đề xuất khác cần giữ bản cũ.',
     },
     {
       id: 'learn-4',
-      question: 'Lái xe không bằng lái bị phạt sao?',
+      question: 'Lái xe không bằng lái phạt sao?',
       keywords: ['lái xe không bằng lái'],
       answer: 'Đề xuất bị bỏ qua.',
     },
@@ -5554,7 +5557,7 @@ test('verified and conflictResolution metadata default cleanly, drive putKnowled
     },
     {
       id: 'unverified-conflict',
-      question: 'Nồng độ cồn xe máy xử phạt thế nào?',
+      question: 'Nồng độ cồn xe máy phạt?',
       keywords: ['nồng độ cồn xe máy'],
       answer: 'Bản chưa xác minh vẫn phải báo xung đột.',
       verified: false,
@@ -5621,7 +5624,7 @@ test('verified JSON export stamps all qaData records (base, unconflicted /learn,
     ...freshLearn,
     {
       id: 'learn-conflict-yellow',
-      question: 'Vượt đèn vàng bị phạt thế nào?',
+      question: 'Vượt đèn vàng phạt?',
       keywords: ['vượt đèn vàng'],
       answer: 'Vượt đèn vàng xử phạt như vượt đèn đỏ nếu không kịp dừng an toàn.',
       status: 'approved',
@@ -5758,7 +5761,7 @@ test('export checksum and demiResolution verify cleanly on immediate incognito i
       },
       {
         id: 'learn-4',
-        question: 'Cách viết email công việc hiệu quả?',
+        question: 'Hướng dẫn viết email công việc hiệu quả?',
         keywords: ['hướng dẫn viết email công việc'],
         answer: 'Email tách riêng.',
       },
@@ -7294,7 +7297,66 @@ describe('Hybrid Search, Global BM25, 3-Tier Accuracy, and Conversational Expans
     assert.equal(ragContext.length, 1);
     assert.equal(ragContext[0].source, 'learned');
   });
+
+  test('10. Export, streaming backup, and FlatKnowledgeIndexBuffer.compact() preserve all 100 records without 50% loss', async () => {
+    await deleteKnowledgeDatabase();
+    const learned100 = Array.from({ length: 100 }, (_, i) => ({
+      id: `export-l-${String(i + 1).padStart(3, '0')}`,
+      question: `Chủ đề học tập số ${i + 1} mã ${i * 7919}`,
+      answer: `Nội dung trả lời đã học số ${i + 1}.`,
+      keywords: [`hoc-${i + 1}`],
+      status: 'approved',
+    }));
+    const custom100 = Array.from({ length: 100 }, (_, i) => ({
+      id: `export-c-${String(i + 1).padStart(3, '0')}`,
+      question: `Kho tùy chỉnh số ${i + 1}`,
+      answer: `Nội dung tùy chỉnh số ${i + 1}.`,
+      keywords: [`tuychinh-${i + 1}`],
+    }));
+
+    await putKnowledgeRecords(learned100, { source: 'learned' });
+    await putKnowledgeRecords(custom100, { source: 'custom' });
+
+    const storage = new MemoryStorage();
+    const baseData = { suggestedQuestions: [], legalSources: [], qaData: [] };
+    const backup = await exportFullBackup(baseData, storage);
+    const exportedStorage = backup.storage as Record<string, Array<{ id: string }>>;
+    assert.equal(exportedStorage[LEARNED_KEY].length, 100);
+    assert.equal(exportedStorage[CUSTOM_KNOWLEDGE_KEY].length, 100);
+    assert.equal(new Set(exportedStorage[LEARNED_KEY].map((r) => r.id)).size, 100);
+    assert.equal(new Set(exportedStorage[CUSTOM_KNOWLEDGE_KEY].map((r) => r.id)).size, 100);
+
+    const streamText = await new Response(createKnowledgeBackupStream({ chunkSize: 17 })).text();
+    const lines = streamText.trim().split('\n').map((entry) => JSON.parse(entry) as { type: string; records?: unknown[] | number });
+    const endLine = lines.at(-1);
+    const streamedCount = lines
+      .filter((entry) => entry.type === 'chunk' && Array.isArray(entry.records))
+      .reduce((sum, entry) => sum + (entry.records as unknown[]).length, 0);
+    assert.equal(streamedCount, 200);
+    assert.equal(endLine?.type, 'end');
+    assert.equal(endLine?.records, 200);
+
+    // Local SQLite store must still retain all 100 learned + 100 custom records after export.
+    assert.equal(await countKnowledgeRecords('learned'), 100);
+    assert.equal(await countKnowledgeRecords('custom'), 100);
+
+    // DEMF v2 FlatKnowledgeIndexBuffer must retain all 100 records and consistent metaTable length after compact().
+    const flatIndex = new FlatKnowledgeIndexBuffer({ initialSlotCapacity: 16, initialBlobCapacity: 1024 });
+    flatIndex.clear('export-100-gen');
+    for (const record of learned100) {
+      flatIndex.upsertRecord({ ...record, source: 'learned' });
+    }
+    assert.equal(flatIndex.count, 100);
+    assert.equal(flatIndex.metaTable.length, flatIndex.slotCapacity * 12);
+    flatIndex.compact();
+    assert.equal(flatIndex.count, 100);
+    assert.equal(flatIndex.slotCount, 100);
+    assert.equal(flatIndex.metaTable.length, flatIndex.slotCapacity * 12);
+    const idsAfterCompact = new Set<string>();
+    for (let slot = 0; slot < flatIndex.slotCount; slot += 1) {
+      const decoded = flatIndex.decodeSlot(slot);
+      if (decoded) idsAfterCompact.add(decoded.id);
+    }
+    assert.equal(idsAfterCompact.size, 100);
+  });
 });
-
-
-

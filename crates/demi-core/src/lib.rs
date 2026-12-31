@@ -7,11 +7,13 @@ use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
 
 pub mod embedding;
+pub mod flat_index;
 pub mod learning;
+pub mod nlp;
 pub mod similarity;
 pub mod text {
-    //! Text utilities ported from `src/utils/textNormalization.js`.
-    //! Semantics intentionally mirror the JavaScript implementation so the WASM
+    //! Text utilities ported from `src/utils/textNormalization.ts`.
+    //! Semantics intentionally mirror the TypeScript implementation so the WASM
     //! build can replace it without behavioural drift.
 
     use unicode_general_category::{get_general_category, GeneralCategory};
@@ -1021,4 +1023,64 @@ pub fn wasm_learn_from_command(
     };
     serde_json::to_string(&value)
         .map_err(|error| JsValue::from_str(&format!("Cannot encode learn result: {error}")))
+}
+
+// ---------------------------------------------------------------------------
+// Vietnamese NLP, Query Expansion & 3-Tier Evaluation
+// ---------------------------------------------------------------------------
+
+#[wasm_bindgen(js_name = fold_vietnamese_text)]
+pub fn wasm_fold_vietnamese_text(value: &str) -> String {
+    nlp::fold_vietnamese_text(value)
+}
+
+#[wasm_bindgen(js_name = tokenize_demf_text)]
+pub fn wasm_tokenize_demf_text(value: &str) -> Vec<String> {
+    nlp::tokenize_demf_text(value)
+}
+
+#[wasm_bindgen(js_name = extract_document_identifiers)]
+pub fn wasm_extract_document_identifiers(value: &str) -> Vec<String> {
+    nlp::extract_document_identifiers(value)
+}
+
+#[wasm_bindgen(js_name = compute_query_coverage)]
+pub fn wasm_compute_query_coverage(
+    query: &str,
+    question: &str,
+    answer: &str,
+    keywords_json: &str,
+) -> Result<f64, JsValue> {
+    let keywords: Vec<String> = serde_json::from_str(keywords_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid keywords JSON: {error}")))?;
+    Ok(nlp::compute_query_coverage(query, question, answer, &keywords))
+}
+
+#[wasm_bindgen(js_name = is_social_greeting_or_filler)]
+pub fn wasm_is_social_greeting_or_filler(text: &str) -> bool {
+    nlp::is_social_greeting_or_filler(text)
+}
+
+#[wasm_bindgen(js_name = expand_conversational_query)]
+pub fn wasm_expand_conversational_query(
+    current_query: &str,
+    messages_json: &str,
+    exclude_ids_json: &str,
+) -> Result<String, JsValue> {
+    let history: Vec<nlp::ExpansionChatMessage> = serde_json::from_str(messages_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid messages JSON: {error}")))?;
+    let exclude_ids: Vec<String> = serde_json::from_str(exclude_ids_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid exclude IDs JSON: {error}")))?;
+    let result = nlp::expand_conversational_query(current_query, &history, &exclude_ids);
+    serde_json::to_string(&result)
+        .map_err(|error| JsValue::from_str(&format!("Cannot encode expanded query: {error}")))
+}
+
+#[wasm_bindgen(js_name = evaluate_answer_tier)]
+pub fn wasm_evaluate_answer_tier(input_json: &str) -> Result<String, JsValue> {
+    let input: nlp::TierEvaluationInput = serde_json::from_str(input_json)
+        .map_err(|error| JsValue::from_str(&format!("Invalid tier evaluation input: {error}")))?;
+    let result = nlp::evaluate_answer_tier(&input);
+    serde_json::to_string(&result)
+        .map_err(|error| JsValue::from_str(&format!("Cannot encode tier evaluation: {error}")))
 }

@@ -127,7 +127,7 @@ try {
   } catch (error) {
     process.stderr.write('Could not override Chromium origin quota: ' + error.message + '\\n');
   }
-  const moduleResponse = await page.request.get(url + '/src/infrastructure/database/knowledgeDatabase.ts');
+  const moduleResponse = await page.request.get(url + '/src/infrastructure/knowledgeStore.ts');
   if (!moduleResponse.ok()) {
     throw new Error('Vite module response ' + moduleResponse.status() + ': ' + (await moduleResponse.text()).slice(0, 4000));
   }
@@ -136,7 +136,7 @@ try {
     // Registers the remote SQLite transport (knowledge calls proxy to the worker).
     const workerClients = await import('/src/infrastructure/workers/workerClients.ts');
     const searchClient = workerClients.createKnowledgeSearchClient();
-    const db = await import('/src/infrastructure/database/knowledgeDatabase.ts');
+    const db = await import('/src/infrastructure/knowledgeStore.ts');
     try {
     await db.deleteKnowledgeDatabase();
     const memory = () => performance.memory?.usedJSHeapSize ?? null;
@@ -257,7 +257,7 @@ try {
 
     let backup = null;
     if (benchmarkBackup && count === total) {
-      const backupModule = await import('/src/infrastructure/backup/knowledgeBackup.ts');
+      const backupModule = await import('/src/infrastructure/knowledgeStore.ts');
       const exportStart = performance.now();
       const reader = backupModule.createKnowledgeBackupStream().getReader();
       let bytes = 0;
@@ -443,7 +443,7 @@ try {
 
   const online = await page.evaluate(async () => {
     await import('/src/infrastructure/workers/workerClients.ts');
-    const model = await import('/src/engines/retrieval/embeddingEngine.ts');
+    const model = await import('/src/engines/engines.ts');
     let lastProgressBucket = -1;
     const installed = await model.installPretrainedEmbeddingModel((event) => {
       if (event.status === 'progress_total') {
@@ -460,7 +460,7 @@ try {
       'Cây xanh phát triển khỏe mạnh khi được tưới nước đều đặn.',
     ];
     const vectors = await model.embedTextsPretrained(texts);
-    const database = await import('/src/infrastructure/database/knowledgeDatabase.ts');
+    const database = await import('/src/infrastructure/knowledgeStore.ts');
     await database.deleteKnowledgeDatabase();
     await database.setKnowledgeMetadata('pretrained-embedding-v1', {
       ready: true,
@@ -549,12 +549,12 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   const offline = await page.evaluate(async () => {
     await import('/src/infrastructure/workers/workerClients.ts');
-    const model = await import('/src/engines/retrieval/embeddingEngine.ts');
+    const model = await import('/src/engines/engines.ts');
     const vectors = await model.embedTextsPretrained([
       'Hàm đệ quy tự gọi lại để giải quyết bài toán nhỏ hơn.',
       'A separate cached-model verification sentence.',
     ]);
-    const database = await import('/src/infrastructure/database/knowledgeDatabase.ts');
+    const database = await import('/src/infrastructure/knowledgeStore.ts');
     const vectorResults = await database.searchPretrainedKnowledgeVectors(
       'A recursive function calls itself with a smaller input until it reaches a base case.',
       { source: 'learned', limit: 5, candidateLimit: 100, minScore: -1 }
@@ -626,10 +626,10 @@ try {
   const result = await page.evaluate(async () => {
     // Registers the remote SQLite transport (knowledge calls proxy to the worker).
     await import('/src/infrastructure/workers/workerClients.ts');
-    const databaseModule = await import('/src/infrastructure/database/knowledgeDatabase.ts');
-    const backupModule = await import('/src/infrastructure/backup/knowledgeBackup.ts');
-    const storageModule = await import('/src/utils/chatStorage.ts');
-    const barrierModule = await import('/src/infrastructure/database/generationIndexing.ts');
+    const databaseModule = await import('/src/infrastructure/knowledgeStore.ts');
+    const backupModule = await import('/src/infrastructure/knowledgeStore.ts');
+    const storageModule = await import('/src/utils/coreUtils.ts');
+    const barrierModule = await import('/src/infrastructure/knowledgeStore.ts');
 
     await databaseModule.deleteKnowledgeDatabase();
     await databaseModule.openKnowledgeDatabase();

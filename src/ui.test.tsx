@@ -29,23 +29,23 @@ import {
   LLM_MODEL_CATALOG,
   LLM_SYSTEM_PROMPT,
   normalizeConversationHistory,
-} from './engines/llm/modelCatalog.ts';
+} from './engines/engines.ts';
 import { createKnowledgeSearchClient, createLLMClient } from './infrastructure/workers/workerClients.ts';
 import {
   createLearnedKnowledgeReviewProposal,
   deleteKnowledgeDatabase,
   saveLearnedKnowledgeRecord,
-} from './infrastructure/database/knowledgeDatabase.ts';
+} from './infrastructure/knowledgeStore.ts';
 import {
   CHAT_STORAGE_KEY,
   UNKNOWN_QUESTIONS_KEY,
   loadLearningSettings,
   saveLearningSettings,
-} from './utils/chatStorage.ts';
-import { createBackupManagement } from './infrastructure/backup/knowledgeBackup.ts';
+} from './utils/coreUtils.ts';
+import { createBackupManagement } from './infrastructure/knowledgeStore.ts';
 import demiKnowledgeData from './data/demi-knowledge.json';
 import { buildLLMContext, createChatController, useModelRuntime, type ChatMessage } from './features/chat/chatRuntime.ts';
-import { configureOnnxWasmPaths, resolveOptimalWasmThreads, installWasmTextNormalizer, normalizeSearchText, normalizeText, rankLexicalCandidates } from './utils/textNormalization.ts';
+import { configureOnnxWasmPaths, resolveOptimalWasmThreads, installWasmTextNormalizer, normalizeSearchText, normalizeText, rankLexicalCandidates } from './utils/coreUtils.ts';
 import { assertDemiWasmModule } from './bindings/demiWasm.ts';
 
 function mockElementScrollTo() {
@@ -2309,7 +2309,7 @@ describe('upgraded UX features (citations, shortcuts, filters, preview, backup c
 
     await deleteKnowledgeDatabase();
 
-    const { createKnowledgeBackupStream } = await import('./infrastructure/backup/knowledgeBackup.ts');
+    const { createKnowledgeBackupStream } = await import('./infrastructure/knowledgeStore.ts');
     const reader = createKnowledgeBackupStream({}).getReader();
     const chunks: BlobPart[] = [];
     while (true) {
@@ -2478,7 +2478,7 @@ describe('upgraded UX features (citations, shortcuts, filters, preview, backup c
     window.localStorage.clear();
 
     const { useDemiBootstrap } = await import('./features/chat/chatRuntime.ts');
-    const bootstrapModule = await import('./infrastructure/database/knowledgeDatabase.ts');
+    const bootstrapModule = await import('./infrastructure/knowledgeStore.ts');
 
     function BootstrapHarness({ signature }: { signature: string }) {
       const searchClientRef = useRef<StubSearchClient | null>(null);
@@ -2536,7 +2536,7 @@ describe('upgraded UX features (citations, shortcuts, filters, preview, backup c
     await deleteKnowledgeDatabase();
     window.localStorage.clear();
 
-    const { createFullBackup } = await import('./utils/chatStorage.ts');
+    const { createFullBackup } = await import('./utils/coreUtils.ts');
     const largeBundled = {
       ...demiKnowledgeData,
       qaData: Array.from({ length: 120 }, (_, idx) => ({

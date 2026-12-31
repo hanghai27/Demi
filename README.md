@@ -1,18 +1,18 @@
-# Demi — Trợ lý AI đa lĩnh vực Local-First
+# Demi — Trợ lý AI đa lĩnh vực Local-First (60% TypeScript — 40% Rust)
 
-Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / Offline-Ready**), kết hợp cơ sở dữ liệu **SQLite (`opfs-sahpool` + `:memory:`)**, bộ chỉ mục nhị phân phẳng **DEMF v2 (`FlatKnowledgeIndexBuffer`)** trên RAM, công cụ **Hybrid Search + Global BM25**, cơ chế **3 tầng chống bịa đặt**, lệnh dạy trực tiếp **`/learn`** và mô hình hội thoại **Gemma 3 270M** thực thi trong Web Worker.
+Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / Offline-Ready**) theo kiến trúc **60% TypeScript** (React 19, điều phối SQLite OPFS, chạy mô hình AI cục bộ) và **40% Rust** (lõi bộ nhớ phẳng **DEMF v2** trên WebAssembly, thuật toán **Hybrid Search 2 giai đoạn + Global BM25**, xử lý tiếng Việt, phân tầng độ tin cậy và công cụ CLI đóng gói tri thức **`demi-pack`**).
 
 ---
 
 ## Mục lục
 
 - [Kiến trúc cốt lõi](#kiến-trúc-cốt-lõi)
-- [Mô hình AI & Tìm kiếm lai](#mô-hình-ai--tìm-kiếm-lai)
+- [Mô hình AI & Tìm kiếm lai (Rust/WASM)](#mô-hình-ai--tìm-kiếm-lai-rustwasm)
 - [Cơ sở dữ liệu SQLite & DEMF v2](#cơ-sở-dữ-liệu-sqlite--demf-v2)
-- [Cơ chế chống bịa đặt 3 tầng & Query Expansion](#cơ-chế-chống-bịa-đặt-3-tầng--query-expansion)
+- [Cơ chế 3 tầng & Fallback AI cục bộ](#cơ-chế-3-tầng--fallback-ai-cục-bộ)
 - [Cấu trúc dự án](#cấu-trúc-dự-án)
 - [Yêu cầu & Cài đặt](#yêu-cầu--cài-đặt)
-- [Kiểm thử, Benchmark 1M & Triển khai](#kiểm-thử-benchmark-1m--triển-khai)
+- [Kiểm thử, Đóng gói CLI Rust & Benchmark](#kiểm-thử-đóng-gói-cli-rust--benchmark)
 
 ---
 
@@ -20,42 +20,45 @@ Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / O
 
 | Thành phần | Triển khai hiện tại |
 | --- | --- |
-| **Ngôn ngữ & Type Safety** | **100% TypeScript `strict`** (`0` tệp `.js`/`.jsx`, `0` `: any` / `as any` trong `src/`), kiểm tra chéo bằng `typescript` (`tsc --noEmit`) và `typescript-7` |
-| **Thực thi bất đồng bộ** | Toàn bộ truy vấn vector, SQLite, embedding và sinh văn bản chạy trong **Web Workers** (`knowledgeSearch.worker.ts`, `llm.worker.ts`) |
-| **Đa luồng WASM & Fallback** | Tự động bật `SharedArrayBuffer` / WASM threads qua `COOP`/`COEP` + `coi-serviceworker.js`; hỗ trợ tăng tốc Rust/WASM + USearch HNSW (`crates/demi-core`) và tự động lùi về **JS fallback** an toàn |
-| **Giao diện** | React `^19.0.1`, Tailwind CSS `^4.3.3`, `lucide-react`, hỗ trợ Responsive từ `320 px` đến desktop, chủ đề Sáng/Tối (`demi_theme`) |
-| **Bảo toàn dữ liệu** | Sao lưu/khôi phục JSON & NDJSON có **staging**, chữ ký toàn vẹn **SHA-256**, đối soát xung đột xuất/nhập và rollback nguyên tử |
+| **Lõi Rust/WASM (`crates/demi-core`)** | Biên dịch tự động qua `scripts/build-wasm.ts` (`wasm-pack` → `public/wasm/demi_wasm_bg.wasm`), quản lý bộ nhớ tuyến tính DEMF v2 (`DemiFlatIndex`), tìm kiếm lai 2 giai đoạn, BM25 toàn cục, chuẩn hóa tiếng Việt, mở rộng truy vấn hội thoại, phân tích `/learn` và đánh giá 3 tầng |
+| **Công cụ đóng gói Rust CLI (`crates/demi-pack`)** | Thay thế `scripts/build-knowledge-pack.mjs`; xác thực bản ghi, kiểm tra trùng lặp bằng dấu vân tay chuẩn hóa, xuất `.jsonl` theo luồng, đóng gói `.flatbin` nhị phân và ký **SHA-256** |
+| **Tầng TypeScript (Strict)** | React `^19.0.1`, Tailwind CSS `^4.3.3`, điều phối Web Workers (`knowledgeSearch.worker.ts`, `llm.worker.ts`), SQLite OPFS-SAHPool, chạy mô hình Transformers.js và tự động lùi về bản dự phòng TypeScript khi trình duyệt không hỗ trợ WebAssembly |
+| **Đa luồng & Bảo toàn dữ liệu** | Tự bật `SharedArrayBuffer` / WASM threads qua `COOP`/`COEP` + `coi-serviceworker.js`; sao lưu/khôi phục JSON & NDJSON có **staging**, **SHA-256**, đối soát xung đột và rollback nguyên tử |
 
 ---
 
-## Mô hình AI & Tìm kiếm lai
+## Mô hình AI & Tìm kiếm lai (Rust/WASM)
 
-1. **Embedding Model:** `onnx-community/granite-embedding-97m-multilingual-r2-ONNX` (**Granite Multilingual R2**, định lượng `q8`, 384 chiều trên WASM) dùng cho tìm kiếm ngữ nghĩa đa ngôn ngữ; hoạt động song song với chỉ mục vector ngoại tuyến 128 chiều để bảo đảm sẵn sàng ngay cả khi ngoại tuyến hoàn toàn.
-2. **Chat LLM:** `onnx-community/gemma-3-270m-it-ONNX` (**Gemma 3 270M Instruct**), chạy độc lập trong `llm.worker.ts`, tự chọn `q4` trên WebGPU hoặc `int8` trên WASM, ép luân phiên chặt chẽ vai trò `user`/`assistant`, hỗ trợ streaming an toàn cặp surrogate UTF-16 và tự giải phóng bộ nhớ sau 5 phút rảnh (`LLM_IDLE_UNLOAD_MS`).
-3. **Hybrid Search 2 giai đoạn:**
-   - **Giai đoạn 1 (Recall pool):** Quét vector Cosine chuẩn hóa L2 trên `vectorMatrix` (Top-30) kết hợp chỉ mục ngược `identifierIndex` để cứu chính xác mã văn bản/số hiệu (như `Điều 15`, `12/2024/NĐ-CP`).
-   - **Giai đoạn 2 (Global BM25 Rerank):** Chỉ giải mã UTF-8 cho tập ứng viên giai đoạn 1 và chấm điểm kết hợp:
-     $$\text{Score} = 0.70 \times \text{Cosine Vector} + 0.30 \times \text{Global BM25 + Exact Phrase & Identifier}$$
+1. **Embedding Model:** `onnx-community/granite-embedding-97m-multilingual-r2-ONNX` (**Granite Multilingual R2**, `q8`, 384 chiều) kết hợp embedding ngoại tuyến 128 chiều tính trực tiếp trong Rust (`embed_text_offline`).
+2. **Chat LLM:** `onnx-community/gemma-3-270m-it-ONNX` (**Gemma 3 270M Instruct**), chạy độc lập trong `llm.worker.ts`, tự chọn `q4` (WebGPU) hoặc `int8` (WASM), ép luân phiên chặt chẽ `user`/`assistant`, streaming an toàn UTF-16 và tự giải phóng sau 5 phút rảnh (`LLM_IDLE_UNLOAD_MS`).
+3. **Hybrid Search 2 giai đoạn trong Rust (`DemiFlatIndex::search_top_k_text`):**
+   - **Giai đoạn 1 (Recall pool):** Quét độ tương đồng Cosine chuẩn hóa L2 trên ma trận vector (Top-30), kết hợp chỉ mục mã hiệu `identifier_index` (như `Điều 15`, `12/2024/NĐ-CP`) và chỉ mục từ khóa bỏ dấu tiếng Việt `folded_token_index` (Top-40 theo trọng số IDF).
+   - **Giai đoạn 2 (Global BM25 Rerank + Trọng số động):** Giải mã UTF-8 duy nhất cho tập ứng viên giai đoạn 1, chấm **Global BM25** (`k1 = 1.2`, `b = 0.75`, bão hòa `k = 1.5`), thưởng cụm từ chính xác / mã hiệu, hỗ trợ chấm điểm thuần từ khóa khi chưa có vector và tự động đổi trọng số:
+     - **Mặc định:** `0.70 × Vector + 0.30 × Lexical`
+     - **Từ khóa hiếm (IDF cao, corpus `N ≥ 25`, `df ≤ max(2, ⌊0.05 × N⌋)`):** `max(0.70 × Vector + 0.30 × Lexical, 0.45 × Vector + 0.55 × Lexical)`
 
 ---
 
 ## Cơ sở dữ liệu SQLite & DEMF v2
 
-- **Lưu trữ bền vững (Schema v14):** Sử dụng một tệp SQLite duy nhất `demi-knowledge.sqlite3` trên **OPFS (`opfs-sahpool` VFS)**, tự động fallback sang **`:memory:`** khi trình duyệt chặn OPFS (ví dụ chế độ Ẩn danh). Mọi tác vụ ghi/khôi phục chạy trong transaction `BEGIN IMMEDIATE` với hàng rào ghi liên tab qua `BroadcastChannel('demi-generation')`.
-- **Chỉ mục nhị phân phẳng DEMF v2 (`FlatKnowledgeIndexBuffer`):**
-  - Lưu trữ tách biệt trên RAM gồm `metaTable` (`Uint32Array`), `vectorMatrix` (`Float32Array`), `utf8Blob` (`Uint8Array`), `dfMap` (Document Frequency toàn cục) và `identifierIndex`.
-  - Phản hồi truy vấn trên tập dữ liệu lên tới **1.000.000 bản ghi** trong vài mili-giây với chi phí GC cực thấp.
-  - Dữ liệu từ `/learn`, sửa/duyệt hoặc xóa bản ghi được đồng bộ tức thì cả dưới SQLite lẫn trên RAM DEMF v2; hàm `compact()` tự động nén lại lỗ hổng slot/UTF-8 chết và cập nhật đồng bộ toàn bộ bảng chỉ mục.
+- **Lưu trữ bền vững (Schema v14):** Một tệp `demi-knowledge.sqlite3` trên **OPFS (`opfs-sahpool` VFS)**, tự fallback sang **`:memory:`** khi bị chặn. Mọi tác vụ ghi chạy trong `BEGIN IMMEDIATE` với hàng rào ghi liên tab qua `BroadcastChannel('demi-generation')`.
+- **Chỉ mục phẳng DEMF v2 (`DemiFlatIndex` trong Rust linear memory):**
+  - Chứa `meta_table` (`u32`, stride 12), `vector_matrix` (`f32`), `utf8_blob` (`u8`), `df_map`, `folded_df_map`, `folded_token_index` và `identifier_index`.
+  - Cung cấp con trỏ truy cập **zero-copy** (`meta_table_ptr/len`, `utf8_blob_ptr/len`, `vector_matrix_ptr/len`) để phía TypeScript dựng TypedArray view trực tiếp trên `WebAssembly.Memory.buffer`.
+  - Hàm `compact()` thu hồi lỗ hổng slot/UTF-8 chết và đồng bộ lại mọi bảng chỉ mục ngay trong Rust, giảm áp lực lên GC trình duyệt.
+  - Mọi thao tác `/learn`, sửa, duyệt hoặc xóa đều đồng bộ tức thì vào cả SQLite lẫn DEMF v2.
 
 ---
 
-## Cơ chế chống bịa đặt 3 tầng & Query Expansion
+## Cơ chế 3 tầng & Fallback AI cục bộ
 
-- **Ngưỡng tin cậy 3 tầng:**
-  1. **Tầng 1 (`Score >= 0.85`):** Kiểm tra độ phủ câu hỏi và trả lời trực tiếp từ kho tri thức kèm nguồn dữ liệu, không cần gọi LLM.
-  2. **Tầng 2 (`0.55 <= Score < 0.85`):** Tổng hợp bằng Gemma 3 từ tối đa 3 tài liệu đối chiếu được bọc an toàn trong thẻ `<reference_data>`, tuyệt đối không suy diễn ngoài ngữ cảnh và luôn gắn trích dẫn nguồn.
-  3. **Tầng 3 (`Score < 0.55`):** Từ chối suy đoán để chống bịa đặt và gợi ý người dùng dạy kiến thức mới bằng lệnh `/learn [câu hỏi] | [câu trả lời]`.
-- **Conversational Query Expansion:** Tự động nối ngữ cảnh chủ đề từ các lượt hỏi hợp lệ trước đó khi người dùng hỏi tiếp ngắn gọn (như *"còn trường hợp kia?"*), tự lọc bỏ lệnh `/learn`, `/help` và lời chào xã giao, đồng thời giữ nguyên văn câu hỏi gốc cho lịch sử chat và thẻ đề xuất `/learn`.
+- **Ngưỡng tin cậy 3 tầng (đồng bộ giữa Rust `nlp::evaluate_answer_tier` và TypeScript):**
+  1. **Tầng 1 (`Score ≥ 0.85`):** Kiểm tra độ phủ câu hỏi và trả lời trực tiếp từ kho kèm nguồn dữ liệu.
+  2. **Tầng 2 (`0.55 ≤ Score < 0.85`):** Tổng hợp bằng Gemma 3 từ tối đa 3 tài liệu đối chiếu bọc trong `<reference_data>`, luôn trích dẫn nguồn.
+  3. **Tầng 3 (`Score < 0.55`):**
+     - Khi **Gemma 3 270M đã sẵn sàng (`loaded`)**: vẫn chuyển câu hỏi cho mô hình AI cục bộ trả lời tự nhiên bằng `LLM_FALLBACK_SYSTEM_PROMPT`, đính kèm ghi chú *"Lưu ý: Câu trả lời từ mô hình AI cục bộ (Gemma 3 270M), không nằm trong kho tri thức."* và giữ nút **"Dạy bot câu này"** (`unknownQuestion`).
+     - Khi **mô hình chưa tải**: hiển thị thông báo thiếu dữ liệu và gợi ý `/learn [câu hỏi] | [câu trả lời]`.
+- **Conversational Query Expansion:** Tự nối ngữ cảnh các lượt hỏi hợp lệ trước đó cho câu hỏi tiếp theo ngắn gọn (bỏ qua lệnh `/` và lời chào xã giao).
 
 ---
 
@@ -63,30 +66,28 @@ Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / O
 
 ```text
 .
-├── crates/demi-core/             # Lõi Rust/WASM & cầu nối USearch HNSW (tùy chọn tăng tốc)
-├── scripts/                      # Script benchmark 1M bản ghi, đóng gói pack và test Playwright
+├── Cargo.toml                    # Rust workspace (demi-core + demi-pack)
+├── crates/
+│   ├── demi-core/                # Lõi Rust/WASM (DEMF v2, Hybrid Search, NLP, Learning, Similarity)
+│   └── demi-pack/                # Rust CLI đóng gói tri thức (.jsonl, .flatbin, SHA-256 manifest)
+├── scripts/
+│   ├── build-wasm.ts             # Tự động biên dịch Rust/WASM -> public/wasm (có kiểm tra mtime)
+│   ├── benchmark-knowledge.mjs   # Benchmark 1M bản ghi & kiểm thử SQLite/Embedding trên Chromium
+│   └── test-browser.mjs          # Bộ kiểm thử E2E Chromium (ui / llm / wasm)
 ├── src/
 │   ├── app/                      # App shell (App.tsx) & Tailwind CSS (index.css)
-│   ├── bindings/                 # Nối Rust/WASM & fallback JS (demiWasm.ts)
+│   ├── bindings/                 # Cầu nối WASM typed nghiêm ngặt & zero-copy memory (demiWasm.ts)
 │   ├── data/                     # Kho tri thức mặc định (demi-knowledge.json)
-│   ├── engines/
-│   │   ├── learning/             # Bộ phân tích cú pháp & chống trùng /learn
-│   │   ├── llm/                  # Danh mục Gemma 3 & chuẩn hóa hội thoại luân phiên
-│   │   └── retrieval/            # Hybrid retrieval, Levenshtein & Embedding (384d + 128d)
-│   ├── features/
-│   │   ├── chat/                 # Giao diện Chat, LearningManager & controller 3 tầng
-│   │   └── knowledge/            # Kiểm tra manifest, checksum & gói tri thức
-│   ├── infrastructure/
-│   │   ├── backup/               # Xuất/nhập đối soát xung đột & sao lưu toàn phần
-│   │   ├── database/             # SQLite OPFS-SAHPool, thế hệ (generations) & staging
-│   │   └── workers/              # knowledgeSearch.worker.ts (DEMF v2), llm.worker.ts & RPC clients
+│   ├── engines/                  # learning, llm (Gemma 3) & retrieval (Hybrid / Embedding)
+│   ├── features/                 # chat (UI + runtime 3 tầng) & knowledge (pack/manifest)
+│   ├── infrastructure/           # backup, database (SQLite OPFS) & workers (Search + LLM)
 │   ├── utils/                    # Chuẩn hóa tiếng Việt, tokenize & lưu trữ phiên chat
-│   ├── core.test.ts              # Suite unit & integration test (Node.js test runner)
-│   └── ui.test.tsx               # Suite UI test (Vitest + Testing Library)
+│   ├── core.test.ts              # Suite unit/integration & WASM parity test (Node.js)
+│   └── ui.test.tsx               # Suite 79 UI test (Vitest + Testing Library)
 ├── benchmark.html                # Trang đo hiệu năng 1M bản ghi trên trình duyệt thật
 ├── eslint.config.js              # Cấu hình ESLint cho scripts
 ├── tsconfig.json                 # TypeScript strict mode
-└── vite.config.ts                # Vite + Rolldown chunk splitting + coi-serviceworker.js
+└── vite.config.ts                # Vite + coi-serviceworker.js
 ```
 
 ---
@@ -94,63 +95,56 @@ Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / O
 ## Yêu cầu & Cài đặt
 
 - **Node.js `>= 22.12`** và **npm**
-- **Chromium** (tùy chọn, dùng cho benchmark và kiểm thử trình duyệt qua Playwright)
+- **Rust (`rustc` / `cargo`)**, target `wasm32-unknown-unknown` và **`wasm-pack`** (để biên dịch WASM & chạy `demi-pack`)
+- **Chromium** (tùy chọn, dùng cho benchmark và E2E Playwright)
 
 ```bash
 # 1. Cài đặt dependencies
 npm ci --legacy-peer-deps
 
-# 2. Chạy môi trường phát triển (http://localhost:3000, tự bật COOP/COEP)
+# 2. Chạy môi trường phát triển (tự biên dịch WASM -> http://localhost:3000)
 npm run dev
 
-# 3. Build production & xem thử
+# 3. Build production & xem thử (tự biên dịch WASM trước vite build)
 npm run build
 npm run preview
 ```
 
 ---
 
-## Kiểm thử, Benchmark 1M & Triển khai
+## Kiểm thử, Đóng gói CLI Rust & Benchmark
 
 ### 1. Bộ kiểm tra toàn diện
 
 ```bash
-npx tsc --noEmit    # Kiểm tra kiểu với TypeScript 6 (0 lỗi)
-npm run typecheck   # Kiểm tra kiểu với TypeScript 7 (0 lỗi)
+npm run rust:test   # Unit test Rust workspace (demi-core + demi-pack)
+npm run wasm:build  # Biên dịch tăng dần Rust/WASM -> public/wasm/
+npm run typecheck   # Kiểm tra kiểu TypeScript 7 strict (0 lỗi)
 npm run lint        # Kiểm tra ESLint trên scripts (0 lỗi)
-npm test            # Chạy unit/integration test (Node) + 79 UI test (Vitest)
-npm run build       # Tạo bản dựng production sạch trong dist/
+npm test            # Chạy unit/integration + WASM parity test & 79 UI test (Vitest)
+npm run build       # Biên dịch WASM + production build sạch trong dist/
 ```
 
-Hoặc chạy toàn bộ quy trình kiểm tra đóng gói chỉ bằng một lệnh:
+### 2. Đóng gói tri thức bằng Rust CLI (`demi-pack`)
 
 ```bash
-npm run check
+npm run knowledge:pack -- ./knowledge-source.json domain.vi vi domain ./public/knowledge-packs
 ```
 
-### 2. Benchmark 1 triệu bản ghi & Kiểm thử Chromium thật
+Xuất ra 3 tệp đã xác thực: `<pack-id>.jsonl`, `<pack-id>.flatbin` (DEMF v1 nhị phân) và `<pack-id>.manifest.json` kèm mã băm **SHA-256**.
+
+### 3. Benchmark 1 triệu bản ghi & Kiểm thử Chromium thật
 
 ```bash
 npx playwright install chromium
 
 npm run benchmark:knowledge          # Benchmark mặc định 1.000.000 bản ghi trên Chromium thật
-npm run benchmark:knowledge:series   # Đo chuỗi (1 warm-up + 3 lượt đo median/p95)
+npm run test:wasm:browser            # Kiểm thử Rust/WASM & USearch trong Chromium thật
 npm run test:ui:browser              # Kiểm thử responsive UI (320px -> desktop)
 npm run test:storage:browser         # Kiểm thử SQLite OPFS-SAHPool, staging & rollback
 npm run test:embedding:browser       # Kiểm thử Granite Multilingual R2 online/offline
 npm run test:llm:browser             # Kiểm thử suy luận Gemma 3 270M trên trình duyệt thật
 ```
-
-> Có thể tùy chỉnh số bản ghi benchmark qua biến môi trường `DEMI_BENCHMARK_RECORDS` (mặc định `1000000`) và cổng thử nghiệm qua `DEMI_BENCHMARK_PORT`.
-
-### 3. Đóng gói tri thức & Triển khai
-
-```bash
-# Đóng gói tệp tri thức mở rộng kèm chữ ký SHA-256
-npm run knowledge:pack -- ./knowledge-source.json domain.vi vi domain ./public/knowledge-packs
-```
-
-- Triển khai production: xuất bản trực tiếp thư mục `dist/` lên bất kỳ static host nào hỗ trợ HTTPS/Service Worker (GitHub Pages được tự động hóa qua `.github/workflows/pipeline.yml`).
 
 ---
 

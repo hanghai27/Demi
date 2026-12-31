@@ -25,7 +25,45 @@ import {
   uniqueTrimmedStrings,
   validateBatchSize,
   type KnowledgeSource,
-} from './../../utils/textNormalization.ts';
+  collectPaginatedRecords,
+  asUnknownRecord,
+  createKnowledgeSignature,
+  formatErrorMessage,
+  formatLocaleCount,
+  isValidReviewProposal,
+  isValidVersionRecord,
+  validateReplaceSources,
+  CHAT_STORAGE_KEY,
+  CUSTOM_KNOWLEDGE_BASE_KEY,
+  CUSTOM_KNOWLEDGE_KEY,
+  captureLocalBackupSnapshot,
+  createFullBackup,
+  downloadJsonFileAsync,
+  LEARNED_KEY,
+  loadChatHistory,
+  parseFullBackup,
+  restoreFullBackup,
+  restoreLocalBackupSnapshot,
+  UNKNOWN_QUESTIONS_KEY,
+  type StorageLike,
+  MAX_KNOWLEDGE_PACK_BYTES,
+} from '../utils/coreUtils.ts';
+import {
+  cosineSimilarity,
+  cosineQuantizedEmbedding,
+  embedTextOffline,
+  embedTextsPretrained,
+  getOfflineVectorKeys,
+  PRETRAINED_EMBEDDING_DIMENSIONS,
+  PRETRAINED_EMBEDDING_VERSION,
+  pretrainedEmbeddingKeys,
+  quantizePretrainedEmbedding,
+} from '../engines/engines.ts';
+import {
+  UsearchVectorIndex,
+} from '../bindings/demiWasm.ts';
+
+// === Section 1: SQLite Generation Indexing & Remote RPC ===
 export { createUniqueId, sha256Hex, type KnowledgeSource };
 // Shared quota, SQLite transaction, multi-tab write-barrier and embedding-cache primitives.
 export const LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY = 'knowledge:legacy-write-barrier-v1';
@@ -408,19 +446,6 @@ async function attachCachedPretrainedEmbeddingsInBatches(
   }
 }
 
-
-import {
-  cosineSimilarity,
-  cosineQuantizedEmbedding,
-  embedTextOffline,
-  embedTextsPretrained,
-  getOfflineVectorKeys,
-  PRETRAINED_EMBEDDING_DIMENSIONS,
-  PRETRAINED_EMBEDDING_VERSION,
-  pretrainedEmbeddingKeys,
-  quantizePretrainedEmbedding,
-} from './../../engines/retrieval/embeddingEngine.ts';
-import { UsearchVectorIndex } from '../../bindings/demiWasm.ts';
 
 /**
  * Pure helpers and repositories for the generation-scoped SQLite store.
@@ -1731,18 +1756,20 @@ async function sqliteCloneGenerationSnapshot(
     });
 
     let copiedVersions = 0;
+    let afterVersionRowid = 0;
     while (true) {
       const statement = db.prepare(
-        `SELECT source, recordId, versionId, version FROM knowledge_versions
-         WHERE generationId = ? ORDER BY rowid LIMIT ${SQLITE_HISTORY_PAGE_SIZE}`
+        `SELECT rowid, source, recordId, versionId, version FROM knowledge_versions
+         WHERE generationId = ? AND rowid > ? ORDER BY rowid LIMIT ${SQLITE_HISTORY_PAGE_SIZE}`
       );
-      const rows: Array<{ source: string; recordId: string; versionId: string; version: string }> = [];
+      const rows: Array<{ rowid: number; source: string; recordId: string; versionId: string; version: string }> = [];
       try {
-        statement.bind([sourceGenerationId]);
+        statement.bind([sourceGenerationId, afterVersionRowid]);
         while (statement.step()) {
           const row = statement.get({});
           if (row) {
             rows.push({
+              rowid: Number(row.rowid),
               source: String(row.source),
               recordId: String(row.recordId),
               versionId: String(row.versionId),
@@ -1754,6 +1781,7 @@ async function sqliteCloneGenerationSnapshot(
         statement.finalize();
       }
       if (!rows.length) break;
+      afterVersionRowid = rows[rows.length - 1].rowid;
       sqliteTransaction(db, () => {
         const insert = db.prepare(
           'INSERT OR IGNORE INTO knowledge_versions(generationId, source, recordId, versionId, version) VALUES (?, ?, ?, ?, ?)'
@@ -4973,3 +5001,2943 @@ export function sqliteDisarmStatementFailure(db: SqliteDatabase): boolean {
   sqliteFailurePatch.message = '';
   return true;
 }
+
+
+// === Section 2: Knowledge Database Repository Facade ===
+const KNOWLEDGE_BATCH_SIZE = 250;
+const MAX_SEARCH_CANDIDATES_PER_TERM = 120;
+
+type KnowledgeRecord = Record<string, unknown>;
+type GenerationMessage = {
+  type?: string;
+  [key: string]: unknown;
+};
+type GenerationListener = (message: GenerationMessage) => void;
+type BroadcastChannelWithUnref = BroadcastChannel & { unref?: () => void };
+export type KnowledgeProgress =
+  | { processed: number; total: number; skipped?: number }
+  | { generationId?: string; phase?: string; copied?: number };
+type KnowledgeProgressCallback = (progress: KnowledgeProgress) => void | Promise<void>;
+
+interface PointerSnapshotExpectation {
+  expectedGenerationId?: string | null;
+  expectedPointerRevision?: number | null;
+}
+
+function assertKnowledgeSource(source: unknown): KnowledgeSource {
+  return assertValidKnowledgeSource(source, `Nguồn kiến thức không hợp lệ: ${source}.`) as KnowledgeSource;
+}
+
+let databasePromise: Promise<SqliteDatabase> | undefined;
+let generationBroadcastChannel: BroadcastChannelWithUnref | null = null;
+const generationChangeListeners = new Set<GenerationListener>();
+
+function knowledgeStoreUnavailable(): Error {
+  return new Error('Kho kiến thức không khả dụng trong môi trường này.');
+}
+
+/**
+ * [SQLITE] Resolves the SQLite store. Regular tabs persist through the OPFS
+ * SAH pool; restricted/iframe contexts, incognito tabs, and Node tests fall back
+ * to :memory: on the WASM linear memory. Throws when sqlite-wasm cannot initialize at all.
+ */
+function resolveSqliteKnowledgeDb(): Promise<SqliteDatabase> {
+  return requireSqliteKnowledgeDb('Kho kiến thức không khả dụng trong môi trường này.');
+}
+
+/**
+ * Routes a knowledge operation to the dedicated worker when the remote store
+ * is active; returns null so callers fall through to the local SQLite path.
+ */
+function invokeKnowledge(method: string, args: unknown[] = []): Promise<never> | null {
+  return isRemoteKnowledgeStore() ? remoteKnowledgeInvoke(method, args) : null;
+}
+
+/**
+ * Store-level remote dispatch (db-store-invoke) for calls that need the raw
+ * SqliteDatabase handle inside the worker. Returns null on the local path.
+ */
+function invokeKnowledgeStore(method: string, args: unknown[]): Promise<never> | null {
+  return isRemoteKnowledgeStore() ? remoteKnowledgeStoreInvoke(method, args) : null;
+}
+
+/** [SQLITE] Resolves the SQLite store + active generation for read paths. */
+async function resolveSqliteReadDb({
+  expectedGenerationId = null,
+  expectedPointerRevision = null,
+}: PointerSnapshotExpectation = {}): Promise<{ db: SqliteDatabase; generationId: string }> {
+  const db = await resolveSqliteKnowledgeDb();
+  // Mirror the open-time bootstrap: readers observe an initialized
+  // gen-initial generation instead of an empty pointer.
+  sqliteEnsureActiveGeneration(db);
+  const pointer = sqliteReadActivePointer(db);
+  const generationId = pointer?.generationId || sqliteActiveGenerationId(db);
+  if (!generationId) throw knowledgeStoreUnavailable();
+  // [SQLITE] Mirror the retired IDB repository pin checks: stale snapshot
+  // readers must fail with GENERATION_CHANGED instead of reading new state.
+  if (expectedGenerationId != null && generationId !== expectedGenerationId) {
+    const error = new Error(
+      `Active generation changed (expected ${expectedGenerationId}, got ${generationId}).`
+    ) as Error & { code?: string };
+    error.code = 'GENERATION_CHANGED';
+    throw error;
+  }
+  if (expectedPointerRevision != null && pointer?.revision !== expectedPointerRevision) {
+    const error = new Error(
+      `Active generation snapshot changed (expected revision ${expectedPointerRevision}, got ${pointer?.revision}).`
+    ) as Error & { code?: string };
+    error.code = 'GENERATION_CHANGED';
+    throw error;
+  }
+  return { db, generationId };
+}
+
+export function onGenerationChange(listener: GenerationListener): () => boolean {
+  if (typeof listener !== 'function') throw new TypeError('listener must be a function.');
+  generationChangeListeners.add(listener);
+  // [SQLITE] SQLite-side generation events dispatch locally as well as over
+  // BroadcastChannel; forward them to the same listener set.
+  const unsubscribeSqlite = onSqliteGenerationEvent((message) => {
+    try { listener(message as GenerationMessage); } catch { /* ignore */ }
+  });
+  return () => {
+    const removed = generationChangeListeners.delete(listener);
+    unsubscribeSqlite();
+    return removed;
+  };
+}
+
+function attachGenerationBroadcastListener() {
+  if (typeof BroadcastChannel === 'undefined' || generationBroadcastChannel) return;
+  try {
+    generationBroadcastChannel = new BroadcastChannel('demi-generation') as BroadcastChannelWithUnref;
+    generationBroadcastChannel.unref?.();
+    generationBroadcastChannel.onmessage = (event: MessageEvent) => {
+      for (const listener of generationChangeListeners) {
+        try { listener(event.data as GenerationMessage); } catch { /* listener failure must not break sync */ }
+      }
+    };
+  } catch {
+    generationBroadcastChannel = null;
+  }
+}
+
+function closeGenerationBroadcastListener() {
+  if (!generationBroadcastChannel) return;
+  try {
+    generationBroadcastChannel.close();
+  } catch {
+    // ignore close error
+  }
+  generationBroadcastChannel = null;
+}
+
+function emitGenerationBroadcast(message: GenerationMessage) {
+  for (const listener of generationChangeListeners) {
+    try { listener(message); } catch { /* ignore */ }
+  }
+  if (typeof BroadcastChannel === 'undefined') return;
+  try {
+    const channel = new BroadcastChannel('demi-generation');
+    channel.postMessage(message);
+    channel.close();
+  } catch {
+    // BroadcastChannel unavailable or closing
+  }
+}
+
+/**
+ * [SQLITE] Opens (or reuses) the SQLite knowledge store and bootstraps the
+ * initial active generation. The cached promise mirrors the retired
+ * store opener: callers share one handle and init failures reset it.
+ */
+export function openKnowledgeDatabase(): Promise<SqliteDatabase> {
+  // Remote mode: the worker owns the real SqliteDatabase handle which cannot
+  // cross postMessage. Ping the store and return an opaque token; callers
+  // only await this for readiness.
+  const remote = invokeKnowledgeStore('sqliteEnsureActiveGeneration', []);
+  if (remote) return remote;
+  if (!databasePromise) {
+    databasePromise = resolveSqliteKnowledgeDb().then((db) => {
+      sqliteEnsureActiveGeneration(db);
+      attachGenerationBroadcastListener();
+      return db;
+    });
+    databasePromise.catch(() => { databasePromise = undefined; });
+  }
+  return databasePromise;
+}
+
+export function normalizeKnowledgeRecord(record: KnowledgeRecord, source = 'pack'): KnowledgeRecord {
+  const { normalized, aliases } = normalizeKnowledgeRecordBase(record, source, {
+    messages: {
+      invalidSource: `Nguồn kiến thức không hợp lệ: ${source}.`,
+    },
+  });
+  return {
+    ...normalized,
+    vectorKeys: getOfflineVectorKeys([
+      normalized.question,
+      normalized.answer,
+      ...aliases,
+    ].join(' ')),
+  };
+}
+
+export const mergePretrainedEmbeddingIntoCurrentRecord = mergePretrainedEmbeddingSnapshot;
+
+/**
+ * Writes records in bounded transactions via GenerationKnowledgeRepository.
+ * @param {Array<Record<string, unknown>>} records
+ * @param {{
+ *   source?: string,
+ *   batchSize?: number,
+ *   conflictPolicy?: 'replace' | 'skip',
+ *   respectVerified?: boolean,
+ *   prenormalized?: boolean,
+ *   onProgress?: (progress: {
+ *     written: number,
+ *     skipped: number,
+ *     total: number,
+ *     batchesCompleted: number,
+ *     nextOffset: number,
+ *   }) => void | Promise<void>,
+ * }} [options]
+ */
+function normalizeUniqueKnowledgeRecords(
+  records: unknown[],
+  source: string,
+  duplicateError: (id: unknown) => string,
+  mapRecord?: (record: KnowledgeRecord) => KnowledgeRecord,
+): KnowledgeRecord[] {
+  const ids = new Set<unknown>();
+  return records.map((raw) => {
+    const input = mapRecord ? mapRecord(raw as KnowledgeRecord) : (raw as KnowledgeRecord);
+    const record = normalizeKnowledgeRecord(input, source);
+    if (ids.has(record.id)) {
+      throw new Error(duplicateError(record.id));
+    }
+    ids.add(record.id);
+    return record;
+  });
+}
+
+function validateVectorSearchParams(
+  source: string | null,
+  limit: number,
+  candidateLimit: number,
+  minScore: number,
+) {
+  if (source !== null) assertKnowledgeSource(source);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200 ||
+    !Number.isInteger(candidateLimit) || candidateLimit < 1 || candidateLimit > 5000 ||
+    typeof minScore !== 'number' || minScore < -1 || minScore > 1) {
+    throw new RangeError('Tham số Vector Search không hợp lệ.');
+  }
+}
+
+export async function putKnowledgeRecords(records: KnowledgeRecord[], {
+  source = 'pack',
+  batchSize = KNOWLEDGE_BATCH_SIZE,
+  conflictPolicy = 'replace',
+  respectVerified = true,
+  onProgress,
+  prenormalized = false,
+}: {
+  source?: string;
+  batchSize?: number;
+  conflictPolicy?: string;
+  respectVerified?: boolean;
+  onProgress?: (progress: {
+    written: number;
+    skipped: number;
+    total: number;
+    batchesCompleted: number;
+    nextOffset: number;
+  }) => void | Promise<void>;
+  prenormalized?: boolean;
+} = {}) {
+  const remoteResult = invokeKnowledge('putKnowledgeRecords', [records, {
+    source,
+    batchSize,
+    conflictPolicy,
+    respectVerified,
+    onProgress,
+    prenormalized,
+  }]);
+  if (remoteResult) return remoteResult;
+  if (!Array.isArray(records)) {
+    throw new TypeError('Danh sách kiến thức phải là một mảng.');
+  }
+  validateBatchSize(batchSize, { min: 1, max: MAX_KNOWLEDGE_BATCH_SIZE });
+  if (!['replace', 'skip'].includes(conflictPolicy)) {
+    throw new Error('conflictPolicy phải là "replace" hoặc "skip".');
+  }
+  if (onProgress !== undefined && typeof onProgress !== 'function') {
+    throw new TypeError('onProgress phải là một hàm.');
+  }
+
+  // Normalize once up-front so storage validates with consistent Vietnamese
+  // error messages and enforces the duplicate-ID guard.
+  const normalized = prenormalized
+    ? records
+    : normalizeUniqueKnowledgeRecords(records, source, (id) => `ID bị trùng trong dữ liệu: ${id}.`);
+
+  // [SQLITE] Primary path: stream batches into OPFS SQLite without
+  // materializing a prepared array for the whole input.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return putKnowledgeRecordsSqlite(sqliteDb, normalized as GenerationKnowledgeRecord[], {
+    source,
+    batchSize,
+    conflictPolicy,
+    respectVerified,
+    onProgress,
+    prenormalized: true,
+  });
+}
+
+export async function getKnowledgeRecordsByIds(ids: string[], {
+  source = 'learned',
+  expectedGenerationId = null,
+  expectedPointerRevision = null,
+}: {
+  source?: string;
+  expectedGenerationId?: string | null;
+  expectedPointerRevision?: number | null;
+} = {}): Promise<GenerationKnowledgeRecord[]> {
+  const remoteResult = invokeKnowledge('getKnowledgeRecordsByIds', [ids, {
+    source,
+    expectedGenerationId,
+    expectedPointerRevision,
+  }]);
+  if (remoteResult) return remoteResult;
+  assertKnowledgeSource(source);
+  if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !id.trim())) {
+    throw new TypeError('Danh sách ID kiến thức không hợp lệ.');
+  }
+
+  // [SQLITE] Primary read path when the SQLite store owns the active generation.
+  const sqliteTarget = await resolveSqliteReadDb({ expectedGenerationId, expectedPointerRevision });
+  return sqliteGetRecordsByIds(sqliteTarget.db, sqliteTarget.generationId, ids, { source });
+}
+
+export async function getKnowledgeMetadata(key: string) {
+  const remoteResult = invokeKnowledge('getKnowledgeMetadata', [key]);
+  if (remoteResult) return remoteResult;
+  if (typeof key !== 'string' || !key.trim()) {
+    throw new TypeError('Khóa metadata không hợp lệ.');
+  }
+  // [SQLITE] Primary metadata read when SQLite owns the knowledge store.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  const entry = sqliteGetMetadataValue(sqliteDb, key) as unknown;
+  // User metadata is wrapped as { value, updatedAt }; lifecycle payloads
+  // (cutover config, active pointer, barrier, restore journals) are stored
+  // raw, mirroring the IDB entry.value semantics.
+  if (entry && typeof entry === 'object' && !Array.isArray(entry) && 'value' in entry) {
+    return (entry as { value?: unknown }).value;
+  }
+  return entry;
+}
+
+export async function setKnowledgeMetadata(key: string, value: unknown) {
+  const remoteResult = invokeKnowledge('setKnowledgeMetadata', [key, value]);
+  if (remoteResult) return remoteResult;
+  if (typeof key !== 'string' || !key.trim()) {
+    throw new TypeError('Khóa metadata không hợp lệ.');
+  }
+  if (isReservedKnowledgeMetadataKey(key)) {
+    throw new Error(`Metadata key "${key}" is reserved for database lifecycle management.`);
+  }
+  // [SQLITE] Primary metadata write when SQLite owns the knowledge store.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  sqliteSetMetadataValue(sqliteDb, key, { value, updatedAt: new Date().toISOString() });
+  return true;
+}
+
+export async function putKnowledgeRecord(record: KnowledgeRecord, { source = 'learned' }: { source?: string } = {}) {
+  const remoteResult = invokeKnowledge('putKnowledgeRecord', [record, { source }]);
+  if (remoteResult) return remoteResult;
+  const normalized = normalizeKnowledgeRecord(record, source);
+  // [SQLITE] Primary single-record write; sqlite fns self-ensure the active generation.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return sqlitePutKnowledgeRecord(sqliteDb, normalized, { source });
+}
+
+export async function getKnowledgeVersions(recordId: string, { source = 'learned' }: { source?: string } = {}) {
+  const remoteResult = invokeKnowledge('getKnowledgeVersions', [recordId, { source }]);
+  if (remoteResult) return remoteResult;
+  if (typeof recordId !== 'string' || !recordId.trim()) {
+    throw new TypeError('ID kiến thức cần xem phiên bản không hợp lệ.');
+  }
+  assertKnowledgeSource(source);
+  const sqliteTarget = await resolveSqliteReadDb();
+  return sqliteGetVersions(sqliteTarget.db, sqliteTarget.generationId, source, recordId);
+}
+
+export async function getKnowledgeVersionPage({
+  afterKey = null,
+  limit = 200,
+  expectedGenerationId = null,
+  expectedPointerRevision = null,
+}: {
+  afterKey?: string[] | null;
+  limit?: number;
+  expectedGenerationId?: string | null;
+  expectedPointerRevision?: number | null;
+} = {}) {
+  const remoteResult = invokeKnowledge('getKnowledgeVersionPage', [{ afterKey, limit, expectedGenerationId, expectedPointerRevision }]);
+  if (remoteResult) return remoteResult;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
+    (afterKey !== null && (!Array.isArray(afterKey) || afterKey.length !== 3 ||
+      afterKey.some((part) => typeof part !== 'string')))) {
+    throw new RangeError('Trang phiên bản kiến thức không hợp lệ.');
+  }
+  const sqliteTarget = await resolveSqliteReadDb({ expectedGenerationId, expectedPointerRevision });
+  return sqliteGetVersionPage(sqliteTarget.db, sqliteTarget.generationId, { afterKey, limit });
+}
+
+export async function getKnowledgeReviewProposals({ status = 'pending_review' }: { status?: string } = {}) {
+  const remoteResult = invokeKnowledge('getKnowledgeReviewProposals', [{ status }]);
+  if (remoteResult) return remoteResult;
+  const sqliteTarget = await resolveSqliteReadDb();
+  return sqliteGetReviewProposals(sqliteTarget.db, sqliteTarget.generationId, { status });
+}
+
+export async function getKnowledgeReviewPage({
+  afterId = null,
+  limit = 200,
+  expectedGenerationId = null,
+  expectedPointerRevision = null,
+}: {
+  afterId?: string | null;
+  limit?: number;
+  expectedGenerationId?: string | null;
+  expectedPointerRevision?: number | null;
+} = {}) {
+  const remoteResult = invokeKnowledge('getKnowledgeReviewPage', [{ afterId, limit, expectedGenerationId, expectedPointerRevision }]);
+  if (remoteResult) return remoteResult;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000 ||
+    (afterId !== null && typeof afterId !== 'string')) {
+    throw new RangeError('Trang đề xuất rà soát không hợp lệ.');
+  }
+  const sqliteTarget = await resolveSqliteReadDb({ expectedGenerationId, expectedPointerRevision });
+  return sqliteGetReviewPage(sqliteTarget.db, sqliteTarget.generationId, { afterId, limit });
+}
+
+/**
+ * @param {{ versions?: Record<string, unknown>[], reviews?: Record<string, unknown>[] }} [history]
+ */
+export async function mergeKnowledgeHistory({ versions = [], reviews = [] }: { versions?: Record<string, unknown>[]; reviews?: Record<string, unknown>[] } = {}) {
+  const remoteResult = invokeKnowledge('mergeKnowledgeHistory', [{ versions, reviews }]);
+  if (remoteResult) return remoteResult;
+  if (!hasValidKnowledgeHistoryEntries(versions, reviews)) {
+    throw new TypeError('Lịch sử kiến thức trong backup không hợp lệ.');
+  }
+  // [SQLITE] Primary history merge; sqlite fns self-ensure the active generation.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return sqliteMergeKnowledgeHistory(sqliteDb, { versions, reviews });
+}
+
+/**
+ * @param {{ recordId: string, source?: string, proposedRecord: Record<string, unknown>, similarity?: number }} input
+ * @returns {Promise<{
+ *   proposalId: string,
+ *   source: string,
+ *   recordId: string,
+ *   originalRecord: Record<string, unknown>,
+ *   proposedRecord: Record<string, unknown>,
+ *   basedOnVersionId: string,
+ *   similarity: number | null,
+ *   status: string,
+ *   createdAt: string
+ * }>}
+ */
+export async function createKnowledgeReviewProposal({
+  recordId,
+  source = 'learned',
+  proposedRecord,
+  similarity,
+}: {
+  recordId: string;
+  source?: string;
+  proposedRecord: KnowledgeRecord;
+  similarity?: number | null;
+}) {
+  const remoteResult = invokeKnowledge('createKnowledgeReviewProposal', [{ recordId, source, proposedRecord, similarity }]);
+  if (remoteResult) return remoteResult;
+  if (typeof recordId !== 'string' || !recordId.trim()) {
+    throw new TypeError('ID kiến thức cần rà soát không hợp lệ.');
+  }
+  assertKnowledgeSource(source);
+  normalizeKnowledgeRecord({ ...proposedRecord, id: recordId }, source);
+  // [SQLITE] Primary review proposal write; sqlite fns self-ensure the active generation.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return sqliteCreateKnowledgeReviewProposal(sqliteDb, { recordId, source, proposedRecord, similarity });
+}
+
+/**
+ * @returns {Promise<
+ *   { status: 'rejected' | 'stale' } |
+ *   { status: 'accepted', record: Record<string, unknown> } |
+ *   undefined
+ * >}
+ */
+export async function resolveKnowledgeReviewProposal(proposalId: string, decision: string) {
+  const remoteResult = invokeKnowledge('resolveKnowledgeReviewProposal', [proposalId, decision]);
+  if (remoteResult) return remoteResult;
+  if (typeof proposalId !== 'string' || !proposalId.trim() ||
+    !['accept', 'reject'].includes(decision)) {
+    throw new TypeError('Quyết định rà soát kiến thức không hợp lệ.');
+  }
+  // [SQLITE] Primary review resolution; sqlite fns self-ensure the active generation.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return sqliteResolveKnowledgeReviewProposal(sqliteDb, proposalId, decision);
+}
+
+export async function deleteKnowledgeRecord(id: string, { source = 'learned' }: { source?: string } = {}) {
+  const remoteResult = invokeKnowledge('deleteKnowledgeRecord', [id, { source }]);
+  if (remoteResult) return remoteResult;
+  if (typeof id !== 'string' || !id.trim()) {
+    throw new TypeError('ID kiến thức cần xóa không hợp lệ.');
+  }
+  assertKnowledgeSource(source);
+  // [SQLITE] Primary record delete; sqlite fns self-ensure the active generation.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return sqliteDeleteKnowledgeRecord(sqliteDb, source, id);
+}
+
+export async function replaceKnowledgeSource(source: string, records: unknown[]) {
+  const remoteResult = invokeKnowledge('replaceKnowledgeSource', [source, records]);
+  if (remoteResult) return remoteResult;
+  assertKnowledgeSource(source);
+  if (!Array.isArray(records)) {
+    throw new TypeError('Danh sách kiến thức phải là một mảng.');
+  }
+
+  const normalized = normalizeUniqueKnowledgeRecords(
+    records,
+    source,
+    (id) => `ID bị trùng trong nguồn ${source}: ${id}.`,
+  );
+
+  // [SQLITE] Primary source replacement; sqlite fns self-ensure the active generation.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return sqliteReplaceKnowledgeSource(sqliteDb, source, normalized, { prenormalized: true });
+}
+
+export async function replaceKnowledgePack(packId: string, records: unknown[]) {
+  const remoteResult = invokeKnowledge('replaceKnowledgePack', [packId, records]);
+  if (remoteResult) return remoteResult;
+  if (typeof packId !== 'string' || !/^[a-z0-9][a-z0-9._-]{1,100}$/i.test(packId)) {
+    throw new Error('Mã gói kiến thức không hợp lệ.');
+  }
+  if (!Array.isArray(records)) {
+    throw new TypeError('Danh sách bản ghi trong gói phải là một mảng.');
+  }
+
+  const normalized = normalizeUniqueKnowledgeRecords(
+    records,
+    'pack',
+    (id) => `ID bị trùng trong gói kiến thức: ${id}.`,
+    (record) => ({ ...record, packId }),
+  );
+
+  // [SQLITE] Primary pack replacement; sqlite fns self-ensure the active generation.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return sqliteReplaceKnowledgePack(sqliteDb, packId, normalized, { prenormalized: true });
+}
+
+export async function removeKnowledgePack(packId: string) {
+  const remoteResult = invokeKnowledge('removeKnowledgePack', [packId]);
+  if (remoteResult) return remoteResult;
+  if (typeof packId !== 'string' || !packId.trim()) return false;
+  // [SQLITE] Primary pack removal; sqlite fns self-ensure the active generation.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return sqliteRemoveKnowledgePack(sqliteDb, packId);
+}
+
+/**
+ * @param {string} query
+ * @param {{ limitPerTerm?: number, maxCandidates?: number, maxIndexedTerms?: number, source?: 'bundled' | 'custom' | 'learned' | 'pack' | null }} [options]
+ */
+export async function searchKnowledgeCandidates(query: string, options: {
+  limitPerTerm?: number;
+  maxCandidates?: number;
+  maxIndexedTerms?: number;
+  source?: string | null;
+} = {}): Promise<GenerationKnowledgeRecord[]> {
+  const {
+    limitPerTerm = MAX_SEARCH_CANDIDATES_PER_TERM,
+    maxCandidates = 1200,
+    maxIndexedTerms = 6,
+    source = null,
+  } = options;
+  const remoteResult = invokeKnowledge('searchKnowledgeCandidates', [query, {
+    limitPerTerm,
+    maxCandidates,
+    maxIndexedTerms,
+    source,
+  }]);
+  if (remoteResult) return remoteResult;
+  const normalizedQuery = normalizeText(query);
+  if (!normalizedQuery) return [];
+  if (source !== null) assertKnowledgeSource(source);
+  if (!Number.isInteger(limitPerTerm) || limitPerTerm < 1 || limitPerTerm > 5000 ||
+    !Number.isInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > 10000 ||
+    !Number.isInteger(maxIndexedTerms) || maxIndexedTerms < 1 || maxIndexedTerms > 12) {
+    throw new RangeError('Giới hạn tìm kiếm không hợp lệ.');
+  }
+
+  // [SQLITE] Primary candidate search when SQLite owns the active generation.
+  const sqliteTarget = await resolveSqliteReadDb();
+  return sqliteSearchCandidates(sqliteTarget.db, sqliteTarget.generationId, query, {
+    limitPerTerm,
+    maxCandidates,
+    maxIndexedTerms,
+    source,
+  });
+}
+
+/**
+ * @param {string} query
+ * @param {{ source?: 'bundled' | 'custom' | 'learned' | 'pack' | null, limit?: number, candidateLimit?: number, minScore?: number }} [options]
+ */
+export async function searchPretrainedKnowledgeVectors(query: string, {
+  source = null,
+  limit = 20,
+  candidateLimit = 500,
+  minScore = 0.05,
+}: {
+  source?: string | null;
+  limit?: number;
+  candidateLimit?: number;
+  minScore?: number;
+} = {}) {
+  const remoteResult = invokeKnowledge('searchPretrainedKnowledgeVectors', [query, {
+    source,
+    limit,
+    candidateLimit,
+    minScore,
+  }]);
+  if (remoteResult) return remoteResult;
+  if (typeof query !== 'string' || !query.trim()) return null;
+  validateVectorSearchParams(source, limit, candidateLimit, minScore);
+
+  // [SQLITE] Primary pretrained vector search when SQLite owns the store;
+  // falls back to the IDB repo otherwise. Errors propagate (returns null only
+  // for "no matches"), matching the repository contract.
+  const sqliteTarget = await resolveSqliteReadDb();
+  return sqliteSearchPretrainedKnowledgeVectors(sqliteTarget.db, sqliteTarget.generationId, query, {
+    source,
+    limit,
+    candidateLimit,
+    minScore,
+  });
+}
+
+/**
+ * @param {string} query
+ * @param {{ source?: 'bundled' | 'custom' | 'learned' | 'pack' | null, limit?: number, candidateLimit?: number, minScore?: number }} [options]
+ */
+export async function searchKnowledgeVectors(query: string, {
+  source = null,
+  limit = 20,
+  candidateLimit = 500,
+  minScore = 0.05,
+}: {
+  source?: string | null;
+  limit?: number;
+  candidateLimit?: number;
+  minScore?: number;
+} = {}) {
+  const remoteResult = invokeKnowledge('searchKnowledgeVectors', [query, {
+    source,
+    limit,
+    candidateLimit,
+    minScore,
+  }]);
+  if (remoteResult) return remoteResult;
+  if (typeof query !== 'string' || !query.trim()) return [];
+  validateVectorSearchParams(source, limit, candidateLimit, minScore);
+
+  // [SQLITE] Primary combined vector search when SQLite owns the store;
+  // storage errors propagate to the caller.
+  const sqliteTarget = await resolveSqliteReadDb();
+  return sqliteSearchKnowledgeVectors(sqliteTarget.db, sqliteTarget.generationId, query, {
+    source,
+    limit,
+    candidateLimit,
+    minScore,
+  });
+}
+
+export async function rebuildPretrainedEmbeddingIndex({
+  batchSize = 32,
+  onProgress,
+}: {
+  batchSize?: number;
+  onProgress?: KnowledgeProgressCallback;
+} = {}) {
+  const remoteResult = invokeKnowledge('rebuildPretrainedEmbeddingIndex', [{ batchSize, onProgress }]);
+  if (remoteResult) return remoteResult;
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 128) {
+    throw new RangeError('Kích thước lô embedding phải từ 1 đến 128.');
+  }
+  // [SQLITE] Primary embedding rebuild; sqlite fns self-ensure the active generation.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return sqliteRebuildPretrainedEmbeddingIndex(sqliteDb, { batchSize, onProgress });
+}
+
+export async function clearPretrainedEmbeddingIndex({
+  batchSize = KNOWLEDGE_BATCH_SIZE,
+  onProgress,
+}: {
+  batchSize?: number;
+  onProgress?: KnowledgeProgressCallback;
+} = {}) {
+  const remoteResult = invokeKnowledge('clearPretrainedEmbeddingIndex', [{ batchSize, onProgress }]);
+  if (remoteResult) return remoteResult;
+  validateBatchSize(batchSize, {
+    min: 1,
+    max: 1000,
+    message: 'Kích thước lô xóa embedding phải từ 1 đến 1000.',
+  });
+  // [SQLITE] Primary embedding clear; sqlite fns self-ensure the active generation.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return sqliteClearPretrainedEmbeddingIndex(sqliteDb, { batchSize, onProgress });
+}
+
+export async function searchKnowledgeHybridCandidates(
+  query: string,
+  options: HybridSearchOptions = {},
+): Promise<GenerationKnowledgeRecord[]> {
+  const remoteResult = invokeKnowledge('searchKnowledgeHybridCandidates', [query, options]);
+  if (remoteResult) return remoteResult;
+  // [SQLITE] Primary hybrid search when SQLite owns the active generation.
+  const sqliteTarget = await resolveSqliteReadDb();
+  return sqliteSearchHybridCandidates(sqliteTarget.db, sqliteTarget.generationId, query, options);
+}
+
+/**
+ * @param {{
+ *   source?: 'bundled' | 'custom' | 'learned' | 'pack',
+ *   afterId?: string | null,
+ *   limit?: number,
+ *   query?: string,
+ *   categoryId?: string,
+ *   expectedGenerationId?: string | null,
+ *   expectedPointerRevision?: number | null,
+ * }} [options]
+ */
+export async function getKnowledgePage({
+  source = 'learned',
+  afterId = null,
+  limit = 50,
+  query = '',
+  categoryId = '',
+  expectedGenerationId = null,
+  expectedPointerRevision = null,
+}: {
+  source?: string;
+  afterId?: string | null;
+  limit?: number;
+  query?: string;
+  categoryId?: string;
+  expectedGenerationId?: string | null;
+  expectedPointerRevision?: number | null;
+} = {}): Promise<{ records: GenerationKnowledgeRecord[]; hasMore: boolean; nextCursor: string | null }> {
+  const remoteResult = invokeKnowledge('getKnowledgePage', [{
+    source,
+    afterId,
+    limit,
+    query,
+    categoryId,
+    expectedGenerationId,
+    expectedPointerRevision,
+  }]);
+  if (remoteResult) return remoteResult;
+  assertKnowledgeSource(source);
+  if (afterId !== null && (typeof afterId !== 'string' || !afterId.trim())) {
+    throw new TypeError('Con trỏ phân trang không hợp lệ.');
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+    throw new RangeError('Kích thước trang phải từ 1 đến 200.');
+  }
+  const normalizedCategory = normalizeCategoryFilter(categoryId);
+
+  // [SQLITE] Primary page read when SQLite owns the active generation.
+  const sqliteTarget = await resolveSqliteReadDb({ expectedGenerationId, expectedPointerRevision });
+  return sqliteGetPage(sqliteTarget.db, sqliteTarget.generationId, {
+    source,
+    afterId,
+    limit,
+    query,
+    ...(normalizedCategory ? { categoryId: normalizedCategory } : {}),
+  });
+}
+
+export async function listKnowledgeRecords({
+  source = 'learned',
+  offset = 0,
+  limit = 50,
+  query = '',
+}: {
+  source?: string;
+  offset?: number;
+  limit?: number;
+  query?: string;
+} = {}) {
+  const remoteResult = invokeKnowledge('listKnowledgeRecords', [{ source, offset, limit, query }]);
+  if (remoteResult) return remoteResult;
+  assertKnowledgeSource(source);
+  if (!Number.isInteger(offset) || offset < 0 ||
+    !Number.isInteger(limit) || limit < 1 || limit > 200) {
+    throw new RangeError('Phân trang yêu cầu offset không âm và limit từ 1 đến 200.');
+  }
+
+  // [SQLITE] Primary offset list when SQLite owns the active generation.
+  const sqliteTarget = await resolveSqliteReadDb();
+  return sqliteListRecords(sqliteTarget.db, sqliteTarget.generationId, { source, offset, limit, query });
+}
+
+/**
+ * @param {'bundled' | 'custom' | 'learned' | 'pack' | null} [source]
+ */
+export async function countKnowledgeRecords(source: string | null = null) {
+  const remoteResult = invokeKnowledge('countKnowledgeRecords', [source]);
+  if (remoteResult) return remoteResult;
+  if (source !== null) assertKnowledgeSource(source);
+  // [SQLITE] Primary count when SQLite owns the active generation.
+  const sqliteTarget = await resolveSqliteReadDb();
+  return sqliteCountRecords(sqliteTarget.db, sqliteTarget.generationId, source);
+}
+
+export async function getGenerationCutoverConfig(databaseArg: SqliteDatabase | null = null) {
+  const remoteResult = invokeKnowledge('getGenerationCutoverConfig', [null]);
+  if (remoteResult) return remoteResult;
+  // [SQLITE] Mirror the open-time bootstrap: ensure gen-initial exists so
+  // status/config readers observe an initialized generation mode.
+  const sqliteDb = databaseArg ?? await resolveSqliteKnowledgeDb();
+  sqliteEnsureActiveGeneration(sqliteDb);
+  return sqliteReadCutoverConfig(sqliteDb);
+}
+
+/**
+ * @param {{
+ *   generationId?: string | null,
+ *   verifyChecksum?: boolean,
+ *   onProgress?: (progress: Record<string, unknown>) => void | Promise<void>,
+ * }} [options]
+ */
+export async function enableGenerationCutover({
+  generationId = null,
+  verifyChecksum = true,
+  onProgress,
+}: {
+  generationId?: string | null;
+  verifyChecksum?: boolean;
+  onProgress?: KnowledgeProgressCallback;
+} = {}) {
+  const remoteResult = invokeKnowledge('enableGenerationCutover', [{ generationId, verifyChecksum, onProgress }]);
+  if (remoteResult) return remoteResult;
+  // [SQLITE] Bootstrap gen-initial on a fresh store so cutover always has an
+  // active snapshot to clone, mirroring the retired open-time initialization.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  sqliteEnsureActiveGeneration(sqliteDb);
+  return enableGenerationCutoverSqlite(sqliteDb, {
+    generationId,
+    verifyChecksum,
+    onProgress,
+  });
+}
+
+/**
+ * @param {string | null} [targetGenerationId]
+ */
+export async function rollbackActiveGeneration(targetGenerationId: string | null = null) {
+  const remoteResult = invokeKnowledge('rollbackActiveGeneration', [targetGenerationId]);
+  if (remoteResult) return remoteResult;
+  // [SQLITE] Primary rollback when SQLite owns the knowledge store.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  const manifests = sqliteListGenerations(sqliteDb);
+  const target = targetGenerationId
+    ? manifests.find((manifest) => manifest.generationId === targetGenerationId)
+    : manifests
+        .filter((manifest) => manifest.state === 'retained')
+        .sort((left, right) =>
+          String(right.retainedAt || right.activatedAt || right.createdAt || '').localeCompare(
+            String(left.retainedAt || left.activatedAt || left.createdAt || '')
+          )
+        )[0];
+  if (!target || target.state !== 'retained') {
+    throw new Error('Không có generation dự phòng ở trạng thái retained để rollback.');
+  }
+  const health = sqliteVerifyGeneration(sqliteDb, target.generationId, { verifyChecksum: true });
+  if (!health.ok) {
+    throw new Error(`Generation rollback "${target.generationId}" không hợp lệ: ${health.reason}.`);
+  }
+  const timestamp = new Date().toISOString();
+  const switched = switchActiveGenerationSqlite(sqliteDb, target.generationId, {
+    timestamp,
+    requiredState: 'retained',
+    disallowCurrentTarget: true,
+    cutover: { reason: 'generation-rollback' },
+    rollback: true,
+    abortMessage: 'Generation rollback was aborted.',
+  });
+  emitGenerationBroadcast({
+    type: 'active-generation-changed',
+    ...switched.pointer,
+    rollback: true,
+  });
+  if (switched.cutover) {
+    emitGenerationBroadcast({ type: 'generation-cutover-changed', ...switched.cutover });
+  }
+  const cutover = sqliteReadCutoverConfig(sqliteDb);
+  return { activeGenerationId: target.generationId, pointer: switched.pointer, cutover, health };
+}
+
+export async function getGenerationCutoverStatus({ verifyChecksum = false }: { verifyChecksum?: boolean } = {}) {
+  const remoteResult = invokeKnowledge('getGenerationCutoverStatus', [{ verifyChecksum }]);
+  if (remoteResult) return remoteResult;
+  // [SQLITE] Primary status when SQLite owns the knowledge store.
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  // [SQLITE] Mirror the IDB open-time bootstrap so a fresh store reports a
+  // healthy active generation instead of an empty pointer.
+  sqliteEnsureActiveGeneration(sqliteDb);
+  const pointer = sqliteReadActivePointer(sqliteDb);
+  const manifests = sqliteListGenerations(sqliteDb);
+  const activeHealth = pointer?.generationId
+    ? sqliteVerifyGeneration(sqliteDb, pointer.generationId, { verifyChecksum })
+    : null;
+  return {
+    cutover: sqliteReadCutoverConfig(sqliteDb),
+    pointer,
+    manifests,
+    activeHealth,
+  };
+}
+
+export async function deleteKnowledgeDatabase() {
+  const remoteResult = invokeKnowledge('deleteKnowledgeDatabase', []);
+  if (remoteResult) return remoteResult;
+  closeGenerationBroadcastListener();
+  databasePromise = undefined;
+  // Keep the worker-owned OPFS connection open after purging. Closing and
+  // reopening the SAH-pool database can leave its sync access handle reserved,
+  // causing the next operation to fail with createSyncAccessHandle().
+  const sqliteDb = await initSqliteKnowledgeDb();
+  if (sqliteDb) sqlitePurgeAllData(sqliteDb);
+}
+
+// ---- Source-scoped repository helpers (merged from repositories.js) ----
+
+function getAllKnowledgeRecords(source: string, pageSize: number) {
+  return collectPaginatedRecords((afterId: string | null) => getKnowledgePage({
+    source,
+    afterId,
+    limit: pageSize,
+  }));
+}
+
+const CUSTOM_PAGE_SIZE = 200;
+const LEARNED_PAGE_SIZE = 200;
+
+export async function getCustomKnowledgeCount() {
+  return countKnowledgeRecords('custom');
+}
+
+export async function getCustomKnowledgePage({
+  afterId = null,
+  limit = CUSTOM_PAGE_SIZE,
+  query = '',
+}: {
+  afterId?: string | null;
+  limit?: number;
+  query?: string;
+} = {}) {
+  return getKnowledgePage({
+    source: 'custom',
+    afterId,
+    limit,
+    query,
+  });
+}
+
+export async function getAllCustomKnowledge() {
+  return getAllKnowledgeRecords('custom', CUSTOM_PAGE_SIZE);
+}
+
+export async function replaceAllCustomKnowledge(entries: KnowledgeRecord[]) {
+  if (!Array.isArray(entries)) {
+    throw new TypeError('Danh sách kiến thức tùy chỉnh phải là một mảng.');
+  }
+  return replaceKnowledgeSource('custom', entries);
+}
+
+export async function getLearnedKnowledgeCount() {
+  return countKnowledgeRecords('learned');
+}
+
+export async function getLearnedKnowledgePage({
+  afterId = null,
+  limit = LEARNED_PAGE_SIZE,
+  query = '',
+  categoryId = '',
+}: {
+  afterId?: string | null;
+  limit?: number;
+  query?: string;
+  categoryId?: string;
+} = {}) {
+  const normalizedCategory = normalizeCategoryFilter(categoryId);
+  return getKnowledgePage({
+    source: 'learned',
+    afterId,
+    limit,
+    query,
+    ...(normalizedCategory ? { categoryId: normalizedCategory } : {}),
+  });
+}
+
+const BROWSER_SOURCES = ['learned', 'custom', 'pack', 'bundled'];
+
+function parseBrowserCursor(afterId: string | null): { sourceIndex: number; cursor: string | null } {
+  if (typeof afterId !== 'string' || !afterId.startsWith('all:')) {
+    return { sourceIndex: 0, cursor: null };
+  }
+  const secondColon = afterId.indexOf(':', 4);
+  if (secondColon === -1) return { sourceIndex: 0, cursor: null };
+  const sourceIndex = Number(afterId.slice(4, secondColon));
+  const cursor = afterId.slice(secondColon + 1) || null;
+  if (!Number.isInteger(sourceIndex) || sourceIndex < 0 || sourceIndex >= BROWSER_SOURCES.length) {
+    return { sourceIndex: 0, cursor: null };
+  }
+  return { sourceIndex, cursor };
+}
+
+/**
+ * @param {{
+ *   source?: 'all' | 'bundled' | 'custom' | 'learned' | 'pack',
+ *   afterId?: string | null,
+ *   limit?: number,
+ *   query?: string,
+ *   categoryId?: string,
+ * }} [options]
+ */
+export async function getKnowledgeBrowserPage({
+  source = 'learned',
+  afterId = null,
+  limit = 50,
+  query = '',
+  categoryId = '',
+}: {
+  source?: string;
+  afterId?: string | null;
+  limit?: number;
+  query?: string;
+  categoryId?: string;
+} = {}) {
+  const normalizedCategory = normalizeCategoryFilter(categoryId);
+  const categoryOption = normalizedCategory
+    ? { categoryId: normalizedCategory }
+    : {};
+
+  if (!Number.isInteger(limit) || limit <= 0) {
+    throw new RangeError('Limit phải là số nguyên dương.');
+  }
+
+  if (source !== 'all') {
+    return getKnowledgePage({
+      source,
+      afterId,
+      limit,
+      query,
+      ...categoryOption,
+    });
+  }
+
+  const parsed = parseBrowserCursor(afterId);
+  let sourceIndex = parsed.sourceIndex;
+  let cursor = parsed.cursor;
+
+  const records: GenerationKnowledgeRecord[] = [];
+  let nextCursor: string | null = null;
+  let hasMore = false;
+
+  while (
+    sourceIndex < BROWSER_SOURCES.length &&
+    records.length < limit
+  ) {
+    const activeSource = BROWSER_SOURCES[sourceIndex];
+    const remaining = limit - records.length;
+
+    const page = await getKnowledgePage({
+      source: activeSource,
+      afterId: cursor,
+      limit: remaining,
+      query,
+      ...categoryOption,
+    });
+
+    records.push(...page.records);
+
+    // Vẫn còn dữ liệu trong source hiện tại.
+    if (page.hasMore) {
+      if (!page.nextCursor) {
+        throw new Error(
+          `Source "${activeSource}" báo hasMore nhưng thiếu nextCursor.`
+        );
+      }
+
+      nextCursor = `all:${sourceIndex}:${page.nextCursor}`;
+      hasMore = true;
+      break;
+    }
+
+    // Source hiện tại đã hoàn tất.
+    sourceIndex += 1;
+    cursor = null;
+
+    if (records.length >= limit) {
+      // Tìm source tiếp theo thực sự có dữ liệu.
+      while (sourceIndex < BROWSER_SOURCES.length) {
+        const probe = await getKnowledgePage({
+          source: BROWSER_SOURCES[sourceIndex],
+          afterId: null,
+          limit: 1,
+          query,
+          ...categoryOption,
+        });
+
+        if (probe.records.length > 0) {
+          hasMore = true;
+
+          // Chuyển thẳng sang source tiếp theo.
+          nextCursor = `all:${sourceIndex}:`;
+          break;
+        }
+
+        sourceIndex += 1;
+      }
+
+      break;
+    }
+  }
+
+  return {
+    records,
+    nextCursor,
+    hasMore,
+    limit,
+  };
+}
+
+export async function getAllLearnedKnowledge(): Promise<GenerationKnowledgeRecord[]> {
+  return getAllKnowledgeRecords('learned', LEARNED_PAGE_SIZE);
+}
+
+export async function getLearnedKnowledgeRecord(id: string) {
+  const [record] = await getKnowledgeRecordsByIds([id], { source: 'learned' });
+  return record;
+}
+
+export async function getLearnedKnowledgeCandidates(query: string) {
+  return searchKnowledgeCandidates(query, { source: 'learned' });
+}
+
+export async function saveLearnedKnowledgeRecord(entry: KnowledgeRecord) {
+  return putKnowledgeRecord(entry, { source: 'learned' });
+}
+
+export async function createLearnedKnowledgeReviewProposal({ recordId, proposedRecord, similarity }: {
+  recordId: string;
+  proposedRecord: KnowledgeRecord;
+  similarity?: number | null;
+}) {
+  return createKnowledgeReviewProposal({
+    recordId,
+    source: 'learned',
+    proposedRecord,
+    similarity,
+  });
+}
+
+export async function getPendingLearnedKnowledgeReviews() {
+  return getKnowledgeReviewProposals({ status: 'pending_review' });
+}
+
+export async function resolveLearnedKnowledgeReview(proposalId: string, decision: string) {
+  return resolveKnowledgeReviewProposal(proposalId, decision);
+}
+
+export async function getLearnedKnowledgeVersions(recordId: string) {
+  return getKnowledgeVersions(recordId, { source: 'learned' });
+}
+
+export async function removeLearnedKnowledgeRecord(id: string) {
+  return deleteKnowledgeRecord(id, { source: 'learned' });
+}
+
+export async function replaceAllLearnedKnowledge(entries: KnowledgeRecord[]) {
+  if (!Array.isArray(entries)) {
+    throw new TypeError('Danh sách kiến thức đã học phải là một mảng.');
+  }
+  return replaceKnowledgeSource('learned', entries);
+}
+
+// ---- Legacy write barrier helpers (remote-aware) ----
+
+/**
+ * Acquires the cross-tab legacy write barrier. On the browser main thread the
+ * call is proxied to the SQLite worker; elsewhere it runs in-process.
+ */
+export async function acquireKnowledgeWriteBarrier({ leaseMs }: { leaseMs?: number } = {}) {
+  const remote = invokeKnowledgeStore('acquireLegacyKnowledgeWriteBarrier', [{ leaseMs }]);
+  if (remote) return remote;
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return acquireLegacyKnowledgeWriteBarrier(sqliteDb, { leaseMs });
+}
+
+export async function renewKnowledgeWriteBarrier(token: WriteBarrierToken) {
+  const remote = invokeKnowledgeStore('renewLegacyKnowledgeWriteBarrier', [token]);
+  if (remote) return remote;
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return renewLegacyKnowledgeWriteBarrier(sqliteDb, token);
+}
+
+export async function releaseKnowledgeWriteBarrier(token: WriteBarrierToken) {
+  const remote = invokeKnowledgeStore('releaseLegacyKnowledgeWriteBarrier', [token]);
+  if (remote) return remote;
+  const sqliteDb = await resolveSqliteKnowledgeDb();
+  return releaseLegacyKnowledgeWriteBarrier(sqliteDb, token);
+}
+
+
+// === Section 3: Backup Streaming, Staging & Restore Management ===
+const KNOWLEDGE_BACKUP_FORMAT = 'demi-knowledge-stream';
+const KNOWLEDGE_BACKUP_VERSION = 2;
+const KNOWLEDGE_BACKUP_CHUNK_SIZE = 1000;
+const BACKUP_CRYPTO_ERROR = 'Trình duyệt cần Web Crypto API để kiểm tra checksum backup.';
+
+type BackupProgressInfo = {
+  stage?: string;
+  processed?: number;
+  total?: number;
+  chunks?: number;
+  records?: number;
+  label?: string;
+};
+type BackupProgressCallback = (progress: BackupProgressInfo) => void;
+
+type KnowledgeBackupSource = (typeof KNOWLEDGE_SOURCES)[number];
+
+interface StreamBackupHeader {
+  type: 'header';
+  format: string;
+  version: number;
+  createdAt?: string;
+  chunkSize?: number;
+  sources: string[];
+  includesHistory?: boolean;
+}
+
+interface StreamBackupEnd {
+  type: 'end';
+  chunks: number;
+  records: number;
+  rootChecksum: string;
+}
+
+interface StreamBackupComplete {
+  type: 'complete';
+  version: number;
+  chunks: number;
+  records: number;
+  rootChecksum: string;
+}
+
+interface SnapshotPageInfo {
+  records?: unknown[];
+  hasMore?: boolean;
+  nextCursor?: unknown;
+  generationId?: string;
+  pointerRevision?: number | null;
+}
+
+interface StagedBackupEntry {
+  source: string;
+  id: string;
+  [key: string]: unknown;
+}
+
+interface ReadableBackupFile {
+  name?: string;
+  size?: number;
+  stream?: () => ReadableStream<Uint8Array>;
+  text?: () => Promise<unknown>;
+}
+
+type VerifiedStreamEntry =
+  | { type: 'version'; rawRecord: StagedBackupEntry; version: GenerationVersionRecord }
+  | { type: 'review'; rawRecord: StagedBackupEntry; proposal: GenerationReviewProposal }
+  | { type: 'record'; source: KnowledgeBackupSource; record: StagedBackupEntry }
+  | StreamBackupComplete;
+
+type RestoreSources = readonly string[];
+
+interface RestoreStreamOptions {
+  batchSize?: number;
+  replaceSources?: RestoreSources;
+  retainCount?: number;
+  reason?: string;
+}
+
+interface CommitStagedRestoreOptions {
+  replaceSources?: RestoreSources;
+  retainCount?: number;
+}
+
+interface RestoreJournal {
+  restoreId?: string;
+  state?: string;
+  records?: number;
+  startedAt?: string;
+  generationId?: string;
+  createdAt?: string;
+  reason?: string;
+  [key: string]: unknown;
+}
+
+function requireBackupSqliteDb(): Promise<SqliteDatabase> {
+  return requireSqliteKnowledgeDb('Kho kiến thức SQLite không khả dụng trên trình duyệt này.');
+}
+
+/**
+ * Remote-store dispatch for knowledgeBackup RPCs. Returns a pending promise
+ * when the store lives in the dedicated worker, or null when the caller must
+ * run the local SQLite path.
+ */
+function invokeBackup(fn: string, args: unknown[]): Promise<never> | null {
+  return isRemoteKnowledgeStore()
+    ? remoteKnowledgeInvoke(fn, args, 'knowledgeBackup')
+    : null;
+}
+
+type StagedRestoreResult = {
+  restoreId: string;
+  records: number;
+  chunks: number;
+  rootChecksum?: string;
+  state: 'staged';
+};
+
+type BundledKnowledgeData = typeof import('../data/demi-knowledge.json');
+
+type BackupRecord = Record<string, unknown> & { source?: unknown };
+
+interface FullBackupData {
+  storage: Record<string, unknown>;
+  bundledKnowledge: Record<string, unknown> & { qaData: BackupRecord[] };
+  knowledgeHistory: { versions: unknown[]; reviews: unknown[] };
+  [key: string]: unknown;
+}
+
+interface BackupSummary {
+  schemaVersion: unknown;
+  original: number;
+  learned: number;
+  unknown: number;
+  chat: number;
+  versions: number;
+  reviews: number;
+}
+
+export type PendingBackup =
+  | { kind: 'full-backup'; fileName: string; backup: FullBackupData; summary: BackupSummary; signature?: string }
+  | { kind: 'streaming-backup'; fileName: string; staged: StagedRestoreResult };
+
+type FullBackupPending = Extract<PendingBackup, { kind: 'full-backup' }>;
+type StreamingBackupPending = Extract<PendingBackup, { kind: 'streaming-backup' }>;
+
+export interface BackupNotice {
+  type?: string;
+  title?: string;
+  message?: string;
+  warnings?: string[];
+  [key: string]: unknown;
+}
+
+export type BackupProgressState = (BackupProgressInfo & { active?: boolean }) | null;
+
+interface BackupManagementOptions {
+  knowledgeData: unknown;
+  setKnowledgeSnapshot(snapshot: { data: BundledKnowledgeData; signature: string }): void;
+  setMessages(messages: unknown): void;
+  refreshAfterFullRestore(): unknown;
+  refreshLearnedKnowledge(): unknown;
+  refreshReviewProposals(): unknown;
+  clearExportReview(): unknown;
+  appendBotReply(text: string): unknown;
+  setBackupProgress?(progress: BackupProgressState): void;
+  setBackupNotice?(notice: BackupNotice | null): void;
+  setPendingBackupConfirm?(pending: PendingBackup | null): void;
+  setShowLearningManager?(open: boolean): void;
+}
+
+interface SaveFilePickerType {
+  description?: string;
+  accept: Record<string, readonly string[]>;
+}
+
+interface SaveFilePickerOptions {
+  suggestedName?: string;
+  types?: SaveFilePickerType[];
+}
+
+interface SaveFilePickerHandle {
+  createWritable: () => Promise<WritableStream>;
+}
+
+interface BackupFileLike {
+  name: string;
+  size: number;
+  stream?: () => ReadableStream<Uint8Array>;
+  text: () => Promise<unknown>;
+}
+
+interface BackupImportEvent {
+  currentTarget: {
+    files?: ArrayLike<BackupFileLike> | null;
+    value: string;
+  };
+}
+
+
+function validateStreamBackupHeader(item: Record<string, unknown>): StreamBackupHeader {
+  const version = item.version;
+  const sources = item.sources;
+  if (item.type !== 'header' || item.format !== KNOWLEDGE_BACKUP_FORMAT ||
+    typeof version !== 'number' || ![1, KNOWLEDGE_BACKUP_VERSION].includes(version) ||
+    !Array.isArray(sources) ||
+    KNOWLEDGE_SOURCES.some((source) => !sources.includes(source))) {
+    throw new Error('Định dạng hoặc phiên bản backup không được hỗ trợ.');
+  }
+  if (version === KNOWLEDGE_BACKUP_VERSION && item.includesHistory !== true) {
+    throw new Error('Backup streaming thiếu lịch sử phiên bản và rà soát.');
+  }
+  return item as unknown as StreamBackupHeader;
+}
+
+function line(value: unknown) {
+  return new TextEncoder().encode(`${JSON.stringify(value)}\n`);
+}
+
+async function* backupLines({
+  chunkSize = KNOWLEDGE_BACKUP_CHUNK_SIZE,
+  onProgress,
+}: {
+  chunkSize?: number;
+  onProgress?: BackupProgressCallback;
+} = {}) {
+  if (!Number.isInteger(chunkSize) || chunkSize < 1 || chunkSize > 1000) {
+    throw new RangeError('chunkSize phải nằm trong khoảng 1–1.000.');
+  }
+
+  const initialCutover = await getGenerationCutoverConfig().catch(() => null);
+  const initialActiveId = initialCutover?.activeGenerationId;
+  let pinnedGenerationId: string | null = typeof initialActiveId === 'string' ? initialActiveId : null;
+  let pinnedPointerRevision: number | null = null;
+  const assertSameSnapshot = (page: SnapshotPageInfo) => {
+    if (pinnedGenerationId === null && page?.generationId) {
+      pinnedGenerationId = page.generationId;
+    }
+    if (pinnedPointerRevision === null && page?.pointerRevision != null) {
+      pinnedPointerRevision = page.pointerRevision;
+    }
+  };
+  const pinOptions = () => (pinnedGenerationId
+    ? { expectedGenerationId: pinnedGenerationId, expectedPointerRevision: pinnedPointerRevision }
+    : {});
+
+  yield line({
+    type: 'header',
+    format: KNOWLEDGE_BACKUP_FORMAT,
+    version: KNOWLEDGE_BACKUP_VERSION,
+    createdAt: new Date().toISOString(),
+    chunkSize,
+    sources: KNOWLEDGE_SOURCES,
+    includesHistory: true,
+  });
+
+  let chunkIndex = 0;
+  let totalRecords = 0;
+  let chain = '0'.repeat(64);
+  let batch: unknown[] = [];
+
+  const emitChunk = async function* (records: unknown[]) {
+    const payload = JSON.stringify(records);
+    const checksum = await sha256Hex(payload, BACKUP_CRYPTO_ERROR);
+    chain = await sha256Hex(`${chain}:${chunkIndex}:${checksum}`, BACKUP_CRYPTO_ERROR);
+    yield line({ type: 'chunk', index: chunkIndex, count: records.length, checksum, chain, records });
+    chunkIndex += 1;
+    totalRecords += records.length;
+    onProgress?.({ stage: 'export', processed: totalRecords, chunks: chunkIndex });
+  };
+
+  const iterateExportEntries = async function* () {
+    for (const source of KNOWLEDGE_SOURCES) {
+      let afterId = null;
+      while (true) {
+        const page = await getKnowledgePage({ source, afterId, limit: 200, ...pinOptions() });
+        assertSameSnapshot(page);
+        for (const record of page.records) yield record;
+        if (!page.hasMore) break;
+        afterId = page.nextCursor;
+      }
+    }
+    let versionCursor: string[] | null = null;
+    while (true) {
+      const page = await getKnowledgeVersionPage({ afterKey: versionCursor, limit: 1000, ...pinOptions() });
+      assertSameSnapshot(page);
+      for (const version of page.records) {
+        yield {
+          backupType: 'knowledge-version',
+          source: 'version',
+          id: JSON.stringify([version.source, version.recordId, version.versionId]),
+          version,
+        };
+      }
+      if (!page.hasMore) break;
+      versionCursor = page.nextCursor;
+    }
+
+    let reviewCursor: string | null = null;
+    while (true) {
+      const page = await getKnowledgeReviewPage({ afterId: reviewCursor, limit: 1000, ...pinOptions() });
+      assertSameSnapshot(page);
+      for (const proposal of page.records) {
+        yield {
+          backupType: 'knowledge-review',
+          source: 'review',
+          id: proposal.proposalId,
+          proposal,
+        };
+      }
+      if (!page.hasMore) break;
+      reviewCursor = page.nextCursor;
+    }
+  };
+
+  for await (const entry of iterateExportEntries()) {
+    batch.push(entry);
+    if (batch.length >= chunkSize) {
+      yield* emitChunk(batch);
+      batch = [];
+    }
+  }
+  if (batch.length) yield* emitChunk(batch);
+  yield line({ type: 'end', chunks: chunkIndex, records: totalRecords, rootChecksum: chain });
+}
+
+export function createKnowledgeBackupStream(options: {
+  chunkSize?: number;
+  onProgress?: BackupProgressCallback;
+}) {
+  if (isRemoteKnowledgeStore()) {
+    // ReadableStream cannot cross postMessage; the transport rebuilds a
+    // pull-based stream backed by the worker's export generator.
+    return remoteKnowledgeOpenStream('createKnowledgeBackupStream', [options], 'knowledgeBackup');
+  }
+  const iterator = backupLines(options);
+  return new ReadableStream({
+    async pull(controller) {
+      try {
+        const next = await iterator.next();
+        if (next.done) controller.close();
+        else controller.enqueue(next.value);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    async cancel() {
+      await iterator.return?.();
+    },
+  });
+}
+
+/** @returns {Promise<never>} */
+async function discardAfterRestoreFailure(restoreId: string, originalError: unknown): Promise<never> {
+  try {
+    await discardStagedKnowledgeRestore(restoreId);
+  } catch (cleanupError) {
+    const originalMessage = formatErrorMessage(originalError, String(originalError));
+    const cleanupMessage = formatErrorMessage(cleanupError, String(cleanupError));
+    throw new Error(
+      `Khôi phục thất bại (${originalMessage}) và không thể dọn staging (${cleanupMessage}).`,
+      { cause: cleanupError }
+    );
+  }
+  throw originalError;
+}
+
+async function putStagedBatch(db: SqliteDatabase, restoreId: string, records: StagedBackupEntry[]) {
+  sqliteStageRestoreBatch(db, restoreId, records);
+}
+
+async function* readLines(file: ReadableBackupFile) {
+  if (file?.stream && typeof file.stream === 'function') {
+    const reader = file.stream().getReader();
+    const decoder = new TextDecoder();
+    let pending = '';
+    let finished = false;
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        pending += decoder.decode(value || new Uint8Array(), { stream: !done });
+        let newline;
+        while ((newline = pending.indexOf('\n')) >= 0) {
+          const current = pending.slice(0, newline);
+          pending = pending.slice(newline + 1);
+          if (current.trim()) yield current;
+        }
+        if (done) {
+          finished = true;
+          break;
+        }
+      }
+      if (pending.trim()) yield pending;
+    } finally {
+      if (!finished) {
+        await reader.cancel?.().catch(() => {});
+      }
+      reader.releaseLock();
+    }
+    return;
+  }
+  if (typeof file?.text === 'function') {
+    // Compatibility fallback for environments without File.stream().
+    const text = await file.text();
+    if (typeof text !== 'string') {
+      throw new TypeError('Tệp backup không trả về nội dung văn bản.');
+    }
+    for (const entry of text.split(/\r?\n/)) if (entry.trim()) yield entry;
+    return;
+  }
+  throw new TypeError('Tệp backup không hỗ trợ đọc dạng stream.');
+}
+
+async function* iterateVerifiedStreamRecords(
+  file: ReadableBackupFile,
+  { allowedSources = KNOWLEDGE_SOURCES }: { allowedSources?: readonly string[] } = {},
+): AsyncGenerator<VerifiedStreamEntry> {
+  if (file?.size != null && file.size <= 0) {
+    throw new Error('Tệp backup streaming rỗng hoặc không có dữ liệu.');
+  }
+
+  let header: StreamBackupHeader | null = null;
+  let end: StreamBackupEnd | null = null;
+  let chunkIndex = 0;
+  let totalItems = 0;
+  let chain = '0'.repeat(64);
+  let sawAnyLine = false;
+
+  for await (const rawLine of readLines(file)) {
+    sawAnyLine = true;
+    let item: Record<string, unknown>;
+    try { item = JSON.parse(rawLine) as Record<string, unknown>; }
+    catch { throw new Error('Backup chứa dòng JSON không hợp lệ.'); }
+
+    if (!header) {
+      header = validateStreamBackupHeader(item);
+      continue;
+    }
+
+    if (item.type === 'chunk') {
+      const chunkIndexValue = item.index;
+      const chunkCount = item.count;
+      const chunkRecords = item.records;
+      if (end || chunkIndexValue !== chunkIndex || !Array.isArray(chunkRecords) ||
+        chunkCount !== chunkRecords.length || chunkRecords.length < 1 ||
+        chunkRecords.length > 1000) {
+        throw new Error('Cấu trúc chunk backup không hợp lệ.');
+      }
+      const records = chunkRecords as unknown[];
+      const payload = JSON.stringify(records);
+      const checksum = await sha256Hex(payload, BACKUP_CRYPTO_ERROR);
+      if (checksum !== item.checksum) throw new Error(`Checksum chunk ${chunkIndex} không khớp.`);
+      chain = await sha256Hex(`${chain}:${chunkIndex}:${checksum}`, BACKUP_CRYPTO_ERROR);
+      if (chain !== item.chain) throw new Error(`Chuỗi checksum chunk ${chunkIndex} không khớp.`);
+
+      for (const rawValue of records) {
+        totalItems += 1;
+        const rawRecord = asUnknownRecord(rawValue);
+        if (!rawRecord) throw new Error('Backup chứa bản ghi không hợp lệ.');
+        if (rawRecord.backupType === 'knowledge-version' && header.version >= 2) {
+          const version = rawRecord.version as GenerationVersionRecord;
+          if (rawRecord.source !== 'version' || !isValidVersionRecord(version) ||
+            rawRecord.id !== JSON.stringify([version.source, version.recordId, version.versionId])) {
+            throw new Error('Backup chứa phiên bản kiến thức không hợp lệ.');
+          }
+          yield { type: 'version', rawRecord: rawRecord as StagedBackupEntry, version };
+        } else if (rawRecord.backupType === 'knowledge-review' && header.version >= 2) {
+          const proposal = rawRecord.proposal as GenerationReviewProposal;
+          if (rawRecord.source !== 'review' || !isValidReviewProposal(proposal) ||
+            rawRecord.id !== proposal.proposalId) {
+            throw new Error('Backup chứa đề xuất rà soát không hợp lệ.');
+          }
+          yield { type: 'review', rawRecord: rawRecord as StagedBackupEntry, proposal };
+        } else {
+          const source = rawRecord.source;
+          if (typeof source !== 'string' || !KNOWLEDGE_SOURCES.includes(source as KnowledgeBackupSource)) {
+            throw new Error('Backup chứa nguồn kiến thức không hợp lệ.');
+          }
+          if (!allowedSources.includes(source)) {
+            throw new Error(`Backup chứa nguồn "${source}" không nằm trong danh sách thay thế.`);
+          }
+          yield {
+            type: 'record',
+            source: source as KnowledgeBackupSource,
+            record: normalizeKnowledgeRecord(rawRecord, source) as StagedBackupEntry,
+          };
+        }
+      }
+      chunkIndex += 1;
+      continue;
+    }
+
+    if (item.type === 'end') {
+      if (end) throw new Error('Backup chứa nhiều manifest kết thúc.');
+      end = item as unknown as StreamBackupEnd;
+      continue;
+    }
+    throw new Error('Backup chứa loại dòng không được hỗ trợ.');
+  }
+
+  if (!sawAnyLine) {
+    throw new Error('Tệp backup streaming rỗng hoặc không có dữ liệu.');
+  }
+  if (!header || !end || end.chunks !== chunkIndex || end.records !== totalItems ||
+    end.rootChecksum !== chain) {
+    throw new Error('Manifest cuối backup không khớp; dữ liệu có thể bị thiếu hoặc bị sửa đổi.');
+  }
+
+  yield {
+    type: 'complete',
+    version: header.version,
+    chunks: chunkIndex,
+    records: totalItems,
+    rootChecksum: chain,
+  };
+}
+
+async function startStagedRestore(db: SqliteDatabase, restoreId: string) {
+  sqliteSetMetadataValue(db, `restore:${restoreId}`, {
+    restoreId,
+    state: 'receiving',
+    startedAt: new Date().toISOString(),
+  });
+}
+
+async function finalizeStagedRestore(
+  db: SqliteDatabase,
+  restoreId: string,
+  totalRecords: number,
+  metadataValue: Record<string, unknown>,
+) {
+  const stagedCount = sqliteCountStagedRestore(db, restoreId);
+  if (stagedCount !== totalRecords) {
+    throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.');
+  }
+  sqliteSetMetadataValue(db, `restore:${restoreId}`, {
+    restoreId,
+    state: 'staged',
+    records: totalRecords,
+    ...metadataValue,
+  });
+}
+
+/**
+ * @returns {Promise<{ restoreId: string, records: number, chunks: number, rootChecksum: string, state: 'staged' }>}
+ */
+export async function stageKnowledgeRestore(file: ReadableBackupFile, {
+  batchSize = 250,
+  onProgress,
+}: {
+  batchSize?: number;
+  onProgress?: BackupProgressCallback;
+} = {}): Promise<StagedRestoreResult> {
+  const remote = invokeBackup('stageKnowledgeRestore', [file, { batchSize, onProgress }]);
+  if (remote) return remote;
+  validateBatchSize(batchSize, { min: 1, max: 1000 });
+  const db = await requireBackupSqliteDb();
+  const restoreId = createUniqueId('restore');
+  let totalRecords = 0;
+  let staged: StagedBackupEntry[] = [];
+  let summary: StreamBackupComplete | null = null;
+  let currentChunk = 0;
+
+  await startStagedRestore(db, restoreId);
+  onProgress?.({ stage: 'verify', processed: 0, total: 0, chunks: 0 });
+
+  try {
+    for await (const entry of iterateVerifiedStreamRecords(file)) {
+      if (entry.type === 'complete') {
+        summary = entry;
+        break;
+      }
+      staged.push(entry.type === 'record' ? entry.record : entry.rawRecord);
+      if (staged.length >= batchSize) {
+        await putStagedBatch(db, restoreId, staged);
+        totalRecords += staged.length;
+        currentChunk += 1;
+        staged = [];
+        onProgress?.({ stage: 'stage', processed: totalRecords, total: 0, chunks: currentChunk });
+      }
+    }
+    if (staged.length) {
+      await putStagedBatch(db, restoreId, staged);
+      totalRecords += staged.length;
+      staged = [];
+      onProgress?.({ stage: 'stage', processed: totalRecords, total: totalRecords, chunks: currentChunk });
+    }
+    if (!summary) {
+      throw new Error('Backup streaming thiếu manifest kết thúc.');
+    }
+
+    await finalizeStagedRestore(db, restoreId, totalRecords, {
+      version: summary.version,
+      chunks: summary.chunks,
+      rootChecksum: summary.rootChecksum,
+    });
+    return {
+      restoreId,
+      records: totalRecords,
+      chunks: summary.chunks,
+      rootChecksum: summary.rootChecksum,
+      state: 'staged',
+    };
+  } catch (error) {
+    return discardAfterRestoreFailure(restoreId, error);
+  }
+}
+
+/**
+ * @param {{ records: Record<string, unknown>[], history?: { versions?: Record<string, unknown>[], reviews?: Record<string, unknown>[] } }} snapshot
+ * @param {{ batchSize?: number, onProgress?: (progress: { stage: string, processed: number, total: number }) => void }} [options]
+ * @returns {Promise<{ restoreId: string, records: number, chunks: number, state: 'staged' }>}
+ */
+export async function stageKnowledgeRecordsRestore({
+  records,
+  history = {},
+}: {
+  records: unknown[];
+  history?: { versions?: unknown[]; reviews?: unknown[] };
+}, {
+  batchSize = 250,
+  onProgress,
+}: {
+  batchSize?: number;
+  onProgress?: BackupProgressCallback;
+} = {}): Promise<StagedRestoreResult> {
+  const remote = invokeBackup('stageKnowledgeRecordsRestore', [
+    { records, history },
+    { batchSize, onProgress },
+  ]);
+  if (remote) return remote;
+  if (!Array.isArray(records) || !Number.isInteger(batchSize) ||
+    batchSize < 1 || batchSize > 1000) {
+    throw new TypeError('Dữ liệu hoặc batchSize khôi phục không hợp lệ.');
+  }
+  const versions = history.versions ?? [];
+  const reviews = history.reviews ?? [];
+  if (!Array.isArray(versions) || !versions.every(isValidVersionRecord) ||
+    !Array.isArray(reviews) || !reviews.every(isValidReviewProposal)) {
+    throw new TypeError('Lịch sử kiến thức trong backup không hợp lệ.');
+  }
+
+  const versionRecords = versions as GenerationVersionRecord[];
+  const reviewRecords = reviews as GenerationReviewProposal[];
+  const expectedTotal = records.length + versionRecords.length + reviewRecords.length;
+  const db = await requireBackupSqliteDb();
+  const restoreId = createUniqueId('restore');
+  await startStagedRestore(db, restoreId);
+  onProgress?.({ stage: 'stage', processed: 0, total: expectedTotal });
+
+  let totalRecords = 0;
+  let batch: StagedBackupEntry[] = [];
+  const stage = async (record: StagedBackupEntry) => {
+    batch.push(record);
+    if (batch.length < batchSize) return;
+    await putStagedBatch(db, restoreId, batch);
+    totalRecords += batch.length;
+    batch = [];
+    onProgress?.({ stage: 'stage', processed: totalRecords, total: expectedTotal });
+  };
+
+  try {
+    for (const rawRecord of records) {
+      const candidate = asUnknownRecord(rawRecord);
+      const source = candidate?.source;
+      if (!candidate || typeof source !== 'string' || !KNOWLEDGE_SOURCES.includes(source as KnowledgeBackupSource)) {
+        throw new Error('Backup chứa nguồn kiến thức không hợp lệ.');
+      }
+      await stage(normalizeKnowledgeRecord(candidate, source) as StagedBackupEntry);
+    }
+    for (const version of versionRecords) {
+      await stage({
+        source: 'version',
+        id: JSON.stringify([version.source, version.recordId, version.versionId]),
+        backupType: 'knowledge-version',
+        version,
+      });
+    }
+    for (const proposal of reviewRecords) {
+      await stage({
+        source: 'review',
+        id: proposal.proposalId,
+        backupType: 'knowledge-review',
+        proposal,
+      });
+    }
+    if (batch.length) {
+      await putStagedBatch(db, restoreId, batch);
+      totalRecords += batch.length;
+      batch = [];
+    }
+
+    const chunks = Math.ceil(totalRecords / batchSize);
+    await finalizeStagedRestore(db, restoreId, totalRecords, { chunks });
+    return {
+      restoreId,
+      records: totalRecords,
+      chunks,
+      state: 'staged',
+    };
+  } catch (error) {
+    return discardAfterRestoreFailure(restoreId, error);
+  }
+}
+
+function deleteStagedRestoreRows(db: SqliteDatabase, restoreId: string) {
+  return sqliteDeleteStagedRestoreRows(db, restoreId);
+}
+
+function cleanupCommittedRestore(db: SqliteDatabase, restoreId: string) {
+  deleteStagedRestoreRows(db, restoreId);
+  sqliteDeleteMetadataValue(db, 'restore:cleanup:' + restoreId);
+}
+
+export async function discardStagedKnowledgeRestore(restoreId: string) {
+  const remote = invokeBackup('discardStagedKnowledgeRestore', [restoreId]);
+  if (remote) return remote;
+  if (typeof restoreId !== 'string' || !restoreId.startsWith('restore-')) return false;
+  const db = await requireBackupSqliteDb();
+  deleteStagedRestoreRows(db, restoreId);
+  sqliteDeleteMetadataValue(db, 'restore:' + restoreId);
+  return true;
+}
+
+async function preserveUnreplacedSourcesAndLocalHistory({
+  db,
+  targetGenerationId,
+  replaceSources,
+  sourceCounts,
+  pinnedGenerationId,
+}: {
+  db: SqliteDatabase;
+  targetGenerationId: string;
+  replaceSources: RestoreSources;
+  sourceCounts: Record<string, number>;
+  pinnedGenerationId: string | null;
+}) {
+  if (!pinnedGenerationId) {
+    return { preservedRecords: 0, preservedVersions: 0, preservedReviews: 0 };
+  }
+
+  let preservedRecords = 0;
+  for (const source of KNOWLEDGE_SOURCES) {
+    if (replaceSources.includes(source)) continue;
+    let afterId: string | null = null;
+    while (true) {
+      const page = sqliteGetPage(db, pinnedGenerationId, {
+        source,
+        afterId,
+        limit: 200,
+        approvedOnly: false,
+      });
+      if (page.records.length) {
+        const res = await sqlitePutRecordsToGeneration(db, targetGenerationId, page.records, {
+          source,
+          conflictPolicy: 'skip',
+          batchSize: Math.max(200, page.records.length),
+          prenormalized: true,
+        });
+        preservedRecords += res.written;
+        sourceCounts[source] = (sourceCounts[source] || 0) + res.written;
+      }
+      if (!page.hasMore) break;
+      afterId = page.nextCursor;
+    }
+  }
+
+  let preservedVersions = 0;
+  let afterKey: string[] | null = null;
+  while (true) {
+    const page = sqliteGetVersionPage(db, pinnedGenerationId, { afterKey, limit: 500 });
+    if (page.records.length) {
+      const res = sqlitePutVersionsToGeneration(db, targetGenerationId, page.records, { ignoreConflicts: true });
+      preservedVersions += res.written;
+    }
+    if (!page.hasMore) break;
+    afterKey = page.nextCursor;
+  }
+
+  let preservedReviews = 0;
+  let afterReviewId: string | null = null;
+  while (true) {
+    const page = sqliteGetReviewPage(db, pinnedGenerationId, { afterId: afterReviewId, limit: 500 });
+    if (page.records.length) {
+      const res = sqlitePutReviewProposalsToGeneration(db, targetGenerationId, page.records, { ignoreConflicts: true });
+      preservedReviews += res.written;
+    }
+    if (!page.hasMore) break;
+    afterReviewId = page.nextCursor;
+  }
+
+  return { preservedRecords, preservedVersions, preservedReviews };
+}
+
+/**
+ * Streaming restore directly into an isolated `'building'` generation without
+ * staging double-copies or blocking active reads/writes until atomic pointer switch.
+ *
+ * @param {Blob | File} file
+ * @param {{
+ *   batchSize?: number,
+ *   replaceSources?: ('bundled' | 'custom' | 'learned' | 'pack')[],
+ *   retainCount?: number,
+ *   reason?: string,
+ * }} [options]
+ */
+export async function restoreKnowledgeStreamToGeneration(file: ReadableBackupFile, {
+  batchSize = 250,
+  replaceSources = KNOWLEDGE_SOURCES,
+  retainCount = 1,
+  reason = 'streaming-restore',
+}: RestoreStreamOptions = {}) {
+  const remote = invokeBackup('restoreKnowledgeStreamToGeneration', [
+    file,
+    { batchSize, replaceSources, retainCount, reason },
+  ]);
+  if (remote) return remote;
+  validateBatchSize(batchSize, { min: 1, max: 1000 });
+  validateReplaceSources(replaceSources);
+  if (!Number.isInteger(retainCount) || retainCount < 0 || retainCount > 10) {
+    throw new RangeError('retainCount phải nằm trong khoảng 0–10.');
+  }
+
+  if (file?.size != null && file.size > 0) {
+    await checkStorageQuotaForBytes(file.size * 2, { safetyFactor: 1.0 });
+  }
+
+  const db = await requireBackupSqliteDb();
+  const currentCutover = sqliteReadCutoverConfig(db);
+  const currentPointer = sqliteReadActivePointer(db);
+  const pinnedGenerationId = currentCutover?.mode === 'generation' ? (currentPointer?.generationId || null) : null;
+
+  const generationId = createUniqueId('gen-restore');
+  sqliteCreateBuildingGeneration(db, {
+    generationId,
+    parentGenerationId: pinnedGenerationId,
+    reason,
+  });
+
+  let recordBatch: StagedBackupEntry[] = [];
+  let versionBatch: GenerationVersionRecord[] = [];
+  let reviewBatch: GenerationReviewProposal[] = [];
+  let summary: StreamBackupComplete | null = null;
+  let expectedRecordCount = 0;
+  let expectedVersionCount = 0;
+  let expectedReviewCount = 0;
+  const expectedSourceCounts = Object.fromEntries(KNOWLEDGE_SOURCES.map((source) => [source, 0]));
+
+  const flushBatches = async () => {
+    if (recordBatch.length) {
+      const currentBatch = recordBatch;
+      recordBatch = [];
+      const res = await sqlitePutRecordsToGeneration(db, generationId, currentBatch, {
+        conflictPolicy: 'skip',
+        respectVerified: false,
+        batchSize: Math.max(batchSize, currentBatch.length),
+      });
+      if (res.skipped > 0) {
+        throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.');
+      }
+      expectedRecordCount += res.written;
+    }
+    if (versionBatch.length) {
+      const currentBatch = versionBatch;
+      versionBatch = [];
+      const res = sqlitePutVersionsToGeneration(db, generationId, currentBatch);
+      if (res.skipped > 0) {
+        throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.');
+      }
+      expectedVersionCount += res.written;
+    }
+    if (reviewBatch.length) {
+      const currentBatch = reviewBatch;
+      reviewBatch = [];
+      const res = sqlitePutReviewProposalsToGeneration(db, generationId, currentBatch);
+      if (res.skipped > 0) {
+        throw new Error('Backup chứa bản ghi hoặc lịch sử bị trùng.');
+      }
+      expectedReviewCount += res.written;
+    }
+  };
+
+  try {
+    for await (const entry of iterateVerifiedStreamRecords(file, { allowedSources: replaceSources })) {
+      if (entry.type === 'complete') {
+        summary = entry;
+        break;
+      }
+      if (entry.type === 'version') {
+        versionBatch.push(entry.version);
+      } else if (entry.type === 'review') {
+        reviewBatch.push(entry.proposal);
+      } else {
+        expectedSourceCounts[entry.source] += 1;
+        recordBatch.push(entry.record);
+      }
+      if (recordBatch.length + versionBatch.length + reviewBatch.length >= batchSize) {
+        await flushBatches();
+      }
+    }
+
+    if (!summary) {
+      throw new Error('Backup streaming không có manifest kết thúc.');
+    }
+    await flushBatches();
+
+    const preserved = await preserveUnreplacedSourcesAndLocalHistory({
+      db,
+      targetGenerationId: generationId,
+      replaceSources,
+      sourceCounts: expectedSourceCounts,
+      pinnedGenerationId,
+    });
+    expectedRecordCount += preserved.preservedRecords;
+    expectedVersionCount += preserved.preservedVersions;
+    expectedReviewCount += preserved.preservedReviews;
+
+    const ready = await sqliteMarkGenerationReady(db, generationId, {
+      expectedRecordCount,
+      expectedVersionCount,
+      expectedReviewCount,
+      sourceCounts: expectedSourceCounts,
+    });
+
+    const completedAt = new Date().toISOString();
+    const pointer = sqliteActivateGeneration(db, generationId, {
+      activatedAt: completedAt,
+      cutover: { reason },
+      checkWriteBarrier: true,
+      extraMetadataPuts: [{
+        key: 'restore:last-success',
+        value: {
+          restoreId: generationId,
+          generationId,
+          records: summary.records,
+          generationRecords: ready.recordCount,
+          completedAt,
+        },
+      }],
+    });
+
+    try {
+      sqliteCleanupOldGenerations(db, { retainCount });
+    } catch {
+      // Retention sweep failures do not roll back an already-activated generation.
+    }
+
+    return {
+      committed: true,
+      generationId,
+      pointerRevision: pointer.revision,
+      records: ready.recordCount,
+      versionCount: ready.versionCount,
+      reviewCount: ready.reviewCount,
+      chunks: summary.chunks,
+      rootChecksum: summary.rootChecksum,
+    };
+  } catch (error) {
+    try {
+      sqliteDeleteGenerationById(db, generationId);
+    } catch {
+      // Best-effort cleanup of the failed building generation.
+    }
+    throw error;
+  }
+}
+
+async function commitStagedRestoreToGeneration(db: SqliteDatabase, restoreId: string, {
+  replaceSources = KNOWLEDGE_SOURCES,
+  retainCount = 1,
+}: CommitStagedRestoreOptions = {}) {
+  const currentCutover = sqliteReadCutoverConfig(db);
+  const currentPointer = sqliteReadActivePointer(db);
+  const pinnedGenerationId = currentCutover?.mode === 'generation' ? (currentPointer?.generationId || null) : null;
+
+  const journal = sqliteGetMetadataValue(db, `restore:${restoreId}`) as RestoreJournal | null | undefined;
+  if (!journal || journal.state !== 'staged') {
+    throw new Error('Phiên khôi phục staging không hợp lệ hoặc chưa sẵn sàng.');
+  }
+  const stagedCount = sqliteCountStagedRestore(db, restoreId);
+  if (stagedCount !== journal.records) {
+    throw new Error('Số lượng bản ghi trong staging không khớp với manifest.');
+  }
+
+  const generationId = createUniqueId('gen-staged');
+  sqliteCreateBuildingGeneration(db, {
+    generationId,
+    parentGenerationId: pinnedGenerationId,
+    reason: 'staged-restore',
+  });
+
+  let expectedRecordCount = 0;
+  let expectedVersionCount = 0;
+  let expectedReviewCount = 0;
+  const expectedSourceCounts = Object.fromEntries(KNOWLEDGE_SOURCES.map((source) => [source, 0]));
+
+  try {
+    let after: { source: string; id: string } | null = null;
+    while (true) {
+      const rows = sqliteReadStagedRestorePage(db, restoreId, after, 500);
+      if (!rows.length) break;
+
+      const records: StagedBackupEntry[] = [];
+      const versions: GenerationVersionRecord[] = [];
+      const reviews: GenerationReviewProposal[] = [];
+      for (const row of rows) {
+        const stagedRecord = row.record;
+        if (stagedRecord.backupType === 'knowledge-version') {
+          versions.push(stagedRecord.version as GenerationVersionRecord);
+        } else if (stagedRecord.backupType === 'knowledge-review') {
+          reviews.push(stagedRecord.proposal as GenerationReviewProposal);
+        } else {
+          const stagedSource = stagedRecord.source;
+          if (typeof stagedSource !== 'string' || !replaceSources.includes(stagedSource)) {
+            throw new Error(`Staging chứa nguồn "${String(stagedSource)}" không nằm trong danh sách thay thế.`);
+          }
+          expectedSourceCounts[stagedSource] += 1;
+          records.push(stagedRecord as StagedBackupEntry);
+        }
+      }
+
+      if (records.length) {
+        const res = await sqlitePutRecordsToGeneration(db, generationId, records, {
+          conflictPolicy: 'skip',
+          respectVerified: false,
+          batchSize: Math.max(250, records.length),
+        });
+        if (res.skipped > 0) throw new Error('Staging chứa bản ghi bị trùng.');
+        expectedRecordCount += res.written;
+      }
+      if (versions.length) {
+        const res = sqlitePutVersionsToGeneration(db, generationId, versions);
+        if (res.skipped > 0) throw new Error('Staging chứa phiên bản bị trùng.');
+        expectedVersionCount += res.written;
+      }
+      if (reviews.length) {
+        const res = sqlitePutReviewProposalsToGeneration(db, generationId, reviews);
+        if (res.skipped > 0) throw new Error('Staging chứa đề xuất rà soát bị trùng.');
+        expectedReviewCount += res.written;
+      }
+
+      const last = rows[rows.length - 1];
+      after = { source: last.source, id: last.id };
+    }
+
+    const preserved = await preserveUnreplacedSourcesAndLocalHistory({
+      db,
+      targetGenerationId: generationId,
+      replaceSources,
+      sourceCounts: expectedSourceCounts,
+      pinnedGenerationId,
+    });
+    expectedRecordCount += preserved.preservedRecords;
+    expectedVersionCount += preserved.preservedVersions;
+    expectedReviewCount += preserved.preservedReviews;
+
+    const ready = await sqliteMarkGenerationReady(db, generationId, {
+      expectedRecordCount,
+      expectedVersionCount,
+      expectedReviewCount,
+      sourceCounts: expectedSourceCounts,
+    });
+    const completedAt = new Date().toISOString();
+    const pointer = sqliteActivateGeneration(db, generationId, {
+      activatedAt: completedAt,
+      cutover: { reason: 'staged-restore' },
+      checkWriteBarrier: true,
+      extraMetadataPuts: [
+        {
+          key: 'restore:last-success',
+          value: { restoreId, generationId, records: journal.records, completedAt },
+        },
+        {
+          key: `restore:cleanup:${restoreId}`,
+          value: { restoreId, state: 'cleanup', completedAt },
+        },
+      ],
+      deleteMetadataKeys: [`restore:${restoreId}`],
+    });
+
+    try {
+      cleanupCommittedRestore(db, restoreId);
+    } catch {
+      // Staged-row cleanup failures do not roll back an activated generation.
+    }
+    try {
+      sqliteCleanupOldGenerations(db, { retainCount });
+    } catch {
+      // Retention sweep failures do not roll back an already-activated generation.
+    }
+    return {
+      restoreId,
+      committed: true,
+      generationId,
+      previousGenerationId: pinnedGenerationId,
+      pointerRevision: pointer.revision,
+      records: ready.recordCount,
+    };
+  } catch (error) {
+    try {
+      sqliteDeleteGenerationById(db, generationId);
+    } catch {
+      // Best-effort cleanup of the failed building generation.
+    }
+    throw error;
+  }
+}
+
+/**
+ * @param {string} restoreId
+ * @param {{ replaceSources?: ('bundled' | 'custom' | 'learned' | 'pack')[], retainCount?: number }} [options]
+ */
+export async function commitStagedKnowledgeRestore(restoreId: string, {
+  replaceSources = KNOWLEDGE_SOURCES,
+  retainCount = 1,
+}: CommitStagedRestoreOptions = {}) {
+  const remote = invokeBackup('commitStagedKnowledgeRestore', [
+    restoreId,
+    { replaceSources, retainCount },
+  ]);
+  if (remote) return remote;
+  if (typeof restoreId !== 'string' || !restoreId.startsWith('restore-')) {
+    throw new TypeError('Mã phiên khôi phục không hợp lệ.');
+  }
+  validateReplaceSources(replaceSources);
+  const db = await requireBackupSqliteDb();
+  sqliteAssertWriteBarrierClear(db);
+  return commitStagedRestoreToGeneration(db, restoreId, {
+    replaceSources,
+    retainCount,
+  });
+}
+
+export async function getKnowledgeRestoreStatus(restoreId: string): Promise<RestoreJournal> {
+  const remote = invokeBackup('getKnowledgeRestoreStatus', [restoreId]);
+  if (remote) return remote;
+  const db = await requireBackupSqliteDb();
+  const journal = sqliteGetMetadataValue(db, `restore:${restoreId}`);
+  return (journal && typeof journal === 'object' && !Array.isArray(journal)
+    ? journal
+    : null) as RestoreJournal;
+}
+
+
+export async function cleanupIncompleteKnowledgeRestores({ olderThanMs = 24 * 60 * 60 * 1000 }: { olderThanMs?: number } = {}) {
+  const remote = invokeBackup('cleanupIncompleteKnowledgeRestores', [{ olderThanMs }]);
+  if (remote) return remote;
+  if (!Number.isFinite(olderThanMs) || olderThanMs < 0) {
+    throw new RangeError('olderThanMs phải là số không âm.');
+  }
+  const db = await requireBackupSqliteDb();
+  const all = sqliteListMetadataEntries(db);
+  const cutoff = Date.now() - olderThanMs;
+  const journalValues = all
+    .map((entry) => entry.value)
+    .filter((value): value is RestoreJournal => Boolean(
+      value && typeof value === 'object' && !Array.isArray(value)
+    ));
+  const staleIds = new Set(journalValues
+    .filter((value) => value.state === 'receiving' &&
+      Date.parse(value.startedAt || '') < cutoff)
+    .map((value) => value.restoreId)
+    .filter((id): id is string => typeof id === 'string'));
+  const cleanupIds = new Set(journalValues
+    .filter((value) => value.state === 'cleanup' && value.restoreId)
+    .map((value) => value.restoreId)
+    .filter((id): id is string => typeof id === 'string'));
+
+  for (const restoreId of staleIds) {
+    deleteStagedRestoreRows(db, restoreId);
+    sqliteDeleteMetadataValue(db, 'restore:' + restoreId);
+  }
+  for (const restoreId of cleanupIds) {
+    cleanupCommittedRestore(db, restoreId);
+  }
+
+  let cleanedGenerations = 0;
+  {
+    const pointer = sqliteReadActivePointer(db);
+    const manifests = sqliteListGenerations(db);
+    const manifestMap = new Map(manifests.map((manifest) => [manifest.generationId, manifest]));
+    const activeId = pointer?.generationId || null;
+
+    const genCleanupIds = new Set(all
+      .filter((entry) => entry.key.startsWith(GENERATION_CLEANUP_PREFIX))
+      .map((entry) => {
+        const value = entry.value;
+        const generationId = value && typeof value === 'object' && !Array.isArray(value)
+          ? (value as { generationId?: unknown }).generationId
+          : null;
+        return typeof generationId === 'string' && generationId
+          ? generationId
+          : entry.key.slice(GENERATION_CLEANUP_PREFIX.length);
+      })
+      .filter((id): id is string => typeof id === 'string' && id.length > 0));
+
+    const staleRestoreGenIds = manifests
+      .filter((manifest) =>
+        manifest.generationId !== activeId &&
+        (
+          manifest.state === 'deleting' ||
+          (['building', 'validating'].includes(manifest.state) &&
+            (manifest.reason === 'streaming-restore' || manifest.reason === 'staged-restore') &&
+            Date.parse(manifest.createdAt || '') < cutoff)
+        ))
+      .map((manifest) => manifest.generationId);
+
+    const targets = new Set([...genCleanupIds, ...staleRestoreGenIds]);
+    for (const genId of targets) {
+      if (genId === activeId) continue;
+      if (manifestMap.has(genId)) {
+        let deleted = false;
+        try {
+          deleted = sqliteDeleteGenerationById(db, genId);
+        } catch {
+          deleted = false;
+        }
+        if (deleted) cleanedGenerations += 1;
+      } else if (genCleanupIds.has(genId)) {
+        sqliteDeleteMetadataValue(db, `${GENERATION_CLEANUP_PREFIX}${genId}`);
+        cleanedGenerations += 1;
+      }
+    }
+  }
+
+  return staleIds.size + cleanupIds.size + cleanedGenerations;
+}
+
+// ---- Backup orchestration and UI-facing management (merged from backupService.js) ----
+
+async function loadKnowledgeHistory() {
+  const [versions, reviews] = await Promise.all([
+    collectPaginatedRecords((afterKey: string[] | null) => getKnowledgeVersionPage({ afterKey, limit: 500 })),
+    collectPaginatedRecords((afterId: string | null) => getKnowledgeReviewPage({ afterId, limit: 500 })),
+  ]);
+  return { versions, reviews };
+}
+
+const BACKUP_EXPORT_PAGE_SIZE = 200;
+
+async function readKnowledgeSourceRecords(source: string) {
+  return collectPaginatedRecords((afterId: string | null) => getKnowledgePage({
+    source,
+    afterId,
+    limit: BACKUP_EXPORT_PAGE_SIZE,
+  }));
+}
+
+/**
+ * @param {Record<string, unknown>} knowledgeData
+ * @param {Storage} [storage]
+ * @param {{ onProgress?: (progress: Record<string, unknown>) => void, onWarnings?: (warnings: string[]) => void }} [options]
+ */
+export async function exportFullBackup(
+  knowledgeData: unknown,
+  storage: StorageLike | null | undefined,
+  {
+    onProgress,
+    onWarnings,
+  }: {
+    onProgress?: (progress: BackupProgressInfo) => void;
+    onWarnings?: (warnings: string[]) => void;
+  } = {},
+) {
+  let completed = 0;
+  const totalSteps = 3;
+  const track = async <T>(label: string, task: Promise<T>): Promise<T> => {
+    onProgress?.({ stage: 'load', processed: completed, total: totalSteps, label });
+    const value = await task;
+    completed += 1;
+    onProgress?.({ stage: 'load', processed: completed, total: totalSteps, label });
+    return value;
+  };
+  const [customRecords, learnedRecords, history] = await Promise.all([
+    track('Đang đọc kho tùy chỉnh...', readKnowledgeSourceRecords('custom')),
+    track('Đang đọc kiến thức đã học...', readKnowledgeSourceRecords('learned')),
+    track('Đang đọc lịch sử phiên bản và rà soát...', loadKnowledgeHistory()),
+  ]);
+  onProgress?.({ stage: 'pack', processed: totalSteps, total: totalSteps, label: 'Đang đóng gói tệp backup...' });
+  const storageOverrides = {
+    [CUSTOM_KNOWLEDGE_KEY]: customRecords,
+    [CUSTOM_KNOWLEDGE_BASE_KEY]: null,
+    [LEARNED_KEY]: learnedRecords,
+  };
+  const warnings: string[] = [];
+  const backup = createFullBackup(knowledgeData, storage, storageOverrides, history, {
+    onWarning: (warning: string) => warnings.push(warning),
+  });
+  if (warnings.length) {
+    onWarnings?.(warnings);
+  }
+  return backup;
+}
+
+
+/**
+ * @param {{
+ *   storage: Record<string, unknown>,
+ *   bundledKnowledge: { qaData: Record<string, unknown>[] },
+ *   knowledgeHistory: { versions: Record<string, unknown>[], reviews: Record<string, unknown>[] },
+ * }} backup
+ * @param {Record<string, unknown>} currentKnowledge
+ * @param {{ storage?: Storage, onProgress?: (progress: Record<string, unknown>) => void }} [options]
+ */
+export async function restoreFullBackupData(
+  backup: FullBackupData,
+  currentKnowledge: unknown,
+  {
+    storage,
+    onProgress,
+  }: {
+    storage?: StorageLike | null;
+    onProgress?: BackupProgressCallback;
+  } = {},
+) {
+  void currentKnowledge;
+  const previousLocalSnapshot = captureLocalBackupSnapshot(storage);
+  if (!previousLocalSnapshot) {
+    throw new Error('Không thể truy cập localStorage để chuẩn bị khôi phục backup.');
+  }
+  const restoredCustom = backup.storage[CUSTOM_KNOWLEDGE_KEY] ?? [];
+  const restoredLearned = backup.storage[LEARNED_KEY] ?? [];
+  if (!Array.isArray(restoredCustom) || !Array.isArray(restoredLearned)) {
+    throw new TypeError('Backup thiếu danh sách kiến thức cần khôi phục.');
+  }
+  const stagedRecords = new Array(
+    backup.bundledKnowledge.qaData.length + restoredCustom.length + restoredLearned.length,
+  );
+  let writeCursor = 0;
+  const sourceLists: Array<[string, BackupRecord[]]> = [
+    ['bundled', backup.bundledKnowledge.qaData],
+    ['custom', restoredCustom],
+    ['learned', restoredLearned],
+  ];
+  for (const [source, list] of sourceLists) {
+    for (let index = 0; index < list.length; index += 1) {
+      const record = list[index];
+      stagedRecords[writeCursor] = record.source === source ? record : { ...record, source };
+      writeCursor += 1;
+    }
+  }
+  const staged = await stageKnowledgeRecordsRestore({
+    records: stagedRecords,
+    history: backup.knowledgeHistory,
+  }, {
+    onProgress,
+  });
+
+  let committedResult: Awaited<ReturnType<typeof commitStagedKnowledgeRestore>> | null = null;
+  try {
+    onProgress?.({
+      stage: 'commit',
+      processed: staged.records,
+      total: staged.records,
+      label: 'Đang áp dụng dữ liệu khôi phục vào kho kiến thức...',
+    });
+    committedResult = await commitStagedKnowledgeRestore(staged.restoreId, {
+      replaceSources: ['bundled', 'custom', 'learned'],
+      retainCount: 1,
+    });
+    if (!restoreFullBackup(backup, storage)) {
+      throw new Error('Không thể ghi dữ liệu hội thoại/cài đặt vào localStorage.');
+    }
+    return {
+      committed: true,
+      stagedRecords: staged.records,
+      generationId: committedResult.generationId,
+    };
+  } catch (restoreError) {
+    const rollbackFailures: string[] = [];
+    if (!restoreLocalBackupSnapshot(previousLocalSnapshot, storage)) {
+      rollbackFailures.push('không thể khôi phục localStorage');
+    }
+    if (committedResult?.committed) {
+      if (committedResult.previousGenerationId) {
+        await rollbackActiveGeneration(committedResult.previousGenerationId).catch((error) => {
+          rollbackFailures.push(formatErrorMessage(error, 'không thể hoàn tác Generation'));
+        });
+      }
+    } else {
+      await discardStagedKnowledgeRestore(staged.restoreId).catch((error) => {
+        rollbackFailures.push(formatErrorMessage(error, 'không thể dọn dữ liệu staging'));
+      });
+    }
+    if (rollbackFailures.length) {
+      throw new Error(
+        `Khôi phục backup thất bại; ${rollbackFailures.join('; ')}. ` +
+        `Lỗi gốc: ${formatErrorMessage(restoreError)}`,
+        { cause: restoreError }
+      );
+    }
+    throw restoreError;
+  }
+}
+
+export function createBackupManagement({
+  knowledgeData,
+  setKnowledgeSnapshot,
+  setMessages,
+  refreshAfterFullRestore,
+  refreshLearnedKnowledge,
+  refreshReviewProposals,
+  clearExportReview,
+  appendBotReply,
+  setBackupProgress,
+  setBackupNotice,
+  setPendingBackupConfirm,
+  setShowLearningManager,
+}: BackupManagementOptions) {
+  let activePendingBackup: PendingBackup | null = null;
+  let isCommitting = false;
+
+  const reportBackupProgress = (progress: BackupProgressInfo | null) => {
+    setBackupProgress?.(progress ? { active: true, ...progress } : null);
+  };
+
+  const handleBackupExport = async () => {
+    setBackupNotice?.(null);
+    reportBackupProgress({
+      stage: 'load',
+      processed: 0,
+      total: 3,
+      label: 'Đang chuẩn bị dữ liệu backup...',
+    });
+    try {
+      const exportWarnings: string[] = [];
+      const backup = await exportFullBackup(knowledgeData, undefined, {
+        onProgress: (progress: BackupProgressInfo) => reportBackupProgress(progress),
+        onWarnings: (warnings: string[]) => exportWarnings.push(...warnings),
+      });
+      await downloadJsonFileAsync(backup, 'demi-backup.json');
+      const baseMessage = 'Đã tạo backup Demi đầy đủ: dữ liệu gốc, kiến thức đã học, kho tùy chỉnh, hội thoại, câu hỏi chưa biết, lịch sử và cài đặt.';
+      const warningNote = exportWarnings.length
+        ? `\n\nLưu ý nhẹ: Một số dữ liệu cũ đã được tự động chuẩn hóa hoặc lọc bỏ khi đóng gói (${exportWarnings.join('; ')}).`
+        : '';
+      if (exportWarnings.length) {
+        setBackupNotice?.({
+          type: 'warning',
+          title: 'Lưu ý nhẹ khi xuất backup',
+          message: `Một số bản ghi lỗi hoặc dữ liệu cũ đã được lọc bỏ/chuẩn hóa trong tệp xuất (${exportWarnings.join('; ')}). Dữ liệu gốc trên thiết bị vẫn được giữ nguyên.`,
+          warnings: exportWarnings,
+        });
+      }
+      appendBotReply(`${baseMessage}${warningNote}`);
+    } catch (error) {
+      appendBotReply(`Không tạo được backup: ${formatErrorMessage(error)}`);
+    } finally {
+      reportBackupProgress(null);
+    }
+  };
+
+  const handleStreamingBackupExport = async () => {
+    try {
+      const filePicker = window as Window & { showSaveFilePicker?: (options: SaveFilePickerOptions) => Promise<SaveFilePickerHandle> };
+      if (typeof filePicker.showSaveFilePicker !== 'function') {
+        throw new Error('Trình duyệt chưa hỗ trợ ghi tệp streaming trực tiếp. Hãy dùng Chrome hoặc Edge bản mới.');
+      }
+      const handle = await filePicker.showSaveFilePicker({
+        suggestedName: 'demi-knowledge-backup.ndjson',
+        types: [{ description: 'Demi streaming backup', accept: { 'application/x-ndjson': ['.ndjson'] } }],
+      });
+      reportBackupProgress({
+        stage: 'stream-export',
+        processed: 0,
+        total: 0,
+        label: 'Đang xuất backup streaming và tính checksum...',
+      });
+      const writable = await handle.createWritable();
+      await createKnowledgeBackupStream({
+        onProgress: (progress: BackupProgressInfo) => {
+          const processed = Number(progress?.processed) || 0;
+          const total = Number(progress?.total) || 0;
+          const chunks = Number(progress?.chunks) || 0;
+          reportBackupProgress({
+            stage: 'stream-export',
+            processed,
+            total,
+            label: `Đang xuất backup streaming (${formatLocaleCount(processed)}${total ? `/${formatLocaleCount(total)}` : ''} bản ghi · ${formatLocaleCount(chunks)} chunk)...`,
+          });
+        },
+      }).pipeTo(writable);
+      appendBotReply('Đã xuất backup streaming cho toàn bộ kho kiến thức và xác minh checksum từng chunk.');
+    } catch (error) {
+      if ((error as { name?: string } | null)?.name === 'AbortError') return;
+      appendBotReply(`Không tạo được backup streaming: ${formatErrorMessage(error)}`);
+    } finally {
+      reportBackupProgress(null);
+    }
+  };
+
+  const commitPendingFullBackup = async (pending: FullBackupPending) => {
+    let committed = false;
+    reportBackupProgress({
+      stage: 'stage',
+      processed: 0,
+      total: pending.summary.original + pending.summary.learned,
+      label: 'Đang chuẩn bị khôi phục backup Demi...',
+    });
+    try {
+      await restoreFullBackupData(pending.backup, knowledgeData, {
+        onProgress: (progress: BackupProgressInfo) => reportBackupProgress(progress),
+      });
+      committed = true;
+      activePendingBackup = null;
+      setPendingBackupConfirm?.(null);
+      const signature = pending.signature ?? createKnowledgeSignature(pending.backup.bundledKnowledge);
+      setKnowledgeSnapshot({ data: pending.backup.bundledKnowledge as BundledKnowledgeData, signature });
+      setMessages(loadChatHistory());
+      await refreshAfterFullRestore();
+      clearExportReview();
+      appendBotReply('Đã khôi phục backup Demi thành công. Toàn bộ dữ liệu được nạp lại và vẫn có thể sử dụng khi không có kết nối mạng.');
+      return true;
+    } catch (error) {
+      appendBotReply(committed
+        ? `Backup đã được khôi phục nhưng không làm mới được giao diện: ${formatErrorMessage(error)}`
+        : `Không nhập được backup: ${formatErrorMessage(error)}`);
+      return false;
+    } finally {
+      reportBackupProgress(null);
+    }
+  };
+
+  const commitPendingStreamingBackup = async (pending: StreamingBackupPending) => {
+    let committed = false;
+    reportBackupProgress({
+      stage: 'commit',
+      processed: pending.staged.records,
+      total: pending.staged.records,
+      label: 'Đang áp dụng backup streaming vào kho kiến thức...',
+    });
+    try {
+      await commitStagedKnowledgeRestore(pending.staged.restoreId);
+      committed = true;
+      await refreshLearnedKnowledge();
+      await refreshReviewProposals();
+      activePendingBackup = null;
+      setPendingBackupConfirm?.(null);
+      appendBotReply('Đã khôi phục kho kiến thức từ backup streaming trong một transaction SQLite nguyên tử. Lịch sử phiên bản và đề xuất rà soát được giữ lại hoặc bổ sung, không bị xóa.');
+      return true;
+    } catch (error) {
+      let reportedError = error;
+      if (!committed && pending.staged?.restoreId) {
+        try {
+          await discardStagedKnowledgeRestore(pending.staged.restoreId);
+        } catch (cleanupError) {
+          reportedError = new Error(
+            `Không thể dọn dữ liệu khôi phục tạm: ${formatErrorMessage(cleanupError)}`,
+            { cause: error }
+          );
+        }
+      }
+      activePendingBackup = null;
+      setPendingBackupConfirm?.(null);
+      appendBotReply(committed
+        ? `Backup streaming đã được khôi phục nhưng không làm mới được giao diện: ${formatErrorMessage(reportedError)}`
+        : `Không khôi phục được backup streaming; dữ liệu đang hoạt động được giữ nguyên: ${formatErrorMessage(reportedError)}`);
+      return false;
+    } finally {
+      reportBackupProgress(null);
+    }
+  };
+
+  const confirmPendingBackup = async (pendingArg?: PendingBackup | null) => {
+    if (isCommitting) return false;
+    const pending = pendingArg || activePendingBackup;
+    if (!pending) return false;
+    isCommitting = true;
+    try {
+      if (pending.kind === 'full-backup') {
+        return await commitPendingFullBackup(pending);
+      }
+      if (pending.kind === 'streaming-backup') {
+        return await commitPendingStreamingBackup(pending);
+      }
+      return false;
+    } finally {
+      isCommitting = false;
+    }
+  };
+
+  const cancelPendingBackup = async (pendingArg?: PendingBackup | null) => {
+    if (isCommitting) return;
+    const pending = pendingArg || activePendingBackup;
+    activePendingBackup = null;
+    setPendingBackupConfirm?.(null);
+    if (pending?.kind === 'streaming-backup' && pending.staged?.restoreId) {
+      await discardStagedKnowledgeRestore(pending.staged.restoreId).catch(() => {});
+    }
+  };
+
+  const discardSupersededPendingBackup = () => {
+    if (activePendingBackup?.kind === 'streaming-backup' && activePendingBackup.staged?.restoreId) {
+      const staleRestoreId = activePendingBackup.staged.restoreId;
+      void discardStagedKnowledgeRestore(staleRestoreId).catch(() => {});
+    }
+    activePendingBackup = null;
+  };
+
+  const handleStreamingBackupImport = async (event: BackupImportEvent) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file || isCommitting) {
+      input.value = '';
+      return;
+    }
+    let staged: StagedRestoreResult | undefined;
+    reportBackupProgress({
+      stage: 'stage',
+      processed: 0,
+      total: 0,
+      label: 'Đang đọc và xác minh checksum backup streaming...',
+    });
+    try {
+      staged = await stageKnowledgeRestore(file, {
+        onProgress: (progress: BackupProgressInfo) => {
+          const records = Number(progress?.records ?? progress?.processed) || 0;
+          const total = Number(progress?.total) || records;
+          const chunks = Number(progress?.chunks) || 0;
+          reportBackupProgress({
+            stage: 'stage',
+            processed: records,
+            total,
+            label: `Đang xác minh backup streaming (${formatLocaleCount(records)} bản ghi · ${formatLocaleCount(chunks)} chunk)...`,
+          });
+        },
+      });
+      const pending: PendingBackup = {
+        kind: 'streaming-backup',
+        fileName: file.name,
+        staged,
+      };
+      if (setPendingBackupConfirm) {
+        discardSupersededPendingBackup();
+        activePendingBackup = pending;
+        setPendingBackupConfirm(pending);
+        setShowLearningManager?.(true);
+        return;
+      }
+      const confirmed = window.confirm(
+        `Đã kiểm tra backup streaming.\n- Bản ghi và lịch sử: ${staged.records}\n- Chunk: ${staged.chunks}\n- SHA-256 root: ${staged.rootChecksum}\n\nKhôi phục thay bản ghi kiến thức hiện tại; lịch sử phiên bản và rà soát trong backup được bổ sung, còn lịch sử sẵn có được giữ lại. Tiếp tục?`
+      );
+      if (!confirmed) {
+        await discardStagedKnowledgeRestore(staged.restoreId);
+        return;
+      }
+      await commitPendingStreamingBackup(pending);
+    } catch (error) {
+      let reportedError = error;
+      if (staged?.restoreId) {
+        try {
+          await discardStagedKnowledgeRestore(staged.restoreId);
+        } catch (cleanupError) {
+          reportedError = new Error(
+            `Không thể dọn dữ liệu khôi phục tạm: ${formatErrorMessage(cleanupError)}`,
+            { cause: error }
+          );
+        }
+      }
+      appendBotReply(`Không khôi phục được backup streaming; dữ liệu đang hoạt động được giữ nguyên: ${formatErrorMessage(reportedError)}`);
+    } finally {
+      reportBackupProgress(null);
+      input.value = '';
+    }
+  };
+
+  const handleBackupImport = async (event: BackupImportEvent) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file || isCommitting) {
+      input.value = '';
+      return;
+    }
+    reportBackupProgress({
+      stage: 'load',
+      processed: 0,
+      total: 1,
+      label: 'Đang đọc và kiểm tra tệp backup JSON...',
+    });
+    try {
+      if (file.size <= 0) throw new Error('Tệp backup rỗng hoặc không có dữ liệu.');
+      if (file.size > MAX_KNOWLEDGE_PACK_BYTES) throw new Error('Tệp vượt quá giới hạn 32 MB.');
+      const backup = parseFullBackup(await file.text());
+      const summary = {
+        schemaVersion: backup.schemaVersion,
+        original: backup.bundledKnowledge.qaData.length,
+        learned: Array.isArray(backup.storage[LEARNED_KEY]) ? backup.storage[LEARNED_KEY].length : 0,
+        unknown: Array.isArray(backup.storage[UNKNOWN_QUESTIONS_KEY]) ? backup.storage[UNKNOWN_QUESTIONS_KEY].length : 0,
+        chat: Array.isArray(backup.storage[CHAT_STORAGE_KEY]) ? backup.storage[CHAT_STORAGE_KEY].length : 0,
+        versions: backup.knowledgeHistory.versions.length,
+        reviews: backup.knowledgeHistory.reviews.length,
+      };
+      const pending: PendingBackup = {
+        kind: 'full-backup',
+        fileName: file.name,
+        backup,
+        summary,
+      };
+      if (setPendingBackupConfirm) {
+        discardSupersededPendingBackup();
+        activePendingBackup = pending;
+        setPendingBackupConfirm(pending);
+        setShowLearningManager?.(true);
+        return;
+      }
+      const confirmed = window.confirm(
+        `Khôi phục backup Demi phiên bản ${summary.schemaVersion}?\n- Kiến thức gốc: ${summary.original}\n- Kiến thức đã học: ${summary.learned}\n- Câu hỏi chưa biết: ${summary.unknown}\n- Hội thoại: ${summary.chat}\n- Phiên bản kiến thức: ${summary.versions}\n- Đề xuất rà soát: ${summary.reviews}\n\nDữ liệu hiện tại sẽ được thay bằng dữ liệu trong backup; lịch sử đã có được giữ và gộp. Bạn muốn tiếp tục?`
+      );
+      if (!confirmed) return;
+      await confirmPendingBackup(pending);
+    } catch (error) {
+      appendBotReply(`Không nhập được backup: ${formatErrorMessage(error)}`);
+    } finally {
+      reportBackupProgress(null);
+      input.value = '';
+    }
+  };
+
+  return {
+    handleBackupExport,
+    handleStreamingBackupExport,
+    handleStreamingBackupImport,
+    handleBackupImport,
+    confirmPendingBackup,
+    cancelPendingBackup,
+  };
+}
+

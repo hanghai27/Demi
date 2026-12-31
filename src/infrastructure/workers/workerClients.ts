@@ -1,14 +1,14 @@
-import { normalizeConversationHistory } from './../../engines/llm/modelCatalog.ts';
+import { normalizeConversationHistory } from '../../engines/engines.ts';
 import {
   registerKnowledgeRemoteTransport,
   serializeRpcArgs,
-} from './../database/generationIndexing.ts';
+} from '../knowledgeStore.ts';
 import {
   createAbortError,
   formatErrorMessage,
   type ProgressCallback,
   type UnknownRecord,
-} from './../../utils/textNormalization.ts';
+} from '../../utils/coreUtils.ts';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const LONG_OPERATION_TIMEOUT_MS = 10 * 60_000;

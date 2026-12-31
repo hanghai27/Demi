@@ -1,5 +1,5 @@
 import { memo, startTransition, useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react';
-import { DEFAULT_LLM_MODEL, LLM_MODEL_CATALOG } from './../../engines/llm/modelCatalog.ts';
+import { DEFAULT_LLM_MODEL, LLM_MODEL_CATALOG } from '../../engines/engines.ts';
 import {
   areQuestionsEquivalent,
   computeTextDiff,
@@ -13,7 +13,7 @@ import {
   normalizeSearchText,
   stripDerivedRecordFields,
   type UnknownRecord,
-} from './../../utils/textNormalization.ts';
+} from '../../utils/coreUtils.ts';
 import {
   getAllLearnedKnowledge,
   getKnowledgeBrowserPage,
@@ -28,7 +28,7 @@ import {
   replaceAllLearnedKnowledge,
   resolveLearnedKnowledgeReview,
   saveLearnedKnowledgeRecord,
-} from './../../infrastructure/database/knowledgeDatabase.ts';
+} from '../../infrastructure/knowledgeStore.ts';
 import {
   clearLearningHistory,
   clearUnknownQuestions,
@@ -41,16 +41,16 @@ import {
   restoreLearningSnapshot,
   saveLearningSettings,
   validateLearningRestoreSnapshot,
-} from './../../utils/chatStorage.ts';
+} from '../../utils/coreUtils.ts';
 import {
   findNearDuplicateKnowledge,
   learnFromCommand,
   parseLearnCommandPayload,
   validateLearnedKnowledge,
-} from './../../engines/learning/learningEngine.ts';
+} from '../../engines/engines.ts';
 import { LLM_LOCAL_FALLBACK_NOTE, type ChatMessage, type EmbeddingRuntimeState, type LLMRuntimeState } from './chatRuntime.ts';
-import type { GenerationKnowledgeRecord, GenerationVersionRecord } from './../../infrastructure/database/generationIndexing.ts';
-import type { BackupNotice, BackupProgressState, PendingBackup } from './../../infrastructure/backup/knowledgeBackup.ts';
+import type { GenerationKnowledgeRecord, GenerationVersionRecord } from '../../infrastructure/knowledgeStore.ts';
+import type { BackupNotice, BackupProgressState, PendingBackup } from '../../infrastructure/knowledgeStore.ts';
 
 type ReviewProposalItem = Awaited<ReturnType<typeof getPendingLearnedKnowledgeReviews>>[number];
 type UnknownQuestionItem = ReturnType<typeof loadUnknownQuestions>[number];
@@ -3953,7 +3953,7 @@ const PendingExportConfirmCard = memo(function PendingExportConfirmCard({ pendin
         Sẵn sàng tải tệp demi-knowledge.json
       </h3>
       <p className="mt-1 text-xs text-[var(--text-secondary)]">
-        Dữ liệu đã được hợp nhất, kiểm tra trùng lặp và ký xác minh SHA-256.
+        Sẵn sàng xuất {formatLocaleCount(stats.added ?? 0)} bản ghi mới (tổng {formatLocaleCount(stats.total ?? 0)} bản ghi sau hợp nhất; {formatLocaleCount(stats.conflicts ?? 0)} bản ghi nghi ngờ trùng lặp đang chờ duyệt). Dữ liệu đã được ký xác minh SHA-256.
       </p>
       <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
         {EXPORT_STAT_LABELS.map(([label, key]) => (
@@ -4105,7 +4105,7 @@ const ExportConflictReview = memo(function ExportConflictReview({ review, busy =
         </span>
       </div>
       <p className="mt-1 text-xs text-[var(--warning)]">
-        Chọn cách xử lý cho từng trường hợp. Bạn có thể chọn thay thế, giữ riêng khi khác phạm vi, giữ bản ghi cũ hoặc xóa câu hỏi cũ theo quyết định.
+        {formatLocaleCount(reviewStats.added ?? 0)} bản ghi mới sẵn sàng xuất thẳng; {formatLocaleCount(totalConflicts)} bản ghi nghi ngờ trùng lặp đang chờ duyệt (không có dữ liệu nào bị xóa mất). Chọn thay thế, giữ riêng, giữ bản ghi cũ hoặc xóa cũ theo quyết định của bạn.
       </p>
 
       <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">

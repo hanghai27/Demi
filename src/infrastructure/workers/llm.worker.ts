@@ -2,7 +2,7 @@ import {
   DEFAULT_LLM_MODEL,
   LLM_MODEL_CATALOG,
   buildAlternatingChatMessages,
-} from './../../engines/llm/modelCatalog.ts';
+} from '../../engines/engines.ts';
 import {
   configureOnnxWasmPaths,
   configureTransformersEnv,
@@ -10,7 +10,7 @@ import {
   isWasmMultiThreadingSupported,
   type TransformersModule,
   type UnknownRecord,
-} from './../../utils/textNormalization.ts';
+} from '../../utils/coreUtils.ts';
 
 type CatalogModel = (typeof LLM_MODEL_CATALOG)[number];
 

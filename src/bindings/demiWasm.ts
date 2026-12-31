@@ -5,10 +5,10 @@
  *
  * The JavaScript adapter remains the fallback until parity and browser gates pass.
  */
-import { installWasmTextNormalizer } from './../utils/textNormalization.ts';
-import { installWasmSimilarityEngine } from './../engines/retrieval/chatbotEngine.ts';
-import { installWasmEmbeddingEngine } from './../engines/retrieval/embeddingEngine.ts';
-import { installWasmLearningEngine } from './../engines/learning/learningEngine.ts';
+import { installWasmTextNormalizer } from '../utils/coreUtils.ts';
+import { installWasmSimilarityEngine } from '../engines/engines.ts';
+import { installWasmEmbeddingEngine } from '../engines/engines.ts';
+import { installWasmLearningEngine } from '../engines/engines.ts';
 
 export interface DemiWasmModule {
   wasm_api_version(): string;
@@ -59,6 +59,91 @@ export interface DemiWasmModule {
     newIdFresh: string,
     now: string,
   ): string;
+
+  // Vietnamese NLP, Query Expansion, 3-Tier evaluation & Rust DEMF v2 index.
+  fold_vietnamese_text?(value: string): string;
+  tokenize_demf_text?(value: string): string[];
+  extract_document_identifiers?(value: string): string[];
+  compute_query_coverage?(
+    query: string,
+    question: string,
+    answer: string,
+    keywordsJson: string,
+  ): number;
+  is_social_greeting_or_filler?(text: string): boolean;
+  expand_conversational_query?(
+    currentQuery: string,
+    messagesJson: string,
+    excludeIdsJson: string,
+  ): string;
+  evaluate_answer_tier?(inputJson: string): string;
+  DemiFlatIndex?: DemiWasmFlatIndexConstructor;
+}
+
+export interface DemiWasmFlatIndexHandle {
+  free(): void;
+  readonly dimensions: number;
+  readonly generation_id: string | undefined;
+  readonly count: number;
+  readonly slot_count: number;
+  readonly slot_capacity: number;
+  readonly utf8_used_bytes: number;
+  readonly dead_utf8_bytes: number;
+  readonly total_tokens: number;
+  readonly avg_doc_len: number;
+  readonly vocabulary_size: number;
+  readonly folded_vocabulary_size: number;
+  readonly identifier_count: number;
+  meta_table_ptr(): number;
+  meta_table_len(): number;
+  utf8_blob_ptr(): number;
+  utf8_blob_len(): number;
+  vector_matrix_ptr(): number;
+  vector_matrix_len(): number;
+  clear(generationId?: string | null): void;
+  compact(): void;
+  has_record(source: string, id: string): boolean;
+  get_token_count_for_slot(slot: number): number;
+  delete_record(source: string, id: string): boolean;
+  upsert_record_json(recordJson: string): number;
+  bulk_load_begin(generationId: string, reserveSlots: number): void;
+  bulk_load_json_chunk(recordsJson: string): number;
+  decode_slot_json(slot: number): string | undefined;
+  get_memory_stats_json(): string;
+  search_top_k_text_json(
+    query: string,
+    source: string | null | undefined,
+    limit: number,
+    minScore: number,
+    approvedOnly: boolean,
+  ): string;
+  search_top_k_vector_json(
+    queryVec: Float32Array,
+    source: string | null | undefined,
+    limit: number,
+    minScore: number,
+    approvedOnly: boolean,
+  ): string;
+  rerank_candidates_json(
+    generationId: string,
+    query: string,
+    candidatesJson: string,
+    source: string | null | undefined,
+    limit: number,
+    minScore: number,
+  ): string;
+  df_get(term: string): number;
+  folded_df_get(term: string): number;
+  identifier_slots(ident: string): Uint32Array;
+  folded_token_slots(term: string): Uint32Array;
+}
+
+export interface DemiWasmFlatIndexConstructor {
+  new (
+    dimensions: number,
+    initialSlotCapacity: number,
+    initialBlobCapacity: number,
+  ): DemiWasmFlatIndexHandle;
 }
 
 export interface DemiWasmInitOptions {
@@ -91,6 +176,11 @@ export function assertDemiWasmModule(
 }
 
 let loadPromise: Promise<DemiWasmModule | null> | null = null;
+let wasmMemory: WebAssembly.Memory | null = null;
+
+export function getDemiWasmMemory(): WebAssembly.Memory | null {
+  return wasmMemory;
+}
 
 /**
  * Loads the wasm-pack output copied from public/wasm by the build pipeline.
@@ -100,19 +190,35 @@ let loadPromise: Promise<DemiWasmModule | null> | null = null;
 export function loadDemiWasm(): Promise<DemiWasmModule | null> {
   if (!loadPromise) {
     loadPromise = (async () => {
+      if (typeof WebAssembly !== 'object' || typeof WebAssembly.instantiate !== 'function') {
+        if (typeof document !== 'undefined') {
+          document.documentElement.dataset.demiWasm = 'fallback';
+        }
+        console.warn('Demi: Trình duyệt không hỗ trợ WebAssembly; dùng bộ xử lý TypeScript dự phòng.');
+        return null;
+      }
       try {
         const wasmBaseUrl = `${import.meta.env.BASE_URL}wasm/`;
         const generated = await import(
           /* @vite-ignore */ `${wasmBaseUrl}demi_wasm.js`
         ) as DemiWasmPackage;
 
-        await generated.default({ module_or_path: `${wasmBaseUrl}demi_wasm_bg.wasm` });
+        const initOutput = await generated.default({ module_or_path: `${wasmBaseUrl}demi_wasm_bg.wasm` });
+        if (
+          initOutput &&
+          typeof initOutput === 'object' &&
+          'memory' in initOutput &&
+          initOutput.memory instanceof WebAssembly.Memory
+        ) {
+          wasmMemory = initOutput.memory;
+        }
         assertDemiWasmModule(generated);
         if (typeof document !== 'undefined') {
           document.documentElement.dataset.demiWasm = 'ready';
         }
         return generated;
       } catch (error) {
+        wasmMemory = null;
         if (typeof document !== 'undefined') {
           document.documentElement.dataset.demiWasm = 'fallback';
         }
@@ -419,6 +525,19 @@ export function installWasmEngines(wasm: DemiWasmModule | null): void {
           computeTextDiff: wasm.compute_text_diff
             ? (beforeText: string, afterText: string) =>
                 wasm.compute_text_diff!(beforeText, afterText)
+            : undefined,
+          foldVietnameseText: wasm.fold_vietnamese_text
+            ? (value: string) => wasm.fold_vietnamese_text!(value)
+            : undefined,
+          tokenizeDemfText: wasm.tokenize_demf_text
+            ? (value: string) => wasm.tokenize_demf_text!(value)
+            : undefined,
+          extractDocumentIdentifiers: wasm.extract_document_identifiers
+            ? (value: string) => wasm.extract_document_identifiers!(value)
+            : undefined,
+          computeQueryCoverage: wasm.compute_query_coverage
+            ? (query: string, question: string, answer: string, keywordsJson: string) =>
+                wasm.compute_query_coverage!(query, question, answer, keywordsJson)
             : undefined,
         }
       : null,

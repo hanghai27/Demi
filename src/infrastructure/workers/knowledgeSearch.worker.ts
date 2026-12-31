@@ -10,15 +10,21 @@ import {
   sliceTextHeadSafe,
   tokenizeDemfText,
   type UnknownRecord,
-} from './../../utils/textNormalization.ts';
+} from '../../utils/coreUtils.ts';
 export {
   computeQueryCoverage,
   extractDocumentIdentifiers,
   foldVietnameseText,
   tokenizeDemfText,
 };
-import { installWasmEngines, loadDemiWasm } from '../../bindings/demiWasm.ts';
-import { findBestAnswer } from './../../engines/retrieval/chatbotEngine.ts';
+import {
+  getDemiWasmMemory,
+  installWasmEngines,
+  loadDemiWasm,
+  type DemiWasmFlatIndexConstructor,
+  type DemiWasmFlatIndexHandle,
+} from '../../bindings/demiWasm.ts';
+import { findBestAnswer } from '../../engines/engines.ts';
 import {
   OFFLINE_EMBEDDING_DIMENSIONS,
   embedTextOffline,
@@ -26,34 +32,30 @@ import {
   installPretrainedEmbeddingModel,
   removePretrainedEmbeddingModel,
   tryNormalizeQueryVectorL2,
-} from './../../engines/retrieval/embeddingEngine.ts';
+} from '../../engines/engines.ts';
 import {
   installKnowledgePack,
   prepareVerifiedExportReport,
   resolveVerifiedExportReport,
   type ExportProgressInfo,
-} from './../../features/knowledge/knowledgePack.ts';
+} from '../../features/chat/chatRuntime.ts';
+import * as knowledgeStoreModule from '../knowledgeStore.ts';
 import {
   clearPretrainedEmbeddingIndex,
-  rebuildPretrainedEmbeddingIndex,
-  setKnowledgeMetadata,
-  type KnowledgeProgress,
-} from './../database/knowledgeDatabase.ts';
-import * as knowledgeDatabaseModule from './../database/knowledgeDatabase.ts';
-import * as knowledgeBackupModule from './../backup/knowledgeBackup.ts';
-import * as generationIndexingModule from './../database/generationIndexing.ts';
-import {
   deserializeRpcArgs,
+  rebuildPretrainedEmbeddingIndex,
   requireSqliteKnowledgeDb,
+  setKnowledgeMetadata,
   sqliteEnsureActiveGeneration,
   sqliteGetPretrainedEmbeddingMetadata,
   sqliteSearchCandidates,
   sqliteSearchPretrainedKnowledgeVectors,
   sqliteSearchPretrainedVectors,
   type GenerationKnowledgeRecord,
+  type KnowledgeProgress,
   type KnowledgeSearchResult,
   type SqliteDatabase,
-} from './../database/generationIndexing.ts';
+} from '../knowledgeStore.ts';
 
 // ---------------------------------------------------------------------------
 // DEMF v2 (Demi Embedded Memory Format) in-RAM flat knowledge index buffer.
@@ -355,6 +357,8 @@ export class FlatKnowledgeIndexBuffer {
   private readonly _foldedDfMap = new Map<string, number>();
   private readonly _foldedTokenIndex = new Map<string, Set<number>>();
   private readonly _identifierIndex = new Map<string, Set<number>>();
+  private rustBackend: DemiWasmFlatIndexHandle | null = null;
+  private rustMemory: WebAssembly.Memory | null = null;
 
   constructor({
     dimensions = OFFLINE_EMBEDDING_DIMENSIONS,
@@ -373,43 +377,101 @@ export class FlatKnowledgeIndexBuffer {
     this._vectorMatrix = new Float32Array(this._slotCapacity * this.dimensions);
   }
 
+  get isRustActive(): boolean {
+    return this.rustBackend !== null;
+  }
+
+  enableRustBackend(
+    FlatIndexCtor: DemiWasmFlatIndexConstructor,
+    memory: WebAssembly.Memory | null,
+  ): void {
+    if (this.rustBackend) {
+      this.rustBackend.free();
+      this.rustBackend = null;
+    }
+    this.rustBackend = new FlatIndexCtor(
+      this.dimensions,
+      this.initialSlotCapacity,
+      this.initialBlobCapacity,
+    );
+    this.rustMemory = memory;
+    if (this._generationId) {
+      this.rustBackend.clear(this._generationId);
+    }
+  }
+
+  disableRustBackend(): void {
+    if (this.rustBackend) {
+      this.rustBackend.free();
+      this.rustBackend = null;
+    }
+    this.rustMemory = null;
+  }
+
   get metaTable(): Uint32Array {
+    if (this.rustBackend && this.rustMemory) {
+      return new Uint32Array(
+        this.rustMemory.buffer,
+        this.rustBackend.meta_table_ptr(),
+        this.rustBackend.meta_table_len(),
+      );
+    }
     return this._metaTable;
   }
 
   get utf8Blob(): Uint8Array {
+    if (this.rustBackend && this.rustMemory) {
+      return new Uint8Array(
+        this.rustMemory.buffer,
+        this.rustBackend.utf8_blob_ptr(),
+        this.rustBackend.utf8_blob_len(),
+      );
+    }
     return this._utf8Blob;
   }
 
   get vectorMatrix(): Float32Array {
+    if (this.rustBackend && this.rustMemory) {
+      return new Float32Array(
+        this.rustMemory.buffer,
+        this.rustBackend.vector_matrix_ptr(),
+        this.rustBackend.vector_matrix_len(),
+      );
+    }
     return this._vectorMatrix;
   }
 
   get generationId(): string | null {
+    if (this.rustBackend) {
+      return this.rustBackend.generation_id ?? null;
+    }
     return this._generationId;
   }
 
   get count(): number {
-    return this._activeCount;
+    return this.rustBackend ? this.rustBackend.count : this._activeCount;
   }
 
   get slotCount(): number {
-    return this._slotCount;
+    return this.rustBackend ? this.rustBackend.slot_count : this._slotCount;
   }
 
   get slotCapacity(): number {
-    return this._slotCapacity;
+    return this.rustBackend ? this.rustBackend.slot_capacity : this._slotCapacity;
   }
 
   get utf8UsedBytes(): number {
-    return this._blobUsedBytes;
+    return this.rustBackend ? this.rustBackend.utf8_used_bytes : this._blobUsedBytes;
   }
 
   get totalTokens(): number {
-    return this._totalTokens;
+    return this.rustBackend ? this.rustBackend.total_tokens : this._totalTokens;
   }
 
   get avgDocLen(): number {
+    if (this.rustBackend) {
+      return this.rustBackend.avg_doc_len;
+    }
     return this._activeCount > 0 ? this._totalTokens / this._activeCount : 0;
   }
 
@@ -430,6 +492,9 @@ export class FlatKnowledgeIndexBuffer {
   }
 
   getTokenCountForSlot(slot: number): number {
+    if (this.rustBackend) {
+      return this.rustBackend.get_token_count_for_slot(slot);
+    }
     if (!Number.isInteger(slot) || slot < 0 || slot >= this._slotCount) return 0;
     const metaBase = slot * DEMF_META_STRIDE_U32;
     if ((this._metaTable[metaBase + META_FLAGS] & FLAG_ACTIVE) === 0) return 0;
@@ -438,6 +503,10 @@ export class FlatKnowledgeIndexBuffer {
 
   clear(generationId: string | null = null): void {
     this._generationId = generationId;
+    if (this.rustBackend) {
+      this.rustBackend.clear(generationId);
+      return;
+    }
     this._slotCount = 0;
     this._activeCount = 0;
     this._blobUsedBytes = 0;
@@ -465,10 +534,16 @@ export class FlatKnowledgeIndexBuffer {
   }
 
   hasRecord(source: string, id: string): boolean {
+    if (this.rustBackend) {
+      return this.rustBackend.has_record(source, id);
+    }
     return this.slotLookup.has(makeRecordLookupKey(source, id));
   }
 
   getMemoryStats(): FlatKnowledgeIndexStats {
+    if (this.rustBackend) {
+      return JSON.parse(this.rustBackend.get_memory_stats_json()) as FlatKnowledgeIndexStats;
+    }
     const metaTableBytes = this._metaTable.byteLength;
     const utf8BlobBytes = this._utf8Blob.byteLength;
     const vectorMatrixBytes = this._vectorMatrix.byteLength;
@@ -702,6 +777,10 @@ export class FlatKnowledgeIndexBuffer {
    * reclaiming excess capacity down to the next power-of-2 size.
    */
   compact(): void {
+    if (this.rustBackend) {
+      this.rustBackend.compact();
+      return;
+    }
     if (this._activeCount === 0) {
       this.clear(this._generationId);
       return;
@@ -867,6 +946,28 @@ export class FlatKnowledgeIndexBuffer {
     const source = typeof record.source === 'string' && record.source ? record.source : 'learned';
     assertValidKnowledgeSource(source);
 
+    if (this.rustBackend) {
+      const keywords = Array.isArray(record.keywords)
+        ? record.keywords.filter((item): item is string => typeof item === 'string')
+        : [];
+      const aliases = Array.isArray(record.aliases)
+        ? record.aliases.filter((item): item is string => typeof item === 'string')
+        : [];
+      return this.rustBackend.upsert_record_json(
+        JSON.stringify({
+          id: record.id,
+          source,
+          question: typeof record.question === 'string' ? record.question : '',
+          answer: typeof record.answer === 'string' ? record.answer : '',
+          keywords,
+          aliases,
+          categoryId: typeof record.categoryId === 'string' ? record.categoryId : null,
+          category: typeof record.category === 'string' ? record.category : null,
+          status: typeof record.status === 'string' ? record.status : null,
+        }),
+      );
+    }
+
     const key = makeRecordLookupKey(source, record.id);
     const existingSlot = this.slotLookup.get(key);
     let slot: number;
@@ -918,6 +1019,9 @@ export class FlatKnowledgeIndexBuffer {
 
   deleteRecord(source: string, id: string): boolean {
     if (!source || !id) return false;
+    if (this.rustBackend) {
+      return this.rustBackend.delete_record(source, id);
+    }
     const key = makeRecordLookupKey(source, id);
     const slot = this.slotLookup.get(key);
     if (slot === undefined) return false;
@@ -961,6 +1065,78 @@ export class FlatKnowledgeIndexBuffer {
     this.clear(generationId);
     if (totalRows > 0) {
       this.ensureSlotCapacity(totalRows);
+    }
+
+    const rust = this.rustBackend;
+    if (rust) {
+      this._generationId = generationId;
+      rust.bulk_load_begin(generationId, totalRows);
+      const stmtRust = db.prepare(
+        'SELECT source, id, record FROM knowledge_records WHERE generationId = ?',
+      ) as unknown as CursorSqliteStatement;
+      const useCol = typeof stmtRust.getString === 'function';
+      const reused: Record<string, unknown> = {};
+      const chunk: Array<{
+        id: string;
+        source: string;
+        question: string;
+        answer: string;
+        keywords: string[];
+        aliases: string[];
+        categoryId: string | null;
+        category: string | null;
+        status: string | null;
+      }> = [];
+      const flushChunk = () => {
+        if (chunk.length === 0) return;
+        rust.bulk_load_json_chunk(JSON.stringify(chunk));
+        chunk.length = 0;
+      };
+      try {
+        stmtRust.bind([generationId]);
+        while (stmtRust.step()) {
+          let rowSource: string;
+          let rowId: string;
+          let recordJson: string;
+          if (useCol) {
+            rowSource = stmtRust.getString!(0) || '';
+            rowId = stmtRust.getString!(1) || '';
+            recordJson = stmtRust.getString!(2) || '{}';
+          } else {
+            const row = stmtRust.get(reused);
+            rowSource = typeof row.source === 'string' ? row.source : '';
+            rowId = typeof row.id === 'string' ? row.id : '';
+            recordJson = typeof row.record === 'string' ? row.record : '{}';
+          }
+          if (!rowSource || !rowId || SOURCE_TO_CODE[rowSource] === undefined) continue;
+          try {
+            const parsed = JSON.parse(recordJson) as Record<string, unknown> | null;
+            if (!parsed || typeof parsed !== 'object') continue;
+            chunk.push({
+              id: rowId,
+              source: rowSource,
+              question: typeof parsed.question === 'string' ? parsed.question : '',
+              answer: typeof parsed.answer === 'string' ? parsed.answer : '',
+              keywords: Array.isArray(parsed.keywords)
+                ? parsed.keywords.filter((item): item is string => typeof item === 'string')
+                : [],
+              aliases: Array.isArray(parsed.aliases)
+                ? parsed.aliases.filter((item): item is string => typeof item === 'string')
+                : [],
+              categoryId: typeof parsed.categoryId === 'string' ? parsed.categoryId : null,
+              category: typeof parsed.category === 'string' ? parsed.category : null,
+              status: typeof parsed.status === 'string' ? parsed.status : null,
+            });
+            if (chunk.length >= 512) flushChunk();
+          } catch {
+            continue;
+          }
+        }
+        flushChunk();
+      } finally {
+        stmtRust.finalize();
+      }
+      return rust.count;
     }
 
     const stmt = db.prepare(
@@ -1043,6 +1219,11 @@ export class FlatKnowledgeIndexBuffer {
   }
 
   decodeSlot(slot: number): FlatIndexDecodedRecord | null {
+    if (this.rustBackend) {
+      const encoded = this.rustBackend.decode_slot_json(slot);
+      if (!encoded) return null;
+      return JSON.parse(encoded) as FlatIndexDecodedRecord;
+    }
     if (!Number.isInteger(slot) || slot < 0 || slot >= this._slotCount) return null;
     const metaBase = slot * DEMF_META_STRIDE_U32;
     const flags = this._metaTable[metaBase + META_FLAGS];
@@ -1125,6 +1306,13 @@ export class FlatKnowledgeIndexBuffer {
     }
     if (typeof minScore !== 'number' || !Number.isFinite(minScore) || minScore < -1 || minScore > 1) {
       throw new RangeError('Ngưỡng điểm minScore DEMF v2 không hợp lệ.');
+    }
+    if (this.rustBackend) {
+      if (this.rustBackend.count === 0) return [];
+      const rawJson = typeof queryOrVector === 'string'
+        ? this.rustBackend.search_top_k_text_json(queryOrVector, source, limit, minScore, approvedOnly)
+        : this.rustBackend.search_top_k_vector_json(queryOrVector, source, limit, minScore, approvedOnly);
+      return JSON.parse(rawJson) as FlatIndexSearchMatch[];
     }
     if (this._activeCount === 0) return [];
 
@@ -1307,6 +1495,75 @@ export class FlatKnowledgeIndexBuffer {
       left.record.id.localeCompare(right.record.id)
     );
     return matches.slice(0, limit);
+  }
+
+  rerankWithRust(
+    generationId: string,
+    query: string,
+    baseResults: KnowledgeSearchResult[],
+    source: string | null,
+    limit: number,
+    minScore: number,
+  ): HybridKnowledgeSearchResult[] | null {
+    if (!this.rustBackend) return null;
+    const compactCandidates = baseResults.map((item) => ({
+      id: String(item.record.id || ''),
+      source: typeof item.record.source === 'string' ? item.record.source : 'learned',
+      question: typeof item.record.question === 'string' ? item.record.question : '',
+      answer: typeof item.record.answer === 'string' ? item.record.answer : '',
+      keywords: Array.isArray(item.record.keywords)
+        ? item.record.keywords.filter((kw): kw is string => typeof kw === 'string')
+        : [],
+      categoryId: typeof item.record.categoryId === 'string' ? item.record.categoryId : null,
+      status: typeof item.record.status === 'string' ? item.record.status : null,
+      score: Number.isFinite(item.score) ? item.score : 0,
+      retrievalBackend: item.retrievalBackend ?? null,
+    }));
+    const rawJson = this.rustBackend.rerank_candidates_json(
+      generationId,
+      query,
+      JSON.stringify(compactCandidates),
+      source,
+      limit,
+      minScore,
+    );
+    const parsed = JSON.parse(rawJson) as Array<{
+      id: string;
+      source: string;
+      generationId: string;
+      question: string;
+      answer: string;
+      keywords: string[];
+      categoryId: string;
+      status: string;
+      score: number;
+      vectorScore: number;
+      lexicalScore: number;
+      bm25Raw: number;
+      questionCoverage: number;
+      matchedIdentifiers?: string[];
+      retrievalBackend?: KnowledgeSearchResult['retrievalBackend'];
+    }>;
+    return parsed.map((row) => ({
+      record: {
+        id: row.id,
+        source: row.source,
+        generationId: row.generationId,
+        question: row.question,
+        answer: row.answer,
+        keywords: row.keywords,
+        vectorKeys: [],
+        status: row.status,
+        categoryId: row.categoryId,
+      },
+      score: row.score,
+      vectorScore: row.vectorScore,
+      lexicalScore: row.lexicalScore,
+      bm25Raw: row.bm25Raw,
+      questionCoverage: row.questionCoverage,
+      ...(row.matchedIdentifiers?.length ? { matchedIdentifiers: row.matchedIdentifiers } : {}),
+      ...(row.retrievalBackend ? { retrievalBackend: row.retrievalBackend } : {}),
+    }));
   }
 }
 
@@ -1511,6 +1768,10 @@ function rerankResultsWithGlobalBm25(
     minScore?: number;
   } = {},
 ): HybridKnowledgeSearchResult[] {
+  if (index.isRustActive) {
+    const rustReranked = index.rerankWithRust(generationId, query, baseResults, source, limit, minScore);
+    if (rustReranked) return rustReranked;
+  }
   const N = Math.max(index.count, baseResults.length, 1);
   const avgDocLen = index.avgDocLen > 0 ? index.avgDocLen : 20;
   const bm25Context = buildBm25QueryContext(query, index.dfMap, N, index.foldedDfMap);
@@ -1822,7 +2083,7 @@ async function syncWorkerFlatIndexAfterMutation(
     return;
   }
 
-  const activeGenId = generationIndexingModule.sqliteActiveGenerationId(db);
+  const activeGenId = knowledgeStoreModule.sqliteActiveGenerationId(db);
   if (!activeGenId) {
     return;
   }
@@ -1902,6 +2163,11 @@ const isDedicatedWorkerEnv =
 const wasmRuntimeReady = isDedicatedWorkerEnv
   ? loadDemiWasm().then((wasm) => {
       installWasmEngines(wasm);
+      if (wasm?.DemiFlatIndex) {
+        workerFlatIndex.enableRustBackend(wasm.DemiFlatIndex, getDemiWasmMemory());
+      } else {
+        workerFlatIndex.disableRustBackend();
+      }
     }).catch((error) => {
       // Never leave RPC callers hanging: WASM-dependent calls fail per-request
       // with their own errors, while pure-SQL db-invoke paths stay usable.
@@ -1920,8 +2186,8 @@ const wasmRuntimeReady = isDedicatedWorkerEnv
 // ---------------------------------------------------------------------------
 
 const RPC_MODULES: Record<string, Record<string, unknown>> = {
-  knowledgeDatabase: knowledgeDatabaseModule as unknown as Record<string, unknown>,
-  knowledgeBackup: knowledgeBackupModule as unknown as Record<string, unknown>,
+  knowledgeDatabase: knowledgeStoreModule as unknown as Record<string, unknown>,
+  knowledgeBackup: knowledgeStoreModule as unknown as Record<string, unknown>,
 };
 
 const rpcStreamReaders = new Map<number, ReadableStreamDefaultReader<unknown>>();
@@ -1955,7 +2221,7 @@ async function resolveRpcCallable(
 ): Promise<{ callable: (...args: unknown[]) => unknown }> {
   if (store) {
     const db = await requireSqliteKnowledgeDb();
-    const target = (generationIndexingModule as unknown as Record<string, unknown>)[fn];
+    const target = (knowledgeStoreModule as unknown as Record<string, unknown>)[fn];
     if (typeof target !== 'function') {
       throw new Error(`Thao tác kho kiến thức không hợp lệ: ${fn}.`);
     }

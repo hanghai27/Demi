@@ -54,7 +54,7 @@ jobs:
         with:
           tool: wasm-pack@0.13.1
       - name: Build generated WebAssembly package
-        run: wasm-pack build --target web --out-dir public/wasm --out-name demi_wasm
+        run: npm run wasm:build -- --force --require
       - name: Cache Emscripten SDK
         uses: actions/cache@v5
         with:
@@ -131,7 +131,7 @@ jobs:
         with:
           tool: wasm-pack@0.13.1
       - name: Build generated WebAssembly package
-        run: wasm-pack build --target web --out-dir public/wasm --out-name demi_wasm
+        run: npm run wasm:build -- --force --require
       - name: Cache Emscripten SDK
         uses: actions/cache@v5
         with:
@@ -285,7 +285,7 @@ jobs:
         with:
           tool: wasm-pack@0.13.1
       - name: Build generated WebAssembly package
-        run: wasm-pack build --target web --out-dir public/wasm --out-name demi_wasm
+        run: npm run wasm:build -- --force --require
       - name: Cache Emscripten SDK
         uses: actions/cache@v5
         with:
@@ -367,7 +367,7 @@ jobs:
         with:
           tool: wasm-pack@0.13.1
       - name: Build generated WebAssembly package
-        run: wasm-pack build --target web --out-dir public/wasm --out-name demi_wasm
+        run: npm run wasm:build -- --force --require
       - name: Cache Emscripten SDK
         uses: actions/cache@v5
         with:
