@@ -76,6 +76,7 @@ import {
 import {
   createKnowledgeSearchClient,
   createLLMClient,
+  isSearchClientDisposedError,
   recycleKnowledgeWorker,
 } from '../../infrastructure/workers/workerClients.ts';
 
@@ -2486,6 +2487,7 @@ export function createChatController({
     isIndexReady: () => indexReadyRef.current,
     getBundledKnowledge: () => knowledgeData.qaData,
     onSearchError: (error) => {
+      if (isSearchClientDisposedError(error)) return;
       console.warn('Demi: tìm kiếm thất bại; đang dùng phương án dự phòng.', error);
     },
   });
@@ -3464,7 +3466,7 @@ export function useDemiBootstrap({
         indexReadyRef.current = true;
       })
       .catch((error) => {
-        if (cancelled || signal.aborted) return;
+        if (cancelled || signal.aborted || isSearchClientDisposedError(error)) return;
 
         indexReadyRef.current = false;
         if (searchClientRef.current === searchClient) {

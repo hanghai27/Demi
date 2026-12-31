@@ -463,9 +463,23 @@ export function createKnowledgeSearchClient() {
 
     dispose() {
       bridge.markDisposed();
-      bridge.terminateWorker(new Error('Bộ tìm kiếm đã được đóng.'), getRejectError(null));
+      const disposedError = Object.assign(new Error(SEARCH_CLIENT_DISPOSED_MESSAGE), {
+        code: SEARCH_CLIENT_DISPOSED_ERROR_CODE,
+      });
+      bridge.terminateWorker(disposedError, getRejectError(null));
     },
   };
+}
+
+export const SEARCH_CLIENT_DISPOSED_MESSAGE = 'Bộ tìm kiếm đã được đóng.';
+const SEARCH_CLIENT_DISPOSED_ERROR_CODE = 'DEMI_SEARCH_CLIENT_DISPOSED';
+
+export function isSearchClientDisposedError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return (
+    (error as { code?: unknown }).code === SEARCH_CLIENT_DISPOSED_ERROR_CODE ||
+    error.message === SEARCH_CLIENT_DISPOSED_MESSAGE
+  );
 }
 
 interface LLMClientOptions {
