@@ -23,7 +23,7 @@ Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / O
 | **Lõi Rust/WASM (`crates/demi-core`)** | Biên dịch tự động qua `scripts/build-wasm.ts` (`wasm-pack` → `public/wasm/demi_wasm_bg.wasm`), quản lý bộ nhớ tuyến tính DEMF v2 (`DemiFlatIndex`), tìm kiếm lai 2 giai đoạn, BM25 toàn cục, chuẩn hóa tiếng Việt, mở rộng truy vấn hội thoại, phân tích `/learn` và đánh giá 3 tầng |
 | **Công cụ đóng gói Rust CLI (`crates/demi-pack`)** | Thay thế `scripts/build-knowledge-pack.mjs`; xác thực bản ghi, kiểm tra trùng lặp bằng dấu vân tay chuẩn hóa, xuất `.jsonl` theo luồng, đóng gói `.flatbin` nhị phân và ký **SHA-256** |
 | **Tầng TypeScript (Strict)** | React `^19.0.1`, Tailwind CSS `^4.3.3`, điều phối Web Workers (`knowledgeSearch.worker.ts`, `llm.worker.ts`), SQLite OPFS-SAHPool, chạy mô hình Transformers.js và tự động lùi về bản dự phòng TypeScript khi trình duyệt không hỗ trợ WebAssembly |
-| **Đa luồng & Bảo toàn dữ liệu** | Tự bật `SharedArrayBuffer` / WASM threads qua `COOP`/`COEP` + `coi-serviceworker.js`; sao lưu/khôi phục JSON & NDJSON có **staging**, **SHA-256**, đối soát xung đột và rollback nguyên tử |
+| **Đa luồng & Bảo toàn dữ liệu** | Tự bật `SharedArrayBuffer` / WASM threads qua `COOP`/`COEP` + `coi-serviceworker.js`; sao lưu/khôi phục JSON & NDJSON có **staging**, **SHA-256**, đối soát trùng lặp/xuất file (ngưỡng ngữ nghĩa `SEMANTIC_DUPLICATE_THRESHOLD = 0.78`) và rollback nguyên tử |
 
 ---
 
@@ -78,14 +78,14 @@ Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / O
 │   ├── app/                      # App shell (App.tsx) & Tailwind CSS (index.css)
 │   ├── bindings/                 # Cầu nối WASM typed nghiêm ngặt & zero-copy memory (demiWasm.ts)
 │   ├── data/                     # Kho tri thức mặc định (demi-knowledge.json)
-│   ├── engines/                  # learning, llm (Gemma 3) & retrieval (Hybrid / Embedding)
-│   ├── features/                 # chat (UI + runtime 3 tầng) & knowledge (pack/manifest)
-│   ├── infrastructure/           # backup, database (SQLite OPFS) & workers (Search + LLM)
-│   ├── utils/                    # Chuẩn hóa tiếng Việt, tokenize & lưu trữ phiên chat
-│   ├── core.test.ts              # Suite unit/integration & WASM parity test (Node.js)
+│   ├── engines/                  # Mô-đun hợp nhất engines.ts (learning, llm Gemma 3, retrieval)
+│   ├── features/chat/            # UI chat (ChatComponents.tsx) & runtime 3 tầng (chatRuntime.ts)
+│   ├── infrastructure/           # knowledgeStore.ts (SQLite OPFS, backup/restore) & workers (Search + LLM)
+│   ├── utils/                    # coreUtils.ts (chuẩn hóa tiếng Việt, tokenize, đối soát trùng lặp 0.78)
+│   ├── core.test.ts              # Suite unit/integration & WASM parity test (208 tests / 17 suites)
 │   └── ui.test.tsx               # Suite 79 UI test (Vitest + Testing Library)
 ├── benchmark.html                # Trang đo hiệu năng 1M bản ghi trên trình duyệt thật
-├── eslint.config.js              # Cấu hình ESLint cho scripts
+├── eslint.config.js              # Cấu hình ESLint cho scripts/*.mjs
 ├── tsconfig.json                 # TypeScript strict mode
 └── vite.config.ts                # Vite + coi-serviceworker.js
 ```
@@ -118,11 +118,12 @@ npm run preview
 
 ```bash
 npm run rust:test   # Unit test Rust workspace (demi-core + demi-pack)
-npm run wasm:build  # Biên dịch tăng dần Rust/WASM -> public/wasm/
+npm run wasm:build  # Biên dịch tăng dần Rust/WASM -> public/wasm/ (cần wasm-pack)
+npx tsc --noEmit    # Kiểm tra kiểu TypeScript 6 strict (0 lỗi)
 npm run typecheck   # Kiểm tra kiểu TypeScript 7 strict (0 lỗi)
-npm run lint        # Kiểm tra ESLint trên scripts (0 lỗi)
-npm test            # Chạy unit/integration + WASM parity test & 79 UI test (Vitest)
-npm run build       # Biên dịch WASM + production build sạch trong dist/
+npm run lint        # Kiểm tra ESLint trên scripts/*.mjs (0 lỗi)
+npm test            # Chạy core.test.ts (208 tests; 21 test WASM tự bỏ qua nếu thiếu public/wasm) & 79 UI test (Vitest)
+NODE_ENV=production npm run build # Build production sạch trong dist/ (không kèm jsxDEV)
 ```
 
 ### 2. Đóng gói tri thức bằng Rust CLI (`demi-pack`)
