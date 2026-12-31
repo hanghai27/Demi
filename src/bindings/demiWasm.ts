@@ -232,12 +232,38 @@ export function loadDemiWasm(): Promise<DemiWasmModule | null> {
         return null;
       }
       try {
+        const isNodeRuntime = Boolean(
+          (globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node,
+        );
         const wasmBaseUrl = `${import.meta.env.BASE_URL}wasm/`;
-        const generated = await import(
-          /* @vite-ignore */ `${wasmBaseUrl}demi_wasm.js`
-        ) as DemiWasmPackage;
+        let generated: DemiWasmPackage;
+        let initOptions: DemiWasmInitOptions;
 
-        const initOutput = await generated.default({ module_or_path: `${wasmBaseUrl}demi_wasm_bg.wasm` });
+        if (isNodeRuntime) {
+          try {
+            const localModuleUrl = '../../public/wasm/demi_wasm.js';
+            generated = await import(/* @vite-ignore */ localModuleUrl) as DemiWasmPackage;
+            const fsModuleName = 'node:fs/promises';
+            const fsPromises = await import(/* @vite-ignore */ fsModuleName) as {
+              readFile(path: URL): Promise<Uint8Array>;
+            };
+            const localWasmPath = '../../public/wasm/demi_wasm_bg.wasm';
+            const wasmBytes = await fsPromises.readFile(new URL(localWasmPath, import.meta.url));
+            initOptions = { module_or_path: wasmBytes };
+          } catch {
+            generated = await import(
+              /* @vite-ignore */ `${wasmBaseUrl}demi_wasm.js`
+            ) as DemiWasmPackage;
+            initOptions = { module_or_path: `${wasmBaseUrl}demi_wasm_bg.wasm` };
+          }
+        } else {
+          generated = await import(
+            /* @vite-ignore */ `${wasmBaseUrl}demi_wasm.js`
+          ) as DemiWasmPackage;
+          initOptions = { module_or_path: `${wasmBaseUrl}demi_wasm_bg.wasm` };
+        }
+
+        const initOutput = await generated.default(initOptions);
         if (
           initOutput &&
           typeof initOutput === 'object' &&

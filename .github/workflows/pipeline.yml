@@ -43,8 +43,6 @@ jobs:
         run: npm ci --no-audit --no-fund --legacy-peer-deps
       - name: TypeScript validation
         run: npm run typecheck
-      - name: Application tests
-        run: npm test
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -52,7 +50,9 @@ jobs:
         with:
           tool: wasm-pack@0.15.2
       - name: Build generated WebAssembly package
-        run: npm run wasm:build -- --force --require
+        run: npm run wasm:build -- --release --force --require
+      - name: Application tests
+        run: npm test
       - name: Cache Emscripten SDK
         uses: actions/cache@v5
         with:
@@ -128,7 +128,7 @@ jobs:
         with:
           tool: wasm-pack@0.15.2
       - name: Build generated WebAssembly package
-        run: npm run wasm:build -- --force --require
+        run: npm run wasm:build -- --release --force --require
       - name: Cache Emscripten SDK
         uses: actions/cache@v5
         with:
@@ -193,6 +193,14 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund --legacy-peer-deps
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.15.2
+      - name: Build generated WebAssembly package
+        run: npm run wasm:build -- --release --force --require
       - run: npm run check
 
   browser-responsive-smoke:
@@ -279,7 +287,7 @@ jobs:
         with:
           tool: wasm-pack@0.15.2
       - name: Build generated WebAssembly package
-        run: npm run wasm:build -- --force --require
+        run: npm run wasm:build -- --release --force --require
       - name: Cache Emscripten SDK
         uses: actions/cache@v5
         with:
@@ -360,7 +368,7 @@ jobs:
         with:
           tool: wasm-pack@0.15.2
       - name: Build generated WebAssembly package
-        run: npm run wasm:build -- --force --require
+        run: npm run wasm:build -- --release --force --require
       - name: Cache Emscripten SDK
         uses: actions/cache@v5
         with:
