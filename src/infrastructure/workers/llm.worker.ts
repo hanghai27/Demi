@@ -134,6 +134,7 @@ let activeModelRevision: string | null = null;
 let activeDevice: string | null = null;
 let activeDtype: string | null = null;
 let initializedWasmDevice: string | null = null;
+let webgpuFailed = false;
 let interruptCriteria: InstanceType<TransformersModule['InterruptableStoppingCriteria']> | null = null;
 let generating = false;
 let stopRequested = false;
@@ -176,6 +177,15 @@ function isInputOrTemplateError(error: unknown) {
   }
   const message = formatErrorMessage(error, '');
   return /Conversation roles must alternate|apply_chat_template|chat template/i.test(message);
+}
+
+function isWebGpuRuntimeError(error: unknown): boolean {
+  const errName = (error as { name?: unknown } | null)?.name;
+  if (typeof errName === 'string' && /RuntimeError/i.test(errName)) {
+    return true;
+  }
+  const message = formatErrorMessage(error, String(error ?? ''));
+  return /unaligned accesses|RuntimeError/i.test(message);
 }
 
 function resetLoadedModelState() {
@@ -295,7 +305,7 @@ async function chooseRuntime(model: CatalogModel): Promise<RuntimeChoice> {
   }
   const rawDtypes = await getAvailableDtypes(model.id, { revision: model.revision });
   const dtypes = filterAllowedDtypes(rawDtypes);
-  const canUseWebGPU = expectedDevices.includes('webgpu');
+  const canUseWebGPU = !webgpuFailed && expectedDevices.includes('webgpu');
   const adapter = canUseWebGPU && typeof navigator !== 'undefined' && navigator.gpu
     ? await navigator.gpu.requestAdapter().catch(() => null)
     : null;
@@ -451,7 +461,7 @@ async function createPipeline(model: CatalogModel, options: RuntimeChoice, reque
   const { pipeline } = transformers;
   const { adapter, reason: _reason, ...pipelineOptions } = options;
   setOnnxWebGpuAdapter(transformers, pipelineOptions.device === 'webgpu' ? adapter : null);
-  if (initializedWasmDevice === null) {
+  if (initializedWasmDevice !== pipelineOptions.device) {
     configureOnnxWasmPaths(transformers, pipelineOptions.device);
     initializedWasmDevice = pipelineOptions.device;
   }
@@ -577,7 +587,7 @@ async function load(
   }
   emitStatusProgress(requestId, 'checking', 0);
 
-  let options = forceWasm || initializedWasmDevice === 'wasm'
+  let options = forceWasm || webgpuFailed || initializedWasmDevice === 'wasm'
     ? await chooseWasmRuntime(model)
     : await chooseRuntime(model);
   let { cached, budget } = await checkRuntimeBudget(model, options, 'Không đủ dung lượng');
@@ -589,6 +599,11 @@ async function load(
   } catch (initialError) {
     generator = null;
     if (options.device !== 'webgpu') throw initialError;
+
+    webgpuFailed = true;
+    if (isWebGpuRuntimeError(initialError)) {
+      console.warn('Demi: WebGPU gặp lỗi runtime khi nạp mô hình; chuyển hẳn sang WASM CPU cho phiên hiện tại.', initialError);
+    }
 
     emitStatusProgress(requestId, 'gpu-fallback', null);
 
@@ -814,6 +829,11 @@ async function generate(requestId: number, payload: UnknownRecord) {
       }
       if (isInputOrTemplateError(gpuError) || activeDevice !== 'webgpu') {
         throw gpuError;
+      }
+
+      webgpuFailed = true;
+      if (isWebGpuRuntimeError(gpuError)) {
+        console.warn('Demi: WebGPU gặp lỗi runtime khi sinh văn bản; chuyển hẳn sang WASM CPU cho phiên hiện tại.', gpuError);
       }
 
       if (emittedAnyToken) {

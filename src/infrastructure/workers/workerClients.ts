@@ -516,6 +516,7 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged }: LLMCl
   let activeGenerationId: number | null = null;
   let loadedModel: unknown = null;
   let lastRuntimeDevice: string | null = null;
+  let webgpuFailed = false;
   let restartState: LLMRestartState | null = null;
 
   function matchesLoadedModel(candidate: unknown) {
@@ -693,7 +694,7 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged }: LLMCl
   return {
     async load(model: unknown, callbacks: LLMRequestCallbacks = {}) {
       loadedModel = model;
-      const forceWasm = Boolean(callbacks.forceWasm);
+      const forceWasm = Boolean(callbacks.forceWasm) || webgpuFailed;
       try {
         return await request(
           'load',
@@ -706,6 +707,7 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged }: LLMCl
         );
       } catch (error) {
         if ((error as { code?: string } | null)?.code === 'WASM_WORKER_RESTART_REQUIRED' && !forceWasm && !bridge.isDisposed()) {
+          webgpuFailed = true;
           resetWorker();
           return request(
             'load',
@@ -729,7 +731,7 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged }: LLMCl
         prompt: payload.prompt.trim(),
         history: normalizeConversationHistory(payload.history),
       };
-      const allowWasmRestart = Boolean(loadedModel) && !sanitizedPayload.forceWasm;
+      const allowWasmRestart = Boolean(loadedModel) && !sanitizedPayload.forceWasm && !webgpuFailed;
       try {
         return await request(
           'generate',
@@ -741,6 +743,7 @@ export function createLLMClient({ onToken, onProgress, onRuntimeChanged }: LLMCl
           throw error;
         }
         if ((error as { code?: string } | null)?.code === 'WASM_WORKER_RESTART_REQUIRED' && !sanitizedPayload.forceWasm) {
+          webgpuFailed = true;
           return recycleAndRetryGeneration({
             payload: sanitizedPayload,
             callbacks,
