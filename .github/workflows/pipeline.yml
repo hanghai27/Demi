@@ -50,7 +50,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: taiki-e/install-action@v2
         with:
-          tool: wasm-pack@0.13.1
+          tool: wasm-pack@0.15.2
       - name: Build generated WebAssembly package
         run: npm run wasm:build -- --force --require
       - name: Cache Emscripten SDK
@@ -96,7 +96,6 @@ jobs:
             -sINITIAL_MEMORY=268435456 \
             -sMAXIMUM_MEMORY=2147483648 \
             -sSTACK_SIZE=4194304 \
-            -sEXPORTED_FUNCTIONS=_malloc,_free \
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - name: Production build
         run: NODE_ENV=production npm run build
@@ -127,7 +126,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: taiki-e/install-action@v2
         with:
-          tool: wasm-pack@0.13.1
+          tool: wasm-pack@0.15.2
       - name: Build generated WebAssembly package
         run: npm run wasm:build -- --force --require
       - name: Cache Emscripten SDK
@@ -173,7 +172,6 @@ jobs:
             -sINITIAL_MEMORY=268435456 \
             -sMAXIMUM_MEMORY=2147483648 \
             -sSTACK_SIZE=4194304 \
-            -sEXPORTED_FUNCTIONS=_malloc,_free \
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - run: npm test
       - run: npm run typecheck
@@ -252,7 +250,6 @@ jobs:
             -sINITIAL_MEMORY=268435456 \
             -sMAXIMUM_MEMORY=2147483648 \
             -sSTACK_SIZE=4194304 \
-            -sEXPORTED_FUNCTIONS=_malloc,_free \
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - run: NODE_ENV=production npm run build
       - run: npm run test:ui:browser
@@ -280,7 +277,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: taiki-e/install-action@v2
         with:
-          tool: wasm-pack@0.13.1
+          tool: wasm-pack@0.15.2
       - name: Build generated WebAssembly package
         run: npm run wasm:build -- --force --require
       - name: Cache Emscripten SDK
@@ -326,7 +323,6 @@ jobs:
             -sINITIAL_MEMORY=268435456 \
             -sMAXIMUM_MEMORY=2147483648 \
             -sSTACK_SIZE=4194304 \
-            -sEXPORTED_FUNCTIONS=_malloc,_free \
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - name: Production build
         run: NODE_ENV=production npm run build
@@ -362,7 +358,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: taiki-e/install-action@v2
         with:
-          tool: wasm-pack@0.13.1
+          tool: wasm-pack@0.15.2
       - name: Build generated WebAssembly package
         run: npm run wasm:build -- --force --require
       - name: Cache Emscripten SDK
@@ -408,7 +404,6 @@ jobs:
             -sINITIAL_MEMORY=268435456 \
             -sMAXIMUM_MEMORY=2147483648 \
             -sSTACK_SIZE=4194304 \
-            -sEXPORTED_FUNCTIONS=_malloc,_free \
             -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - run: npm test
       - run: npm run typecheck
