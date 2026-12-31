@@ -122,12 +122,8 @@ export interface DemiWasmFlatIndexHandle {
   readonly slot_count: number;
   readonly slot_capacity: number;
   readonly utf8_used_bytes: number;
-  readonly dead_utf8_bytes: number;
   readonly total_tokens: number;
   readonly avg_doc_len: number;
-  readonly vocabulary_size: number;
-  readonly folded_vocabulary_size: number;
-  readonly identifier_count: number;
   meta_table_ptr(): number;
   meta_table_len(): number;
   utf8_blob_ptr(): number;

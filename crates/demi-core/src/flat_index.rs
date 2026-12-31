@@ -1560,11 +1560,6 @@ impl DemiFlatIndex {
     }
 
     #[wasm_bindgen(getter)]
-    pub fn dead_utf8_bytes(&self) -> usize {
-        self.dead_utf8_bytes
-    }
-
-    #[wasm_bindgen(getter)]
     pub fn total_tokens(&self) -> usize {
         self.total_tokens
     }
@@ -1576,21 +1571,6 @@ impl DemiFlatIndex {
         } else {
             0.0
         }
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn vocabulary_size(&self) -> usize {
-        self.df_map.len()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn folded_vocabulary_size(&self) -> usize {
-        self.folded_df_map.len()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn identifier_count(&self) -> usize {
-        self.identifier_index.len()
     }
 
     // Zero-copy linear memory descriptors for TypedArray views in JS/Worker.
