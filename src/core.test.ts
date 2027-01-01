@@ -209,10 +209,14 @@ test('aborts an OPFS Web Lock request after 800ms and returns for the memory fal
     },
   } as Pick<LockManager, 'request'>;
 
+  // Node 22 may unref the timer behind AbortSignal.timeout(), so keep the test
+  // process alive until the lock request's 800 ms abort has been observed.
+  const keepAlive = new Promise<void>((resolve) => setTimeout(resolve, 900));
   const opened = await openSqliteDatabaseWithOpfsLock(async () => {
     openAttempted = true;
     throw new Error('The database must not open without the OPFS lock.');
   }, lockManager);
+  await keepAlive;
 
   assert.equal(opened, null);
   assert.equal(requestAborted, true);
