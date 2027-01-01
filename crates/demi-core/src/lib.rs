@@ -1055,7 +1055,9 @@ pub fn wasm_compute_query_coverage(
 ) -> Result<f64, JsValue> {
     let keywords: Vec<String> = serde_json::from_str(keywords_json)
         .map_err(|error| JsValue::from_str(&format!("Invalid keywords JSON: {error}")))?;
-    Ok(nlp::compute_query_coverage(query, question, answer, &keywords))
+    Ok(nlp::compute_query_coverage(
+        query, question, answer, &keywords,
+    ))
 }
 
 #[wasm_bindgen(js_name = is_social_greeting_or_filler)]
@@ -1120,7 +1122,9 @@ pub fn wasm_semantic_duplicate(
         .map_err(|error| JsValue::from_str(&format!("Invalid left record JSON: {error}")))?;
     let right: serde_json::Value = serde_json::from_str(right_json)
         .map_err(|error| JsValue::from_str(&format!("Invalid right record JSON: {error}")))?;
-    Ok(backup_reconcile::semantic_duplicate(&left, &right, threshold))
+    Ok(backup_reconcile::semantic_duplicate(
+        &left, &right, threshold,
+    ))
 }
 
 #[wasm_bindgen(js_name = create_knowledge_export_report)]
@@ -1240,8 +1244,9 @@ pub fn wasm_validate_generation_transition(
     to_status: &str,
     checksum: Option<String>,
 ) -> Result<bool, JsValue> {
-    let from: storage_ops::GenerationStatus = serde_json::from_value(serde_json::json!(from_status))
-        .map_err(|error| JsValue::from_str(&format!("Invalid from status: {error}")))?;
+    let from: storage_ops::GenerationStatus =
+        serde_json::from_value(serde_json::json!(from_status))
+            .map_err(|error| JsValue::from_str(&format!("Invalid from status: {error}")))?;
     let to: storage_ops::GenerationStatus = serde_json::from_value(serde_json::json!(to_status))
         .map_err(|error| JsValue::from_str(&format!("Invalid to status: {error}")))?;
     storage_ops::validate_generation_transition(&from, &to, checksum.as_deref())
@@ -1254,8 +1259,9 @@ pub fn wasm_validate_restore_stage_transition(
     from_status: &str,
     to_status: &str,
 ) -> Result<bool, JsValue> {
-    let from: storage_ops::RestoreStageStatus = serde_json::from_value(serde_json::json!(from_status))
-        .map_err(|error| JsValue::from_str(&format!("Invalid from restore status: {error}")))?;
+    let from: storage_ops::RestoreStageStatus =
+        serde_json::from_value(serde_json::json!(from_status))
+            .map_err(|error| JsValue::from_str(&format!("Invalid from restore status: {error}")))?;
     let to: storage_ops::RestoreStageStatus = serde_json::from_value(serde_json::json!(to_status))
         .map_err(|error| JsValue::from_str(&format!("Invalid to restore status: {error}")))?;
     storage_ops::validate_restore_stage_transition(&from, &to)

@@ -270,7 +270,9 @@ fn is_specific_keyword_comparable(
     if prepared_keyword.tokens.is_empty() {
         return prepared_keyword.char_length >= 2;
     }
-    let single_token = prepared_keyword.tokens.iter().next().unwrap();
+    let Some(single_token) = prepared_keyword.tokens.iter().next() else {
+        return false;
+    };
     if single_token.len() < 2 || is_generic_keyword_token(single_token) {
         return false;
     }

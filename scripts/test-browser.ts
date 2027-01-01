@@ -37,26 +37,9 @@ interface WasmDemfResult {
   normalized: string;
   folded: string;
   ranked: number[];
-}
-
-interface UsearchBrowserReport {
-  version: string;
-  inserted: number;
-  nearestKey: number;
-  restoredNearestKey: number;
-  checkpointBytes: number;
-  restoredCount: number;
-  removalVerified: boolean;
-  memoryUsageBytes: number;
-}
-
-interface UsearchHnswE2eReport {
-  usearchIndexed: number;
-  processed: number;
-  usearchError: string | null;
-  metadata: unknown;
-  retrievalBackend: string | null;
-  ids: string[];
+  annIds: string[];
+  compactedActiveRecords: number;
+  pretrainedHnswKeys: number[];
 }
 
 function resolveChromiumExecutablePath(): string | undefined {
@@ -629,112 +612,60 @@ async function runWasmSuite(): Promise<void> {
           { id: 'duplicate', question: 'Xin chào', answer: 'Bản đã học', status: 'approved', source: 'learned', normalizedQuestion: 'xin chao', normalizedAliases: [], tokens: ['xin', 'chao', 'demi'] },
           { id: 'rejected', question: 'Xin chào', answer: 'Không được chọn', status: 'rejected', source: 'learned', normalizedQuestion: 'xin chao', normalizedAliases: [], tokens: ['xin', 'chao', 'demi'] },
         ];
+        const index = new wasm.DemiFlatIndex(128, 16, 256);
+        let annIds;
+        let compactedActiveRecords;
+        try {
+          index.upsert_record_json(JSON.stringify({
+            id: 'ann-match', source: 'learned', question: 'Rust WASM vector search',
+            answer: 'Approximate nearest neighbors', embeddingInput: 'Rust WASM vector search',
+          }));
+          index.upsert_record_json(JSON.stringify({
+            id: 'ann-other', source: 'learned', question: 'Traditional Vietnamese soup',
+            answer: 'Simmer beef bones with spices', embeddingInput: 'Traditional Vietnamese soup',
+          }));
+          const query = wasm.embed_text_offline('Rust WASM vector search', 128);
+          const nearest = JSON.parse(index.search_top_k_vector_json(query, null, 2, -1, true));
+          if (nearest[0]?.record.id !== 'ann-match') throw new Error('Rust HNSW nearest-vector query failed.');
+          index.upsert_record_json(JSON.stringify({
+            id: 'ann-match', source: 'learned', question: 'Rust WASM vector search',
+            answer: 'Updated answer', embeddingInput: 'Rust WASM vector search',
+          }));
+          const updated = JSON.parse(index.search_top_k_vector_json(query, null, 2, -1, true));
+          if (updated.filter((item) => item.record.id === 'ann-match').length !== 1) {
+            throw new Error('Rust HNSW returned a stale duplicate after update.');
+          }
+          index.delete_record('learned', 'ann-other');
+          index.compact();
+          const compacted = JSON.parse(index.search_top_k_vector_json(query, null, 2, -1, true));
+          annIds = compacted.map((item) => item.record.id);
+          compactedActiveRecords = JSON.parse(index.get_memory_stats_json()).activeRecords;
+        } finally {
+          index.free();
+        }
+        const pretrainedIndex = new wasm.DemiHnswIndex(3);
+        let pretrainedHnswKeys;
+        try {
+          pretrainedIndex.add(101, new Float32Array([1, 0, 0]));
+          pretrainedIndex.add(202, new Float32Array([0, 1, 0]));
+          const nearest = pretrainedIndex.search_keys(new Float32Array([0.99, 0.01, 0]), 2);
+          if (nearest[0] !== 101) throw new Error('Rust pretrained HNSW nearest-key query failed.');
+          if (!pretrainedIndex.remove(101)) throw new Error('Rust pretrained HNSW soft delete failed.');
+          pretrainedHnswKeys = Array.from(pretrainedIndex.search_keys(new Float32Array([0.99, 0.01, 0]), 2));
+        } finally {
+          pretrainedIndex.free();
+        }
         return {
           version: wasm.wasm_api_version(),
           normalized: wasm.normalize_text('  Xin, chào! 🚀  '),
           folded: wasm.normalize_search_text('Xin chào, thế giới!'),
           ranked: JSON.parse(wasm.rank_lexical_candidates(JSON.stringify(records), JSON.stringify(['xin', 'chao']), 'xin chao', null, 10)),
+          annIds,
+          compactedActiveRecords,
+          pretrainedHnswKeys,
         };
       })(${JSON.stringify(basePath)})
     `)) as WasmDemfResult;
-
-    const usearchReport = (await page.evaluate(`
-      (async (path) => {
-        const moduleUrl = new URL(path + 'wasm/usearch.js', location.origin).href;
-        const generated = await import(moduleUrl);
-        const module = await generated.default({
-          locateFile: (file) => /^(?:https?:|blob:|data:)/.test(file) ? file : new URL(path + 'wasm/' + file, location.origin).href,
-        });
-        if (typeof module.loadDynamicLibrary !== 'function') {
-          throw new Error('USearch host WASM was not built with dynamic-library support.');
-        }
-        const sideModuleResponse = await fetch(new URL(path + 'wasm/libusearch_c.so', location.origin).href);
-        if (!sideModuleResponse.ok) throw new Error('USearch side module HTTP ' + sideModuleResponse.status);
-        const sideModuleBytes = new Uint8Array(await sideModuleResponse.arrayBuffer());
-        if (sideModuleBytes[0] !== 0 || sideModuleBytes[1] !== 0x61 || sideModuleBytes[2] !== 0x73 || sideModuleBytes[3] !== 0x6d) {
-          throw new Error('USearch side module asset did not return WebAssembly bytes.');
-        }
-        await module.loadDynamicLibrary('libusearch_c.so', { loadAsync: true, global: true, nodelete: true });
-        const readError = () => String(module.cwrap('demi_usearch_last_error', 'string', [])() || 'USearch WASM failed.');
-        const version = module.cwrap('demi_usearch_version', 'string', [])();
-        if (version !== '2.26.2') throw new Error('Expected USearch 2.26.2, received ' + (version || 'no version') + '.');
-        const handle = module.cwrap('demi_usearch_create', 'number', ['number'])(3);
-        if (!handle) throw new Error(readError());
-        if (module.cwrap('demi_usearch_reserve', 'number', ['number', 'number'])(handle, 2) !== 0) throw new Error(readError());
-        const add = module.cwrap('demi_usearch_add', 'number', ['number', 'number', 'number']);
-        const addVector = (key, values) => {
-          const pointer = module._malloc(values.byteLength);
-          if (!pointer) throw new Error('USearch test could not allocate vector memory.');
-          try {
-            module.HEAPF32.set(values, pointer >>> 2);
-            if (add(handle, key, pointer) !== 0) throw new Error(readError());
-          } finally {
-            module._free(pointer);
-          }
-        };
-        addVector(101, new Float32Array([1, 0, 0]));
-        addVector(202, new Float32Array([0, 1, 0]));
-        const search = module.cwrap('demi_usearch_search', 'number', ['number', 'number', 'number', 'number', 'number']);
-        const runSearch = (indexHandle, query, wanted) => {
-          const qp = module._malloc(query.byteLength);
-          const kp = module._malloc(wanted * Uint32Array.BYTES_PER_ELEMENT);
-          const dp = module._malloc(wanted * Float32Array.BYTES_PER_ELEMENT);
-          if (!qp || !kp || !dp) throw new Error('USearch test could not allocate search buffers.');
-          try {
-            module.HEAPF32.set(query, qp >>> 2);
-            const found = search(indexHandle, qp, wanted, kp, dp);
-            if (found < 0) throw new Error(readError());
-            return Array.from(module.HEAPU32.slice(kp >>> 2, (kp >>> 2) + found));
-          } finally {
-            module._free(qp);
-            module._free(kp);
-            module._free(dp);
-          }
-        };
-        const nearest = runSearch(handle, new Float32Array([0.99, 0.01, 0]), 2);
-        if (nearest[0] !== 101) throw new Error('USearch nearest key mismatch: ' + nearest[0]);
-        const length = module.cwrap('demi_usearch_serialized_length', 'number', ['number'])(handle);
-        if (!length) throw new Error(readError());
-        const outPtr = module._malloc(length);
-        if (!outPtr) throw new Error('USearch test could not allocate checkpoint buffer.');
-        let checkpoint;
-        try {
-          if (module.cwrap('demi_usearch_save_buffer', 'number', ['number', 'number', 'number'])(handle, outPtr, length) !== 0) throw new Error(readError());
-          checkpoint = module.HEAPU8.slice(outPtr, outPtr + length);
-        } finally {
-          module._free(outPtr);
-        }
-        const inPtr = module._malloc(checkpoint.byteLength);
-        if (!inPtr) throw new Error('USearch test could not allocate restore buffer.');
-        let restored;
-        try {
-          module.HEAPU8.set(checkpoint, inPtr);
-          restored = module.cwrap('demi_usearch_restore', 'number', ['number', 'number', 'number'])(3, inPtr, checkpoint.byteLength);
-          if (!restored) throw new Error(readError());
-        } finally {
-          module._free(inPtr);
-        }
-        const size = module.cwrap('demi_usearch_size', 'number', ['number']);
-        if (size(restored) !== 2) throw new Error('USearch checkpoint did not restore two vectors.');
-        const restoredNearest = runSearch(restored, new Float32Array([0.99, 0.01, 0]), 1);
-        if (module.cwrap('demi_usearch_remove', 'number', ['number', 'number'])(restored, 202) !== 1 || size(restored) !== 1) throw new Error(readError());
-        const memoryUsage = module.cwrap('demi_usearch_memory_usage', 'number', ['number']);
-        const report = {
-          version,
-          inserted: size(handle),
-          nearestKey: nearest[0],
-          restoredNearestKey: restoredNearest[0],
-          checkpointBytes: checkpoint.byteLength,
-          restoredCount: 2,
-          removalVerified: size(restored) === 1,
-          memoryUsageBytes: memoryUsage(restored),
-        };
-        const free = module.cwrap('demi_usearch_free', null, ['number']);
-        free(restored);
-        free(handle);
-        return report;
-      })(${JSON.stringify(basePath)})
-    `)) as UsearchBrowserReport;
 
     assert.match(result.version, /^demi-wasm\//);
     assert.equal(result.normalized, 'xin chào');
@@ -744,89 +675,12 @@ async function runWasmSuite(): Promise<void> {
       [1],
       'WASM ranking must keep the higher-priority learned record and exclude rejected records.',
     );
+    assert.deepEqual(result.annIds, ['ann-match']);
+    assert.equal(result.compactedActiveRecords, 1);
+    assert.deepEqual(result.pretrainedHnswKeys, [202]);
     assert.deepEqual(pageErrors, [], `Browser page errors: ${pageErrors.join('; ')}`);
-    assert.equal(usearchReport.nearestKey, 101);
-    assert.equal(usearchReport.restoredNearestKey, 101);
-    assert.equal(usearchReport.removalVerified, true);
 
-    const e2ePort = Number.parseInt(process.env.DEMI_WASM_E2E_PORT || '4183', 10);
-    const e2eServer = spawnViteDev(e2ePort);
-    try {
-      await waitForHttpReady(
-        e2eServer,
-        `http://127.0.0.1:${e2ePort}/benchmark.html`,
-        'Vite dev server stopped before becoming ready.',
-        'Timed out waiting for Vite dev server.',
-      );
-
-      const e2ePage = await browser.newPage();
-      const e2eErrors: string[] = [];
-      e2ePage.on('pageerror', (error) => e2eErrors.push(error.message));
-      e2ePage.setDefaultTimeout(30 * 60 * 1000);
-      await e2ePage.goto(`http://127.0.0.1:${e2ePort}/benchmark.html`, { waitUntil: 'domcontentloaded' });
-
-      const hnsw = (await e2ePage.evaluate(`
-        (async () => {
-          await import('/src/infrastructure/workers/workerClients.ts');
-          const model = await import('/src/engines/engines.ts');
-          await model.installPretrainedEmbeddingModel(() => {});
-          const database = await import('/src/infrastructure/knowledgeStore.ts');
-          await database.deleteKnowledgeDatabase();
-          const texts = [
-            'A recursive function calls itself with a smaller input until it reaches a base case.',
-            'Hàm đệ quy gọi lại chính nó với đầu vào nhỏ hơn cho đến khi gặp điều kiện dừng.',
-            'Cây xanh phát triển khỏe mạnh khi được tưới nước đều đặn.',
-          ];
-          await model.embedTextsPretrained(texts);
-          await database.setKnowledgeMetadata('pretrained-embedding-v1', {
-            ready: true, model: 'e2e-hnsw', dtype: 'fp32', dimensions: 384,
-          });
-          await database.putKnowledgeRecords([
-            { id: 'recursion-english', question: 'How does a recursive function work?', answer: texts[0], status: 'approved' },
-            { id: 'recursion-vietnamese', question: 'Hàm đệ quy hoạt động như thế nào?', answer: texts[1], status: 'approved' },
-            { id: 'tree-care', question: 'Cách chăm sóc cây xanh', answer: texts[2], status: 'approved' },
-          ], { source: 'learned' });
-          const index = await database.rebuildPretrainedEmbeddingIndex({ batchSize: 16 });
-          const metadata = await database.getKnowledgeMetadata('pretrained-embedding-v1');
-          const results = await database.searchPretrainedKnowledgeVectors(texts[0], {
-            source: 'learned', limit: 5, candidateLimit: 100, minScore: -1,
-          });
-          return {
-            usearchIndexed: index.usearchIndexed,
-            processed: index.processed,
-            usearchError: index.usearchError || null,
-            metadata,
-            retrievalBackend: results?.[0]?.retrievalBackend || null,
-            ids: (results || []).map((item) => item.record.id),
-          };
-        })()
-      `)) as UsearchHnswE2eReport;
-
-      assert.ok(
-        hnsw.usearchIndexed > 0,
-        `rebuildPretrainedEmbeddingIndex must build a real USearch HNSW index, got ${JSON.stringify(hnsw)}.`,
-      );
-      assert.equal(
-        hnsw.retrievalBackend,
-        'usearch-hnsw',
-        `searchPretrainedKnowledgeVectors must execute a USearch HNSW query, got ${JSON.stringify(hnsw)}.`,
-      );
-      assert.equal(
-        hnsw.ids[0],
-        'recursion-english',
-        'HNSW-backed pretrained vector search should rank the matching concept first.',
-      );
-      assert.deepEqual(e2eErrors, [], `Browser page errors: ${e2eErrors.join('; ')}`);
-      console.log('USearch HNSW end-to-end validation passed:', JSON.stringify(hnsw));
-      await e2ePage.close();
-    } finally {
-      await stopChildServer(e2eServer);
-    }
-
-    console.log(
-      'Demi + USearch WASM browser validation passed:',
-      JSON.stringify({ demi: result, usearch: usearchReport }),
-    );
+    console.log('Demi Rust/WASM HNSW browser validation passed:', JSON.stringify(result));
   } finally {
     await browser?.close();
     await stopChildServer(server);

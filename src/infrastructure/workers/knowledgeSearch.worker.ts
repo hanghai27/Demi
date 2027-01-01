@@ -245,6 +245,7 @@ export interface FlatKnowledgeIndexStats {
   avgDocLen: number;
   vocabularySize: number;
   identifierCount: number;
+  wasmLinearMemoryBytes?: number;
 }
 
 function nextPowerOfTwo(value: number): number {
@@ -2355,6 +2356,7 @@ const SUPPORTED_WORKER_TYPES = new Set([
   'resolve-export-report',
   'sync-flat-index',
   'flat-index-stats',
+  'compact-flat-index',
 ]);
 
 if (isDedicatedWorkerEnv) {
@@ -2396,7 +2398,23 @@ if (isDedicatedWorkerEnv) {
           channel,
           result: {
             ...workerFlatIndex.getMemoryStats(),
+            wasmLinearMemoryBytes: getDemiWasmMemory()?.buffer.byteLength ?? 0,
             buildMs,
+          },
+        });
+        return;
+      }
+
+      if (type === 'compact-flat-index') {
+        const start = performance.now();
+        workerFlatIndex.compact();
+        self.postMessage({
+          requestId,
+          channel,
+          result: {
+            ...workerFlatIndex.getMemoryStats(),
+            wasmLinearMemoryBytes: getDemiWasmMemory()?.buffer.byteLength ?? 0,
+            compactMs: Number((performance.now() - start).toFixed(2)),
           },
         });
         return;
@@ -2406,7 +2424,10 @@ if (isDedicatedWorkerEnv) {
         self.postMessage({
           requestId,
           channel,
-          result: workerFlatIndex.getMemoryStats(),
+          result: {
+            ...workerFlatIndex.getMemoryStats(),
+            wasmLinearMemoryBytes: getDemiWasmMemory()?.buffer.byteLength ?? 0,
+          },
         });
         return;
       }

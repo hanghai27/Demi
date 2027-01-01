@@ -4,7 +4,10 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use hnsw::{Hnsw, Params as HnswParams, Searcher as HnswSearcher};
+use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
+use space::{Metric, Neighbor};
 use wasm_bindgen::prelude::*;
 
 use crate::embedding::embed_text_offline;
@@ -37,7 +40,36 @@ const FLAG_APPROVED: u32 = 1 << 3;
 
 const COMPACT_DEAD_BYTE_MIN: usize = 65_536;
 const COMPACT_DEAD_SLOT_MIN: usize = 1024;
+const COMPACT_DEAD_ANN_MIN: usize = 1024;
 const KEYWORD_SEPARATOR: char = '\u{001f}';
+const HNSW_EF_CONSTRUCTION: usize = 64;
+const HNSW_INITIAL_CANDIDATES: usize = 64;
+
+struct CosineMetric;
+
+impl Metric<Vec<f32>> for CosineMetric {
+    type Unit = u32;
+
+    fn distance(&self, left: &Vec<f32>, right: &Vec<f32>) -> Self::Unit {
+        let dot = left
+            .iter()
+            .zip(right.iter())
+            .map(|(a, b)| a * b)
+            .sum::<f32>()
+            .clamp(-1.0, 1.0);
+        let chord_distance = libm::sqrtf(((1.0 - dot) * 0.5).max(0.0));
+        (chord_distance * u32::MAX as f32) as u32
+    }
+}
+
+type DemfHnsw = Hnsw<CosineMetric, Vec<f32>, Pcg64, 16, 32>;
+
+fn new_demf_hnsw() -> DemfHnsw {
+    Hnsw::new_params(
+        CosineMetric,
+        HnswParams::new().ef_construction(HNSW_EF_CONSTRUCTION),
+    )
+}
 
 pub const DEMF_BM25_K1: f64 = 1.2;
 pub const DEMF_BM25_B: f64 = 0.75;
@@ -54,7 +86,7 @@ fn next_power_of_two(value: usize) -> usize {
     if value <= 1 {
         1
     } else {
-        value.next_power_of_two()
+        value.checked_next_power_of_two().unwrap_or(usize::MAX)
     }
 }
 
@@ -150,7 +182,7 @@ fn build_record_embedding_input(
 
 fn is_approved_status(status: Option<&str>) -> bool {
     match status {
-        None | Some("") | Some("approved") => true,
+        None | Some("") | Some("approved") | Some("published") => true,
         Some(_) => false,
     }
 }
@@ -361,6 +393,10 @@ pub struct DemiFlatIndex {
     meta_table: Vec<u32>,
     utf8_blob: Vec<u8>,
     vector_matrix: Vec<f32>,
+    ann_index: DemfHnsw,
+    ann_slot_refs: Vec<(u32, usize)>,
+    slot_ann_revisions: Vec<usize>,
+    ann_insert_searcher: HnswSearcher<u32>,
     generation_id: Option<String>,
     slot_capacity: usize,
     slot_count: usize,
@@ -385,15 +421,48 @@ impl DemiFlatIndex {
         if !(32..=4096).contains(&dimensions) {
             return Err("Số chiều vector DEMF v2 phải nằm trong khoảng 32–4.096.".into());
         }
-        let init_slots = next_power_of_two(initial_slot_capacity.max(16));
-        let init_blob = next_power_of_two(initial_blob_capacity.max(256));
+        let init_slots = initial_slot_capacity
+            .max(16)
+            .checked_next_power_of_two()
+            .ok_or_else(|| "Dung lượng slot DEMF v2 vượt quá giới hạn.".to_owned())?;
+        let init_blob = initial_blob_capacity
+            .max(256)
+            .checked_next_power_of_two()
+            .ok_or_else(|| "Dung lượng UTF-8 DEMF v2 vượt quá giới hạn.".to_owned())?;
+        if init_slots > u32::MAX as usize || init_blob > u32::MAX as usize {
+            return Err("Dung lượng DEMF v2 vượt quá giới hạn địa chỉ 32-bit.".into());
+        }
+        let meta_len = init_slots
+            .checked_mul(DEMF_META_STRIDE_U32)
+            .ok_or_else(|| "Bảng metadata DEMF v2 vượt quá giới hạn.".to_owned())?;
+        let vector_len = init_slots
+            .checked_mul(dimensions)
+            .ok_or_else(|| "Ma trận vector DEMF v2 vượt quá giới hạn.".to_owned())?;
+        let mut meta_table = Vec::new();
+        meta_table
+            .try_reserve_exact(meta_len)
+            .map_err(|error| format!("Không thể cấp phát metadata DEMF v2: {error}"))?;
+        meta_table.resize(meta_len, 0u32);
+        let mut vector_matrix = Vec::new();
+        vector_matrix
+            .try_reserve_exact(vector_len)
+            .map_err(|error| format!("Không thể cấp phát vector DEMF v2: {error}"))?;
+        vector_matrix.resize(vector_len, 0.0f32);
+        let mut utf8_blob = Vec::new();
+        utf8_blob
+            .try_reserve_exact(init_blob)
+            .map_err(|error| format!("Không thể cấp phát UTF-8 DEMF v2: {error}"))?;
         Ok(Self {
             dimensions,
             initial_slot_capacity: init_slots,
             initial_blob_capacity: init_blob,
-            meta_table: vec![0u32; init_slots * DEMF_META_STRIDE_U32],
-            utf8_blob: Vec::with_capacity(init_blob),
-            vector_matrix: vec![0.0f32; init_slots * dimensions],
+            meta_table,
+            utf8_blob,
+            vector_matrix,
+            ann_index: new_demf_hnsw(),
+            ann_slot_refs: Vec::new(),
+            slot_ann_revisions: vec![0; init_slots],
+            ann_insert_searcher: HnswSearcher::new(),
             generation_id: None,
             slot_capacity: init_slots,
             slot_count: 0,
@@ -417,7 +486,19 @@ impl DemiFlatIndex {
         let next_slots = next_power_of_two(required_slots.max(self.slot_capacity * 2));
         self.meta_table.resize(next_slots * DEMF_META_STRIDE_U32, 0);
         self.vector_matrix.resize(next_slots * self.dimensions, 0.0);
+        self.slot_ann_revisions.resize(next_slots, 0);
         self.slot_capacity = next_slots;
+    }
+
+    fn insert_ann_vector(&mut self, slot: u32, vector: Vec<f32>) {
+        let ann_id = self.ann_index.insert(vector, &mut self.ann_insert_searcher);
+        let Some(revision) = ann_id.checked_add(1) else {
+            return;
+        };
+        self.ann_slot_refs.push((slot, revision));
+        if let Some(slot_revision) = self.slot_ann_revisions.get_mut(slot as usize) {
+            *slot_revision = revision;
+        }
     }
 
     fn append_utf8_field(&mut self, text: &str) -> (u32, u32) {
@@ -436,8 +517,13 @@ impl DemiFlatIndex {
             return "";
         }
         let start = offset as usize;
-        let end = start + len as usize;
-        std::str::from_utf8(&self.utf8_blob[start..end]).unwrap_or("")
+        let Some(end) = start.checked_add(len as usize) else {
+            return "";
+        };
+        self.utf8_blob
+            .get(start..end)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or("")
     }
 
     fn add_dead_bytes_for_slot(&mut self, meta_base: usize) {
@@ -445,7 +531,8 @@ impl DemiFlatIndex {
             + self.meta_table[meta_base + META_QUESTION_LEN]
             + self.meta_table[meta_base + META_ANSWER_LEN]
             + self.meta_table[meta_base + META_KEYWORDS_LEN]
-            + self.meta_table[meta_base + META_CATEGORY_LEN]) as usize;
+            + self.meta_table[meta_base + META_CATEGORY_LEN])
+            as usize;
     }
 
     fn add_slot_lexical_stats(
@@ -577,6 +664,13 @@ impl DemiFlatIndex {
 
     fn compact_utf8_blob_if_needed(&mut self) {
         let dead_slots = self.slot_count.saturating_sub(self.active_count);
+        let dead_ann_nodes = self.ann_index.len().saturating_sub(self.active_count);
+        if dead_ann_nodes >= COMPACT_DEAD_ANN_MIN
+            && dead_ann_nodes.saturating_mul(2) > self.ann_index.len()
+        {
+            self.compact();
+            return;
+        }
         if dead_slots >= COMPACT_DEAD_SLOT_MIN && dead_slots * 2 > self.slot_count {
             self.compact();
             return;
@@ -653,9 +747,11 @@ impl DemiFlatIndex {
         self.meta_table[meta_base + META_KEYWORDS_LEN] = kw_slice.1;
         self.meta_table[meta_base + META_CATEGORY_OFFSET] = cat_slice.0;
         self.meta_table[meta_base + META_CATEGORY_LEN] = cat_slice.1;
-        self.meta_table[meta_base + META_FLAGS] =
-            (source_code & SOURCE_CODE_MASK) | FLAG_ACTIVE | if approved { FLAG_APPROVED } else { 0 };
+        self.meta_table[meta_base + META_FLAGS] = (source_code & SOURCE_CODE_MASK)
+            | FLAG_ACTIVE
+            | if approved { FLAG_APPROVED } else { 0 };
         self.meta_table[meta_base + META_TOKEN_COUNT] = token_count as u32;
+        self.insert_ann_vector(slot, vector);
         Ok(())
     }
 
@@ -663,7 +759,11 @@ impl DemiFlatIndex {
         if input.id.is_empty() {
             return Err("Bản ghi DEMF v2 phải có id hợp lệ.".into());
         }
-        let source = input.source.as_deref().filter(|s| !s.is_empty()).unwrap_or("learned");
+        let source = input
+            .source
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("learned");
         let source_code = source_to_code(source)
             .ok_or_else(|| format!("Nguồn kiến thức không hợp lệ cho DEMF v2: {source}."))?;
 
@@ -686,7 +786,8 @@ impl DemiFlatIndex {
         };
 
         let packed_keywords = merge_keyword_strings(&input.keywords, &input.aliases);
-        let category_id = extract_category_id(input.category_id.as_deref(), input.category.as_deref());
+        let category_id =
+            extract_category_id(input.category_id.as_deref(), input.category.as_deref());
         let approved = is_approved_status(input.status.as_deref());
         let embedding_input = input
             .embedding_input
@@ -786,7 +887,12 @@ impl DemiFlatIndex {
         })
     }
 
-    fn is_slot_eligible(&self, slot: usize, source_filter: Option<u32>, approved_only: bool) -> bool {
+    fn is_slot_eligible(
+        &self,
+        slot: usize,
+        source_filter: Option<u32>,
+        approved_only: bool,
+    ) -> bool {
         let flags = self.meta_table[slot * DEMF_META_STRIDE_U32 + META_FLAGS];
         if (flags & FLAG_ACTIVE) == 0 {
             return false;
@@ -849,7 +955,10 @@ impl DemiFlatIndex {
             if bucket.is_empty() {
                 continue;
             }
-            let df = *self.folded_df_map.get(&kw).unwrap_or(&(bucket.len() as u32)) as f64;
+            let df = *self
+                .folded_df_map
+                .get(&kw)
+                .unwrap_or(&(bucket.len() as u32)) as f64;
             if self.active_count >= DEMF_RARE_CORPUS_MIN_DOCS && df > n * 0.6 {
                 continue;
             }
@@ -869,7 +978,11 @@ impl DemiFlatIndex {
                 .unwrap_or(Ordering::Equal)
                 .then_with(|| left.0.cmp(&right.0))
         });
-        ranked.into_iter().take(max_slots).map(|(slot, _)| slot).collect()
+        ranked
+            .into_iter()
+            .take(max_slots)
+            .map(|(slot, _)| slot)
+            .collect()
     }
 
     fn build_bm25_context(&self, query_text: &str, corpus_size: usize) -> Bm25QueryContext {
@@ -896,7 +1009,8 @@ impl DemiFlatIndex {
 
         let query_phrase = query_tokens.join(" ");
         let folded_query_phrase = fold_vietnamese_text(&query_phrase);
-        let has_phrase_length = unique_query_tokens.len() >= 2 || query_phrase.encode_utf16().count() >= 5;
+        let has_phrase_length =
+            unique_query_tokens.len() >= 2 || query_phrase.encode_utf16().count() >= 5;
 
         Bm25QueryContext {
             corpus_size: n,
@@ -927,7 +1041,8 @@ impl DemiFlatIndex {
             1.0
         };
         let packed_keywords = keywords.join(&KEYWORD_SEPARATOR.to_string());
-        let doc_tokens = tokenize_demf_text(&build_slot_lexical_text(question, answer, &packed_keywords));
+        let doc_tokens =
+            tokenize_demf_text(&build_slot_lexical_text(question, answer, &packed_keywords));
         let effective_dl = if doc_length_override > 0 {
             doc_length_override
         } else {
@@ -956,8 +1071,8 @@ impl DemiFlatIndex {
 
         for qt in &ctx.unique_query_tokens {
             let fqt = fold_vietnamese_text(qt);
-            let is_filler = is_demf_filler_token(qt)
-                || (!fqt.is_empty() && is_demf_filler_token(&fqt));
+            let is_filler =
+                is_demf_filler_token(qt) || (!fqt.is_empty() && is_demf_filler_token(&fqt));
             let mut tf = *tf_map.get(qt).unwrap_or(&0.0);
             let mut idf = *ctx.idf_map.get(qt).unwrap_or(&0.0);
             if tf <= 0.0 && !fqt.is_empty() && !is_filler {
@@ -1127,7 +1242,8 @@ impl DemiFlatIndex {
             let Some(decoded) = self.decode_slot(slot) else {
                 continue;
             };
-            let dl = self.meta_table[slot as usize * DEMF_META_STRIDE_U32 + META_TOKEN_COUNT] as usize;
+            let dl =
+                self.meta_table[slot as usize * DEMF_META_STRIDE_U32 + META_TOKEN_COUNT] as usize;
             let bm25 = self.score_document_bm25_hybrid(
                 query,
                 &bm25_ctx,
@@ -1209,7 +1325,7 @@ impl DemiFlatIndex {
         Ok(matches)
     }
 
-    /// Vector-only Top-K cosine scan over Rust linear memory.
+    /// HNSW candidate search with exact cosine rescoring over DEMF vectors.
     pub fn search_top_k_vector(
         &self,
         query_vec: &[f32],
@@ -1242,15 +1358,42 @@ impl DemiFlatIndex {
         };
 
         let mut heap: Vec<HeapEntry> = Vec::with_capacity(limit);
-        for slot in 0..self.slot_count {
-            if !self.is_slot_eligible(slot, source_filter, approved_only) {
-                continue;
+        let graph_len = self.ann_index.len();
+        let mut candidate_count = graph_len.min(HNSW_INITIAL_CANDIDATES.max(limit));
+        let mut searcher = HnswSearcher::new();
+        while candidate_count > 0 {
+            let mut neighbors = vec![
+                Neighbor {
+                    index: usize::MAX,
+                    distance: u32::MAX,
+                };
+                candidate_count
+            ];
+            let found = self
+                .ann_index
+                .nearest(&unit_q, candidate_count, &mut searcher, &mut neighbors)
+                .len();
+            for neighbor in neighbors.iter().take(found) {
+                let Some(&(slot, revision)) = self.ann_slot_refs.get(neighbor.index) else {
+                    continue;
+                };
+                if self
+                    .slot_ann_revisions
+                    .get(slot as usize)
+                    .map_or(true, |current| *current != revision)
+                    || !self.is_slot_eligible(slot as usize, source_filter, approved_only)
+                {
+                    continue;
+                }
+                let score = self.compute_slot_vector_score(slot as usize, &unit_q);
+                if score >= min_score {
+                    push_min_heap(&mut heap, limit, slot, score);
+                }
             }
-            let score = self.compute_slot_vector_score(slot, &unit_q);
-            if score < min_score {
-                continue;
+            if heap.len() >= limit || candidate_count >= graph_len {
+                break;
             }
-            push_min_heap(&mut heap, limit, slot as u32, score);
+            candidate_count = candidate_count.saturating_mul(2).min(graph_len);
         }
 
         let mut matches = Vec::with_capacity(heap.len());
@@ -1616,10 +1759,15 @@ impl DemiFlatIndex {
             self.slot_capacity = self.initial_slot_capacity;
             self.meta_table = vec![0u32; self.slot_capacity * DEMF_META_STRIDE_U32];
             self.vector_matrix = vec![0.0f32; self.slot_capacity * self.dimensions];
+            self.slot_ann_revisions = vec![0; self.slot_capacity];
         } else {
             self.meta_table.fill(0);
             self.vector_matrix.fill(0.0);
+            self.slot_ann_revisions.fill(0);
         }
+        self.ann_index = new_demf_hnsw();
+        self.ann_slot_refs.clear();
+        self.ann_insert_searcher = HnswSearcher::new();
 
         self.utf8_blob.clear();
         if self.utf8_blob.capacity() > self.initial_blob_capacity * 2 {
@@ -1633,7 +1781,8 @@ impl DemiFlatIndex {
             self.clear(gen);
             return;
         }
-        let next_slot_capacity = next_power_of_two(self.active_count).max(self.initial_slot_capacity);
+        let next_slot_capacity =
+            next_power_of_two(self.active_count).max(self.initial_slot_capacity);
         let live_blob_est = self
             .blob_used_bytes
             .saturating_sub(self.dead_utf8_bytes)
@@ -1673,7 +1822,8 @@ impl DemiFlatIndex {
             let id_start = next_meta[new_meta_base + META_ID_OFFSET] as usize;
             let id_end = id_start + next_meta[new_meta_base + META_ID_LEN] as usize;
             let id = std::str::from_utf8(&next_blob[id_start..id_end]).unwrap_or("");
-            self.slot_lookup.insert(make_record_lookup_key(source, id), next_slot);
+            self.slot_lookup
+                .insert(make_record_lookup_key(source, id), next_slot);
             slot_remap.insert(old_slot as u32, next_slot);
             next_slot += 1;
         }
@@ -1709,10 +1859,23 @@ impl DemiFlatIndex {
         self.active_count = next_slot as usize;
         self.blob_used_bytes = self.utf8_blob.len();
         self.dead_utf8_bytes = 0;
+        self.ann_index = new_demf_hnsw();
+        self.ann_slot_refs.clear();
+        self.ann_insert_searcher = HnswSearcher::new();
+        self.slot_ann_revisions.fill(0);
+        for slot in 0..self.slot_count {
+            let vector_start = slot * self.dimensions;
+            let vector_end = vector_start + self.dimensions;
+            self.insert_ann_vector(
+                slot as u32,
+                self.vector_matrix[vector_start..vector_end].to_vec(),
+            );
+        }
     }
 
     pub fn has_record(&self, source: &str, id: &str) -> bool {
-        self.slot_lookup.contains_key(&make_record_lookup_key(source, id))
+        self.slot_lookup
+            .contains_key(&make_record_lookup_key(source, id))
     }
 
     pub fn get_token_count_for_slot(&self, slot: u32) -> u32 {
@@ -1817,7 +1980,13 @@ impl DemiFlatIndex {
         approved_only: bool,
     ) -> Result<String, JsValue> {
         let matches = self
-            .search_top_k_vector(&query_vec, source.as_deref(), limit, min_score, approved_only)
+            .search_top_k_vector(
+                &query_vec,
+                source.as_deref(),
+                limit,
+                min_score,
+                approved_only,
+            )
             .map_err(|error| JsValue::from_str(&error))?;
         serde_json::to_string(&matches)
             .map_err(|error| JsValue::from_str(&format!("Cannot encode vector matches: {error}")))
@@ -1871,11 +2040,188 @@ impl DemiFlatIndex {
     }
 }
 
+#[wasm_bindgen]
+pub struct DemiHnswIndex {
+    dimensions: usize,
+    index: DemfHnsw,
+    keys: Vec<u32>,
+    deleted_mask: Vec<bool>,
+    active_keys: HashMap<u32, usize>,
+    insertion_searcher: HnswSearcher<u32>,
+}
+
+#[wasm_bindgen]
+impl DemiHnswIndex {
+    #[wasm_bindgen(constructor)]
+    pub fn new(dimensions: usize) -> Result<DemiHnswIndex, JsValue> {
+        if !(1..=4096).contains(&dimensions) {
+            return Err(JsValue::from_str(
+                "HNSW dimensions must be between 1 and 4096.",
+            ));
+        }
+        Ok(Self {
+            dimensions,
+            index: new_demf_hnsw(),
+            keys: Vec::new(),
+            deleted_mask: Vec::new(),
+            active_keys: HashMap::new(),
+            insertion_searcher: HnswSearcher::new(),
+        })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn size(&self) -> usize {
+        self.active_keys.len()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn memory_usage_bytes(&self) -> usize {
+        self.index
+            .len()
+            .saturating_mul(self.dimensions)
+            .saturating_mul(std::mem::size_of::<f32>())
+    }
+
+    pub fn add(&mut self, key: u32, mut vector: Vec<f32>) -> Result<(), JsValue> {
+        if key == 0 {
+            return Err(JsValue::from_str("HNSW keys must be positive."));
+        }
+        if vector.len() != self.dimensions {
+            return Err(JsValue::from_str("HNSW vector dimensions do not match."));
+        }
+        if vector.iter().any(|value| !value.is_finite()) {
+            return Err(JsValue::from_str(
+                "HNSW vectors must contain finite values.",
+            ));
+        }
+        normalize_l2_in_place(&mut vector, "HNSW vector")
+            .map_err(|error| JsValue::from_str(&error))?;
+        if self.keys.len() != self.index.len() {
+            return Err(JsValue::from_str(
+                "HNSW key table is inconsistent with its graph.",
+            ));
+        }
+        self.keys
+            .try_reserve(1)
+            .map_err(|error| JsValue::from_str(&format!("Cannot reserve HNSW keys: {error}")))?;
+        self.deleted_mask.try_reserve(1).map_err(|error| {
+            JsValue::from_str(&format!("Cannot reserve HNSW deletion mask: {error}"))
+        })?;
+        self.active_keys
+            .try_reserve(1)
+            .map_err(|error| JsValue::from_str(&format!("Cannot reserve HNSW key map: {error}")))?;
+
+        if let Some(old_index) = self.active_keys.remove(&key) {
+            if let Some(deleted) = self.deleted_mask.get_mut(old_index) {
+                *deleted = true;
+            }
+        }
+        let index_id = self.index.insert(vector, &mut self.insertion_searcher);
+        if index_id != self.keys.len() {
+            return Err(JsValue::from_str("HNSW returned a non-sequential node id."));
+        }
+        self.keys.push(key);
+        self.deleted_mask.push(false);
+        self.active_keys.insert(key, index_id);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, key: u32) -> bool {
+        let Some(index_id) = self.active_keys.remove(&key) else {
+            return false;
+        };
+        if let Some(deleted) = self.deleted_mask.get_mut(index_id) {
+            *deleted = true;
+        }
+        true
+    }
+
+    pub fn search_keys(&self, mut query: Vec<f32>, wanted: usize) -> Result<Vec<u32>, JsValue> {
+        if !(1..=1000).contains(&wanted) {
+            return Err(JsValue::from_str(
+                "HNSW result limit must be between 1 and 1000.",
+            ));
+        }
+        if query.len() != self.dimensions {
+            return Err(JsValue::from_str("HNSW query dimensions do not match."));
+        }
+        if query.iter().any(|value| !value.is_finite()) {
+            return Err(JsValue::from_str(
+                "HNSW queries must contain finite values.",
+            ));
+        }
+        if self.active_keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        normalize_l2_in_place(&mut query, "HNSW query")
+            .map_err(|error| JsValue::from_str(&error))?;
+
+        let graph_len = self.index.len();
+        let mut candidate_count = graph_len.min(wanted.saturating_mul(4).max(32));
+        let mut searcher = HnswSearcher::new();
+        let mut matches: Vec<(u32, f32)> = Vec::with_capacity(wanted);
+        while candidate_count > 0 {
+            let mut neighbors = vec![
+                Neighbor {
+                    index: usize::MAX,
+                    distance: u32::MAX,
+                };
+                candidate_count
+            ];
+            let found = self
+                .index
+                .nearest(&query, candidate_count, &mut searcher, &mut neighbors)
+                .len();
+            for neighbor in neighbors.iter().take(found) {
+                let Some(&key) = self.keys.get(neighbor.index) else {
+                    continue;
+                };
+                if self
+                    .deleted_mask
+                    .get(neighbor.index)
+                    .copied()
+                    .unwrap_or(true)
+                    || self.active_keys.get(&key) != Some(&neighbor.index)
+                {
+                    continue;
+                }
+                let score = self
+                    .index
+                    .feature(neighbor.index)
+                    .iter()
+                    .zip(query.iter())
+                    .map(|(left, right)| left * right)
+                    .sum::<f32>()
+                    .clamp(-1.0, 1.0);
+                matches.push((key, score));
+            }
+            if matches.len() >= wanted || candidate_count >= graph_len {
+                break;
+            }
+            candidate_count = candidate_count.saturating_mul(2).min(graph_len);
+        }
+        matches.sort_by(|left, right| {
+            right
+                .1
+                .partial_cmp(&left.1)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        matches.truncate(wanted);
+        Ok(matches.into_iter().map(|(key, _)| key).collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn make_record(id: &str, source: &str, question: &str, answer: &str) -> FlatKnowledgeRecordInput {
+    fn make_record(
+        id: &str,
+        source: &str,
+        question: &str,
+        answer: &str,
+    ) -> FlatKnowledgeRecordInput {
         FlatKnowledgeRecordInput {
             id: id.into(),
             source: Some(source.into()),
@@ -1936,6 +2282,67 @@ mod tests {
     }
 
     #[test]
+    fn vector_hnsw_search_tracks_updates_deletes_and_compaction() {
+        let mut index = DemiFlatIndex::try_new(128, 16, 256).unwrap();
+        let mut matching = make_record(
+            "matching",
+            "learned",
+            "Rust WASM vector search",
+            "Approximate nearest neighbors",
+        );
+        matching.embedding_input = Some("Rust WASM vector search".into());
+        let mut unrelated = make_record(
+            "unrelated",
+            "learned",
+            "Traditional Vietnamese soup",
+            "Simmer beef bones with spices",
+        );
+        unrelated.embedding_input = Some("Traditional Vietnamese soup".into());
+
+        index.upsert_record(&matching).unwrap();
+        index.upsert_record(&unrelated).unwrap();
+        let query = embed_text_offline("Rust WASM vector search", 128).unwrap();
+        let results = index
+            .search_top_k_vector(&query, None, 2, -1.0, true)
+            .unwrap();
+        assert_eq!(results[0].record.id, "matching");
+        assert_eq!(index.ann_index.len(), 2);
+
+        matching.answer = "Updated answer".into();
+        index.upsert_record(&matching).unwrap();
+        let results = index
+            .search_top_k_vector(&query, None, 2, -1.0, true)
+            .unwrap();
+        assert_eq!(
+            results
+                .iter()
+                .filter(|item| item.record.id == "matching")
+                .count(),
+            1
+        );
+
+        assert!(index.delete_record("learned", "unrelated"));
+        index.compact();
+        let results = index
+            .search_top_k_vector(&query, None, 2, -1.0, true)
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].record.id, "matching");
+        assert_eq!(index.ann_index.len(), 1);
+
+        for revision in 0..COMPACT_DEAD_ANN_MIN {
+            matching.answer = format!("Revision {revision}");
+            index.upsert_record(&matching).unwrap();
+        }
+        assert_eq!(index.active_count, 1);
+        assert_eq!(
+            index.ann_index.len(),
+            1,
+            "Repeated updates must compact stale HNSW nodes."
+        );
+    }
+
+    #[test]
     fn hybrid_search_rescues_paraphrased_and_diacritic_free_demi_entry() {
         let mut index = DemiFlatIndex::try_new(128, 64, 4096).unwrap();
         index
@@ -1958,7 +2365,13 @@ mod tests {
         }
 
         let paraphrased = index
-            .search_top_k_text("Giới thiệu ngắn gọn về trợ lý DEMI giúp tôi", None, 5, 0.05, true)
+            .search_top_k_text(
+                "Giới thiệu ngắn gọn về trợ lý DEMI giúp tôi",
+                None,
+                5,
+                0.05,
+                true,
+            )
             .unwrap();
         assert!(!paraphrased.is_empty());
         assert_eq!(paraphrased[0].record.id, "demi-intro");
@@ -2028,9 +2441,9 @@ mod tests {
             .unwrap();
         assert_eq!(matches[0].record.id, "a");
         let m = &matches[0];
-        let expected =
-            (DEMF_VECTOR_WEIGHT * m.vector_score + DEMF_LEXICAL_WEIGHT * m.lexical_score.unwrap())
-                .clamp(0.0, 1.0);
+        let expected = (DEMF_VECTOR_WEIGHT * m.vector_score
+            + DEMF_LEXICAL_WEIGHT * m.lexical_score.unwrap())
+        .clamp(0.0, 1.0);
         assert!((m.score - expected).abs() < 1e-9);
     }
 
@@ -2073,5 +2486,19 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].record.id, "doc-1");
         assert!(results[0].lexical_score.unwrap() > 0.4);
+    }
+
+    #[test]
+    fn published_status_is_eligible_for_approved_search() {
+        assert!(is_approved_status(Some("published")));
+        assert!(is_approved_status(Some("approved")));
+        assert!(!is_approved_status(Some("pending_review")));
+    }
+
+    #[test]
+    fn constructor_rejects_capacity_overflow_and_corrupt_utf8_ranges() {
+        assert!(DemiFlatIndex::try_new(128, usize::MAX, 256).is_err());
+        let index = DemiFlatIndex::try_new(128, 16, 256).unwrap();
+        assert_eq!(index.decode_utf8_slice(u32::MAX, 2), "");
     }
 }

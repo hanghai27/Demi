@@ -255,8 +255,13 @@ fn write_knowledge_pack(
     }
 
     validate_records(records, pack_id)?;
-    fs::create_dir_all(output_dir)
-        .map_err(|e| format!("Không thể tạo thư mục đầu ra '{}': {e}", output_dir.display()))?;
+    let flat_buffer = build_flat_knowledge_buffer(records)?;
+    fs::create_dir_all(output_dir).map_err(|e| {
+        format!(
+            "Không thể tạo thư mục đầu ra '{}': {e}",
+            output_dir.display()
+        )
+    })?;
 
     let jsonl_file_name = format!("{pack_id}.jsonl");
     let jsonl_path = output_dir.join(&jsonl_file_name);
@@ -302,7 +307,6 @@ fn write_knowledge_pack(
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
 
-    let flat_buffer = build_flat_knowledge_buffer(records)?;
     let flat_file_name = format!("{pack_id}.flatbin");
     let flat_sha256 = sha256_hex(&flat_buffer);
     let flat_path = output_dir.join(&flat_file_name);
@@ -347,8 +351,8 @@ fn read_source_json(input_path: &Path) -> Result<(String, Vec<Value>), String> {
     reader
         .read_to_end(&mut raw)
         .map_err(|e| format!("Lỗi đọc tệp nguồn '{}': {e}", input_path.display()))?;
-    let parsed: Value = serde_json::from_slice(&raw)
-        .map_err(|e| format!("Tệp JSON nguồn không hợp lệ: {e}"))?;
+    let parsed: Value =
+        serde_json::from_slice(&raw).map_err(|e| format!("Tệp JSON nguồn không hợp lệ: {e}"))?;
     match parsed {
         Value::Array(records) => Ok(("1.0.0".to_owned(), records)),
         Value::Object(mut obj) => {
@@ -371,7 +375,8 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.len() < 4 {
         return Err(
-            "Cách dùng: demi-pack <input.json> <pack-id> <locale> <category-id> [output-dir]".into(),
+            "Cách dùng: demi-pack <input.json> <pack-id> <locale> <category-id> [output-dir]"
+                .into(),
         );
     }
     let input_path = Path::new(&args[0]);
@@ -384,8 +389,14 @@ fn run() -> Result<(), String> {
         .unwrap_or_else(|| PathBuf::from("public/knowledge-packs"));
 
     let (version, records) = read_source_json(input_path)?;
-    let (manifest, canonical_dir) =
-        write_knowledge_pack(&records, pack_id, locale, category_id, &version, &output_dir)?;
+    let (manifest, canonical_dir) = write_knowledge_pack(
+        &records,
+        pack_id,
+        locale,
+        category_id,
+        &version,
+        &output_dir,
+    )?;
     println!(
         "Đã tạo {} bản ghi trong {}.jsonl\nSHA-256: {}\nFlatbin SHA-256: {}\nThư mục: {}",
         manifest.record_count,

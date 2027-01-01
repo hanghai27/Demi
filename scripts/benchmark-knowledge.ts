@@ -32,6 +32,14 @@ interface BenchmarkTimingsMs {
   offlineVectorSearch: number;
   hybridSearch: number;
   flatIncrementalSync: number;
+  compact: number;
+}
+
+interface LatencyPercentiles {
+  samples: number;
+  p50: number;
+  p95: number;
+  p99: number;
 }
 
 interface BackupBenchmarkReport {
@@ -60,6 +68,7 @@ interface DemfStatsReport {
   utf8UsedBytes: number;
   vectorMatrixBytes: number;
   totalBufferBytes: number;
+  wasmLinearMemoryBytes: number;
   vectorRetrievalBackend: string | null;
   incrementalSyncVerified: boolean;
 }
@@ -68,6 +77,9 @@ interface BrowserKnowledgeBenchmarkResult {
   benchmark: string;
   syntheticDataOnly: boolean;
   datasetProfile: string;
+  embeddingEngine: string;
+  embeddingProbe: { dimensions: number; l2Norm: number };
+  benchmarkDurationMs: number;
   userAgent: string;
   recordsRequested: number;
   recordsWritten: number;
@@ -79,6 +91,7 @@ interface BrowserKnowledgeBenchmarkResult {
   randomReadRecords: number;
   searchCandidates: number;
   timingsMs: BenchmarkTimingsMs;
+  queryLatencyMs: { vector: LatencyPercentiles; hybrid: LatencyPercentiles };
   demfV2: DemfStatsReport;
   retrievalResults: { lexical: number; vector: number; hybrid: number };
   backup: BackupBenchmarkReport | null;
@@ -219,15 +232,40 @@ function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function readBenchmarkRecordCount(): number {
+  const args = process.argv.slice(2);
+  const recordsFlagIndex = args.findIndex(
+    (argument) => argument === '--records' || argument.startsWith('--records='),
+  );
+  const recordsFlag = recordsFlagIndex >= 0 ? args[recordsFlagIndex] : undefined;
+  const cliNextValue = recordsFlagIndex >= 0 ? args[recordsFlagIndex + 1] : undefined;
+  if (recordsFlag === '--records' && cliNextValue === undefined) {
+    throw new RangeError('--records requires a positive safe integer.');
+  }
+  const cliValue = recordsFlag === undefined
+    ? undefined
+    : recordsFlag === '--records'
+      ? cliNextValue
+      : recordsFlag.slice('--records='.length);
+  const rawValue = cliValue ?? process.env.DEMI_BENCHMARK_RECORDS ?? '10000';
+  const records = Number(rawValue);
+  if (!Number.isSafeInteger(records) || records < 1) {
+    throw new RangeError('--records / DEMI_BENCHMARK_RECORDS must be a positive safe integer.');
+  }
+  if (records > 1_000_000) {
+    throw new RangeError('--records is capped at 1,000,000.');
+  }
+  return records;
+}
+
+const benchmarkRecordCount = readBenchmarkRecordCount();
+
 async function runBrowserKnowledgeBenchmark(): Promise<void> {
-  const total = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '1000000', 10);
+  const benchmarkStartedAt = performance.now();
+  const total = benchmarkRecordCount;
   const benchmarkBackup = process.env.DEMI_BENCHMARK_BACKUP === '1';
   const port = Number.parseInt(process.env.DEMI_BENCHMARK_PORT || '4174', 10);
   const url = `http://127.0.0.1:${port}`;
-
-  if (!Number.isSafeInteger(total) || total < 1) {
-    throw new RangeError('DEMI_BENCHMARK_RECORDS must be positive.');
-  }
 
   const server = startViteServer(port);
   const profileDir = await mkdtemp(join(tmpdir(), 'demi-bench-profile-'));
@@ -271,6 +309,16 @@ async function runBrowserKnowledgeBenchmark(): Promise<void> {
 
     const browserEvalSource = `
       (async ({ total, defaultQuota, benchmarkBackup }) => {
+        const wasmBindings = await import('/src/bindings/demiWasm.ts');
+        const wasm = await wasmBindings.loadDemiWasm();
+        if (!wasm?.DemiFlatIndex || !wasm.embed_text_offline) {
+          throw new Error('Benchmark requires Rust DEMF v2 and embed_text_offline WASM exports.');
+        }
+        const embeddingProbeVector = wasm.embed_text_offline('DEMF benchmark L2 probe', 128);
+        const embeddingProbeNorm = Math.hypot(...embeddingProbeVector);
+        if (Math.abs(embeddingProbeNorm - 1) > 1e-4) {
+          throw new Error('Rust embed_text_offline returned a non-normalized L2 vector.');
+        }
         const workerClients = await import('/src/infrastructure/workers/workerClients.ts');
         const searchClient = workerClients.createKnowledgeSearchClient();
         const db = await import('/src/infrastructure/knowledgeStore.ts');
@@ -283,7 +331,8 @@ async function runBrowserKnowledgeBenchmark(): Promise<void> {
           const start = performance.now();
           let written = 0;
           let writeError = null;
-          const batchSize = 2000;
+          const ingestBatchSize = Math.max(db.SQLITE_BULK_LOAD_THRESHOLD, 2000);
+          const transactionBatchSize = 1000;
 
           const makeBenchmarkRecord = (id) => ({
             id: 'browser-bench-' + String(id).padStart(8, '0'),
@@ -292,13 +341,16 @@ async function runBrowserKnowledgeBenchmark(): Promise<void> {
             updatedAt: '2026-01-01T00:00:00.000Z',
           });
 
-          for (let offset = 0; offset < total; offset += batchSize) {
-            const size = Math.min(batchSize, total - offset);
+          for (let offset = 0; offset < total; offset += ingestBatchSize) {
+            const size = Math.min(ingestBatchSize, total - offset);
             const records = Array.from({ length: size }, (_, index) =>
               makeBenchmarkRecord(offset + index)
             );
             try {
-              await db.putKnowledgeRecords(records, { source: 'learned', batchSize });
+              await db.putKnowledgeRecords(records, {
+                source: 'learned',
+                batchSize: transactionBatchSize,
+              });
               written += size;
             } catch (error) {
               writeError = { name: error?.name || 'Error', message: error?.message || String(error) };
@@ -347,6 +399,39 @@ async function runBrowserKnowledgeBenchmark(): Promise<void> {
             ? await db.searchKnowledgeHybridCandidates(query, { maxCandidates: 100 })
             : [];
           const hybridMs = performance.now() - hybridStart;
+
+          const percentile = (samples, fraction) => {
+            const sorted = [...samples].sort((left, right) => left - right);
+            return Number((sorted[Math.max(0, Math.ceil(sorted.length * fraction) - 1)] ?? 0).toFixed(2));
+          };
+          const sampleLatency = async (search, sampleCount) => {
+            const samples = [];
+            for (let index = 0; index < sampleCount; index += 1) {
+              const sampleStart = performance.now();
+              await search();
+              samples.push(performance.now() - sampleStart);
+            }
+            return {
+              samples: sampleCount,
+              p50: percentile(samples, 0.50),
+              p95: percentile(samples, 0.95),
+              p99: percentile(samples, 0.99),
+            };
+          };
+          const querySampleCount = total >= 100000 ? 8 : 20;
+          const vectorLatency = await sampleLatency(
+            () => db.searchKnowledgeVectors(query, { limit: 20 }),
+            querySampleCount,
+          );
+          const hybridLatency = await sampleLatency(
+            () => db.searchKnowledgeHybridCandidates(query, { maxCandidates: 100 }),
+            querySampleCount,
+          );
+          const compactStats = await searchClient.compactFlatIndex();
+          const compactMs = compactStats?.compactMs ?? 0;
+          if (compactStats?.activeRecords !== count) {
+            throw new Error('DEMF compact changed the active record count.');
+          }
 
           const flatSyncStart = performance.now();
           const probeId = 'browser-bench-demf-probe';
@@ -454,6 +539,11 @@ async function runBrowserKnowledgeBenchmark(): Promise<void> {
             benchmark: 'real-browser-sqlite',
             syntheticDataOnly: true,
             datasetProfile: 'deterministic compact synthetic Q&A records with question, answer and generated search fields; intentionally minimizes fixture payload to isolate SQLite scale and write/read/search costs',
+            embeddingEngine: 'Rust embed_text_offline (128D L2-normalized); ONNX inference disabled',
+            embeddingProbe: {
+              dimensions: embeddingProbeVector.length,
+              l2Norm: embeddingProbeNorm,
+            },
             userAgent: navigator.userAgent,
             recordsRequested: total,
             recordsWritten: written,
@@ -474,19 +564,25 @@ async function runBrowserKnowledgeBenchmark(): Promise<void> {
               offlineVectorSearch: Number(vectorMs.toFixed(2)),
               hybridSearch: Number(hybridMs.toFixed(2)),
               flatIncrementalSync: Number(flatIncrementalSyncMs.toFixed(2)),
+              compact: Number(compactMs.toFixed(2)),
+            },
+            queryLatencyMs: {
+              vector: vectorLatency,
+              hybrid: hybridLatency,
             },
             demfV2: {
-              format: demfStats?.format ?? 'DEMF',
-              version: demfStats?.version ?? 2,
-              dimensions: demfStats?.dimensions ?? 128,
-              activeRecords: demfStats?.activeRecords ?? 0,
-              slotCount: demfStats?.slotCount ?? 0,
-              slotCapacity: demfStats?.slotCapacity ?? 0,
-              metaTableBytes: demfStats?.metaTableBytes ?? 0,
-              utf8BlobBytes: demfStats?.utf8BlobBytes ?? 0,
-              utf8UsedBytes: demfStats?.utf8UsedBytes ?? 0,
-              vectorMatrixBytes: demfStats?.vectorMatrixBytes ?? 0,
-              totalBufferBytes: demfStats?.totalBufferBytes ?? 0,
+              format: compactStats?.format ?? demfStats?.format ?? 'DEMF',
+              version: compactStats?.version ?? demfStats?.version ?? 2,
+              dimensions: compactStats?.dimensions ?? demfStats?.dimensions ?? 128,
+              activeRecords: compactStats?.activeRecords ?? demfStats?.activeRecords ?? 0,
+              slotCount: compactStats?.slotCount ?? demfStats?.slotCount ?? 0,
+              slotCapacity: compactStats?.slotCapacity ?? demfStats?.slotCapacity ?? 0,
+              metaTableBytes: compactStats?.metaTableBytes ?? demfStats?.metaTableBytes ?? 0,
+              utf8BlobBytes: compactStats?.utf8BlobBytes ?? demfStats?.utf8BlobBytes ?? 0,
+              utf8UsedBytes: compactStats?.utf8UsedBytes ?? demfStats?.utf8UsedBytes ?? 0,
+              vectorMatrixBytes: compactStats?.vectorMatrixBytes ?? demfStats?.vectorMatrixBytes ?? 0,
+              totalBufferBytes: compactStats?.totalBufferBytes ?? demfStats?.totalBufferBytes ?? 0,
+              wasmLinearMemoryBytes: compactStats?.wasmLinearMemoryBytes ?? 0,
               vectorRetrievalBackend: vectorResults[0]?.retrievalBackend ?? null,
               incrementalSyncVerified: flatIncrementalVerified,
             },
@@ -520,6 +616,7 @@ async function runBrowserKnowledgeBenchmark(): Promise<void> {
     const result = (await page.evaluate(browserEvalSource)) as BrowserKnowledgeBenchmarkResult;
     if (pageErrors.length) throw new Error(`Browser page errors: ${pageErrors.join(' | ')}`);
 
+    result.benchmarkDurationMs = Math.round(performance.now() - benchmarkStartedAt);
     result.nodeProcessMemory = process.memoryUsage();
     await writeFile('browser-knowledge-benchmark.json', JSON.stringify(result, null, 2));
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -532,8 +629,22 @@ async function runBrowserKnowledgeBenchmark(): Promise<void> {
       result.demfV2.version !== 2 ||
       result.demfV2.activeRecords !== total ||
       !result.demfV2.incrementalSyncVerified ||
+      !Number.isFinite(result.demfV2.wasmLinearMemoryBytes) ||
+      result.demfV2.wasmLinearMemoryBytes <= 0 ||
+      result.embeddingEngine !== 'Rust embed_text_offline (128D L2-normalized); ONNX inference disabled' ||
+      result.embeddingProbe.dimensions !== 128 ||
+      !Number.isFinite(result.embeddingProbe.l2Norm) ||
+      Math.abs(result.embeddingProbe.l2Norm - 1) > 1e-4 ||
+      !Number.isFinite(result.timingsMs.compact) ||
+      !Number.isFinite(result.queryLatencyMs.vector.p99) ||
+      !Number.isFinite(result.queryLatencyMs.hybrid.p99) ||
+      !Number.isFinite(result.benchmarkDurationMs) ||
+      (total <= 10000 && result.benchmarkDurationMs > 120000) ||
       (benchmarkBackup && result.backup?.restoredKnowledgeCount !== total)
     ) {
+      if (total <= 10000 && result.benchmarkDurationMs > 120000) {
+        console.error(`${total}-record benchmark exceeded its 120-second budget (${result.benchmarkDurationMs} ms).`);
+      }
       process.exitCode = 1;
     }
   } catch (error) {
@@ -993,7 +1104,7 @@ async function runBrowserStorageTest(): Promise<void> {
   }
 }
 
-const seriesRecords = Number.parseInt(process.env.DEMI_BENCHMARK_RECORDS || '1000000', 10);
+const seriesRecords = benchmarkRecordCount;
 const seriesRepetitions = Number.parseInt(process.env.DEMI_BENCHMARK_REPETITIONS || '3', 10);
 const seriesIncludeBackupRestore = process.env.DEMI_BENCHMARK_BACKUP === '1';
 const seriesWarmups = 1;
@@ -1097,6 +1208,7 @@ async function runBrowserBenchmark(
           'offlineVectorSearch',
           'hybridSearch',
           'flatIncrementalSync',
+          'compact',
         ];
         for (const timing of requiredTimings) {
           if (!Number.isFinite(report.timingsMs?.[timing])) {
@@ -1106,7 +1218,15 @@ async function runBrowserBenchmark(
         if (
           report.demfV2?.version !== 2 ||
           report.demfV2?.activeRecords !== recordCount ||
-          report.demfV2?.incrementalSyncVerified !== true
+          report.demfV2?.incrementalSyncVerified !== true ||
+          !Number.isFinite(report.demfV2?.wasmLinearMemoryBytes) ||
+          report.demfV2.wasmLinearMemoryBytes <= 0 ||
+          report.embeddingProbe?.dimensions !== 128 ||
+          Math.abs((report.embeddingProbe?.l2Norm ?? Number.NaN) - 1) > 1e-4 ||
+          !Number.isFinite(report.queryLatencyMs?.vector?.p99) ||
+          !Number.isFinite(report.queryLatencyMs?.hybrid?.p99) ||
+          !Number.isFinite(report.benchmarkDurationMs) ||
+          (recordCount <= 10000 && report.benchmarkDurationMs > 120000)
         ) {
           throw new Error(`Benchmark ${label} did not verify FlatKnowledgeIndexBuffer (DEMF v2) parity.`);
         }
@@ -1151,15 +1271,33 @@ function summarize(
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
-  const median = sorted.length % 2
-    ? sorted[middle]
-    : (sorted[middle - 1] + sorted[middle]) / 2;
+  const minimum = sorted.at(0);
+  const maximum = sorted.at(-1);
+  const medianValue = sorted.length % 2 ? sorted.at(middle) : undefined;
+  const lowerMiddle = sorted.length % 2 === 0 ? sorted.at(middle - 1) : undefined;
+  const upperMiddle = sorted.length % 2 === 0 ? sorted.at(middle) : undefined;
+  if (
+    minimum === undefined ||
+    maximum === undefined ||
+    (sorted.length % 2 === 0 && (lowerMiddle === undefined || upperMiddle === undefined)) ||
+    (sorted.length % 2 === 1 && medianValue === undefined)
+  ) {
+    return null;
+  }
+  let median: number;
+  if (medianValue !== undefined) {
+    median = medianValue;
+  } else if (lowerMiddle !== undefined && upperMiddle !== undefined) {
+    median = (lowerMiddle + upperMiddle) / 2;
+  } else {
+    return null;
+  }
   return {
     samples: values,
     median: Number(median.toFixed(2)),
     p95: Number(percentile(values, 0.95).toFixed(2)),
-    min: Number(sorted[0].toFixed(2)),
-    max: Number((sorted.at(-1) ?? sorted[0]).toFixed(2)),
+    min: Number(minimum.toFixed(2)),
+    max: Number(maximum.toFixed(2)),
   };
 }
 
@@ -1214,6 +1352,7 @@ async function runBrowserBenchmarkSeries(): Promise<void> {
       offlineVectorSearch: metric((item) => item.report.timingsMs?.offlineVectorSearch),
       hybridSearch: metric((item) => item.report.timingsMs?.hybridSearch),
       flatIncrementalSync: metric((item) => item.report.timingsMs?.flatIncrementalSync),
+      compact: metric((item) => item.report.timingsMs?.compact),
       backupExport: metric((item) => item.report.backup?.exportMs),
       restoreStaging: metric((item) => item.report.backup?.stageMs),
       restoreCommit: metric((item) => item.report.backup?.commitMs),
@@ -1221,10 +1360,19 @@ async function runBrowserBenchmarkSeries(): Promise<void> {
       restoreVerification: metric((item) => item.report.backup?.restoreVerificationMs),
     },
     recordsPerSecond: metric((item) => item.report.recordsPerSecond),
+    queryLatencyMs: {
+      vectorP50: metric((item) => item.report.queryLatencyMs?.vector.p50),
+      vectorP95: metric((item) => item.report.queryLatencyMs?.vector.p95),
+      vectorP99: metric((item) => item.report.queryLatencyMs?.vector.p99),
+      hybridP50: metric((item) => item.report.queryLatencyMs?.hybrid.p50),
+      hybridP95: metric((item) => item.report.queryLatencyMs?.hybrid.p95),
+      hybridP99: metric((item) => item.report.queryLatencyMs?.hybrid.p99),
+    },
     memoryBytes: {
       jsHeapBefore: metric((item) => item.report.memory?.beforeBytes),
       jsHeapAfter: metric((item) => item.report.memory?.afterBytes),
       demfBufferBytes: metric((item) => item.report.demfV2?.totalBufferBytes),
+      wasmLinearMemoryBytes: metric((item) => item.report.demfV2?.wasmLinearMemoryBytes),
     },
     backupIntegrity: seriesIncludeBackupRestore
       ? {
@@ -1254,7 +1402,13 @@ async function runBrowserBenchmarkSeries(): Promise<void> {
   process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
 }
 
-const mode = process.argv[2] || '--browser';
+const mode = process.argv
+  .slice(2)
+  .find((argument) =>
+    argument.startsWith('--') &&
+    argument !== '--records' &&
+    !argument.startsWith('--records='),
+  ) || '--browser';
 const runners: Record<string, () => Promise<void>> = {
   '--browser': runBrowserKnowledgeBenchmark,
   '--test-embedding': runPretrainedEmbeddingBrowserTest,

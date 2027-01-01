@@ -170,7 +170,10 @@ pub fn query_knowledge_page(
     }
 
     let source_filter = query.source.as_deref().filter(|s| !s.is_empty());
-    let status_filter = query.status.as_deref().filter(|s| !s.is_empty() && *s != "all");
+    let status_filter = query
+        .status
+        .as_deref()
+        .filter(|s| !s.is_empty() && *s != "all");
     let category_filter = normalize_category_filter(query.category_id.as_deref());
     let search_filter = query.search.as_deref().unwrap_or("").trim();
 
@@ -190,7 +193,9 @@ pub fn query_knowledge_page(
                     return false;
                 }
             }
-            if !category_filter.is_empty() && !matches_record_category(record, Some(&category_filter)) {
+            if !category_filter.is_empty()
+                && !matches_record_category(record, Some(&category_filter))
+            {
                 return false;
             }
             if !search_filter.is_empty() && !matches_record_search_query(record, search_filter) {
@@ -290,8 +295,16 @@ pub fn prepare_write_batches(
             continue;
         };
         let id = obj.get("id").and_then(Value::as_str).unwrap_or("").trim();
-        let question = obj.get("question").and_then(Value::as_str).unwrap_or("").trim();
-        let answer = obj.get("answer").and_then(Value::as_str).unwrap_or("").trim();
+        let question = obj
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let answer = obj
+            .get("answer")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         if id.is_empty() || question.is_empty() || answer.is_empty() {
             rejected += 1;
             continue;
@@ -374,7 +387,9 @@ pub fn validate_generation_transition(
             | (GenerationStatus::Failed, GenerationStatus::Deleting)
     );
     if !allowed {
-        return Err(format!("Chuyển trạng thái generation không hợp lệ: {from:?} -> {to:?}."));
+        return Err(format!(
+            "Chuyển trạng thái generation không hợp lệ: {from:?} -> {to:?}."
+        ));
     }
     if matches!(to, GenerationStatus::Ready | GenerationStatus::Active) {
         if let Some(digest) = checksum {
@@ -422,7 +437,10 @@ pub fn validate_restore_stage_transition(
             | (RestoreStageStatus::Staged, RestoreStageStatus::Committing)
             | (RestoreStageStatus::Staged, RestoreStageStatus::Cleanup)
             | (RestoreStageStatus::Staged, RestoreStageStatus::Discarded)
-            | (RestoreStageStatus::Committing, RestoreStageStatus::Committed)
+            | (
+                RestoreStageStatus::Committing,
+                RestoreStageStatus::Committed
+            )
             | (RestoreStageStatus::Committing, RestoreStageStatus::Cleanup)
             | (RestoreStageStatus::Committing, RestoreStageStatus::Failed)
             | (RestoreStageStatus::Committed, RestoreStageStatus::Cleanup)

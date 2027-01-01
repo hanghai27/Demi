@@ -2,8 +2,15 @@ node_modules/
 build/
 dist/
 coverage/
+.vite/
+playwright-report/
+test-results/
 public/wasm/
+target/
+*.tsbuildinfo
+
 .DS_Store
+Thumbs.db
+desktop.ini
 *.log
 .env*
-target/

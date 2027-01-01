@@ -61,9 +61,7 @@ import {
   pretrainedEmbeddingKeys,
   quantizePretrainedEmbedding,
 } from '../engines/engines.ts';
-import {
-  UsearchVectorIndex,
-} from '../bindings/demiWasm.ts';
+import { loadDemiWasm, type DemiHnswIndexHandle } from '../bindings/demiWasm.ts';
 
 // === Section 1: SQLite Generation Indexing & Remote RPC ===
 export { createUniqueId, sha256Hex, type KnowledgeSource };
@@ -210,7 +208,7 @@ type GenerationIndexRows = Record<string, GenerationIndexPosting[]>;
 export interface KnowledgeSearchResult {
   record: GenerationKnowledgeRecord;
   score: number;
-  retrievalBackend?: 'usearch-hnsw' | 'sqlite-posting' | 'demf-v2';
+  retrievalBackend?: 'rust-hnsw' | 'sqlite-posting' | 'demf-v2';
 }
 
 interface GenerationWriteProgress {
@@ -303,11 +301,20 @@ type ReviewResolution =
   | { status: 'stale' }
   | { status: 'accepted'; record: GenerationKnowledgeRecord };
 
-interface PretrainedUsearchCacheEntry {
-  index: UsearchVectorIndex;
+interface PretrainedHnswCacheEntry {
+  index: DemiHnswIndexHandle;
   keyToRecord: Map<number, { id: string; source: string }>;
   generationId: string;
-  indexed: number;
+}
+
+export const pretrainedHnswIndexCache = new Map<string, PretrainedHnswCacheEntry>();
+
+function disposePretrainedHnswIndexCache(generationId?: string): void {
+  for (const [key, cached] of pretrainedHnswIndexCache) {
+    if (generationId && cached.generationId !== generationId) continue;
+    cached.index.free();
+    pretrainedHnswIndexCache.delete(key);
+  }
 }
 
 export function isReservedKnowledgeMetadataKey(key: unknown) {
@@ -578,24 +585,6 @@ export function getGenerationRecordIndexKey({
 
 export const GENERATION_INDEX_STORES = INDEX_FIELDS;
 
-
-// Physical schema for the generation adapter. This is intentionally additive:
-// callers must opt into it from a future versionchange migration. v13 runtime
-// readers, writers, and restore transactions remain authoritative until parity
-// and Chromium recovery tests pass.
-export const pretrainedUsearchIndexCache = new Map<string, PretrainedUsearchCacheEntry>();
-
-function disposePretrainedUsearchIndexCache(generationId?: string) {
-  for (const [key, cached] of pretrainedUsearchIndexCache) {
-    if (generationId && cached.generationId !== generationId) continue;
-    pretrainedUsearchIndexCache.delete(key);
-    try {
-      cached.index.dispose();
-    } catch {
-      // The database state is authoritative; stale native cache is discarded.
-    }
-  }
-}
 
 
 
@@ -967,8 +956,11 @@ function sqliteTransaction<T>(db: SqliteDatabase, work: () => T): T {
   } catch (error) {
     try {
       db.exec('ROLLBACK');
-    } catch {
-      // ignore rollback failure; surface the original error
+    } catch (rollbackError) {
+      throw new AggregateError(
+        [error, rollbackError],
+        'SQLite transaction failed and rollback also failed.',
+      );
     }
     throw error;
   }
@@ -1786,6 +1778,7 @@ function sqliteDeleteGeneration(db: SqliteDatabase, generationId: string): boole
   if (!sqliteGetManifest(db, generationId)) {
     return false;
   }
+  disposePretrainedHnswIndexCache(generationId);
   const literal = sqliteEscapeSqlLiteral(generationId);
   sqliteTransaction(db, () => {
     db.exec(`DELETE FROM knowledge_records WHERE generationId = '${literal}'`);
@@ -1797,7 +1790,6 @@ function sqliteDeleteGeneration(db: SqliteDatabase, generationId: string): boole
     db.exec(`DELETE FROM knowledge_generations WHERE generationId = '${literal}'`);
     sqliteDeleteMetadataValue(db, `${GENERATION_CLEANUP_PREFIX}${generationId}`);
   });
-  disposePretrainedUsearchIndexCache(generationId);
   return true;
 }
 
@@ -2652,7 +2644,7 @@ export function sqliteSearchVectors(
   );
 }
 
-/** [SQLITE] Pretrained vector search — mirrors searchPretrainedVectors (posting path; USearch RAM cache is browser-side). */
+/** [SQLITE] Pretrained vector search via persisted SQLite vector postings. */
 export function sqliteSearchPretrainedVectors(
   db: SqliteDatabase,
   generationId: string,
@@ -2674,13 +2666,13 @@ export function sqliteSearchPretrainedVectors(
     typeof minScore !== 'number' || minScore < -1 || minScore > 1) {
     throw new RangeError('Invalid generation pretrained vector search parameters.');
   }
-  const cachedUsearch = pretrainedUsearchIndexCache.get(`sqlite:${generationId}`);
-  if (cachedUsearch?.generationId === generationId && cachedUsearch.indexed > 0) {
+  const cachedHnsw = pretrainedHnswIndexCache.get(`sqlite:${generationId}`);
+  if (cachedHnsw?.generationId === generationId && cachedHnsw.index.size > 0) {
     try {
-      const matches = cachedUsearch.index.search(queryVector, Math.min(candidateLimit, 1000));
+      const keys = cachedHnsw.index.search_keys(queryVector, Math.min(candidateLimit, 1000));
       const idsBySource = new Map<string, string[]>();
-      for (const match of matches) {
-        const identity = cachedUsearch.keyToRecord.get(match.key);
+      for (const key of keys) {
+        const identity = cachedHnsw.keyToRecord.get(key);
         if (!identity || (source !== null && identity.source !== source)) continue;
         const ids = idsBySource.get(identity.source) || [];
         ids.push(identity.id);
@@ -2694,14 +2686,13 @@ export function sqliteSearchPretrainedVectors(
           candidates,
           (record) => cosineQuantizedEmbedding(record.pretrainedEmbedding as Int8Array, queryVector),
           { limit: Math.max(limit, candidateLimit), minScore },
-        ).slice(0, limit).map((result) => ({ ...result, retrievalBackend: 'usearch-hnsw' as const }));
+        ).slice(0, limit).map((result) => ({ ...result, retrievalBackend: 'rust-hnsw' as const }));
       }
     } catch (error) {
-      console.warn('Demi: USearch HNSW query failed; falling back to SQLite vector postings.', error);
-      disposePretrainedUsearchIndexCache(generationId);
+      console.warn('Demi: Rust HNSW query failed; falling back to SQLite vector postings.', error);
+      disposePretrainedHnswIndexCache(generationId);
     }
   }
-
   const vectorKeys = pretrainedEmbeddingKeys(queryVector);
   if (!vectorKeys.length) return [];
   const candidates = sqliteQueryVectorPostingCandidates(db, generationId, {
@@ -3032,7 +3023,7 @@ function createSqliteRecordWriter(
 
   return {
     upsert(record) {
-      disposePretrainedUsearchIndexCache(generationId);
+      disposePretrainedHnswIndexCache(generationId);
       const embedding = record.pretrainedEmbedding;
       activeInsertRecord.bind([
         generationId,
@@ -3071,7 +3062,7 @@ function createSqliteRecordWriter(
       }
     },
     remove(source, recordId) {
-      disposePretrainedUsearchIndexCache(generationId);
+      disposePretrainedHnswIndexCache(generationId);
       activeDeleteRecordRow.bind([generationId, source, recordId]);
       activeDeleteRecordRow.step();
       activeDeleteRecordRow.reset();
@@ -3152,43 +3143,6 @@ async function attachSqlitePretrainedEmbeddings(
   );
 }
 
-function syncPretrainedUsearchRecord(
-  generationId: string,
-  source: string,
-  recordId: string,
-  rawVector?: Float32Array,
-): void {
-  const cacheKey = `sqlite:${generationId}`;
-  const cached = pretrainedUsearchIndexCache.get(cacheKey);
-  if (!cached || cached.generationId !== generationId) return;
-  try {
-    let existingKey: number | null = null;
-    let maxKey = 0;
-    for (const [key, identity] of cached.keyToRecord) {
-      if (key > maxKey) maxKey = key;
-      if (identity.source === source && identity.id === recordId) {
-        existingKey = key;
-      }
-    }
-    if (existingKey !== null) {
-      cached.index.remove(existingKey);
-      cached.keyToRecord.delete(existingKey);
-    }
-    if (rawVector instanceof Float32Array && rawVector.length === PRETRAINED_EMBEDDING_DIMENSIONS) {
-      const nextKey = existingKey ?? (maxKey + 1);
-      cached.index.add(nextKey, rawVector);
-      cached.keyToRecord.set(nextKey, { source, id: recordId });
-      cached.indexed = cached.keyToRecord.size;
-    } else if (existingKey !== null) {
-      cached.indexed = cached.keyToRecord.size;
-    } else {
-      disposePretrainedUsearchIndexCache(generationId);
-    }
-  } catch {
-    disposePretrainedUsearchIndexCache(generationId);
-  }
-}
-
 /** Runs a SELECT returning a `record` JSON column and deserializes each row. */
 function sqliteQueryRecords(
   db: SqliteDatabase,
@@ -3221,8 +3175,7 @@ export async function sqlitePutKnowledgeRecord(
   const canonical: GenerationKnowledgeRecord = { ...normalized, generationId, source };
   const recordId = canonical.id;
 
-  const rawVectors = new Map<string, Float32Array>();
-  await attachSqlitePretrainedEmbeddings(db, [canonical], rawVectors);
+  await attachSqlitePretrainedEmbeddings(db, [canonical]);
 
   let nextRecord = canonical;
   withSqliteRecordWriterTx(
@@ -3239,10 +3192,6 @@ export async function sqlitePutKnowledgeRecord(
       writer.upsert(nextRecord);
     },
   );
-  const rawVector = rawVectors.get(`${source}\0${recordId}`);
-  if (rawVector || nextRecord.pretrainedEmbedding instanceof Int8Array) {
-    syncPretrainedUsearchRecord(generationId, source, recordId, rawVector);
-  }
   return nextRecord;
 }
 
@@ -3267,7 +3216,6 @@ export function sqliteDeleteKnowledgeRecord(
       writer.remove(source, recordId);
     },
   );
-  syncPretrainedUsearchRecord(generationId, source, recordId);
   return true;
 }
 
@@ -3661,10 +3609,6 @@ async function sqliteAcceptKnowledgeReviewProposal(
       resolution = { status: 'accepted', record: acceptedRecord };
     },
   );
-  if (resolution && (resolution as { status?: string }).status === 'accepted') {
-    const accepted = (resolution as { record: GenerationKnowledgeRecord }).record;
-    syncPretrainedUsearchRecord(generationId, accepted.source, accepted.id);
-  }
   return resolution as ReviewResolution;
 }
 
@@ -3728,8 +3672,8 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
     processed: number;
     total: number;
     skipped: number;
-    usearchIndexed: number;
-    usearchError?: string;
+    hnswIndexed: number;
+    hnswError?: string;
   }> {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 128) {
     throw new RangeError('batchSize must be between 1 and 128.');
@@ -3740,31 +3684,25 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
   if (isWriteBarrierActive(barrier)) {
     throw new Error('Knowledge writes are paused for a generation migration.');
   }
-  const usearchCacheKey = `sqlite:${generationId}`;
-  disposePretrainedUsearchIndexCache(generationId);
-  let usearchIndex: UsearchVectorIndex | null = null;
-  let usearchError: string | undefined;
-  let usearchKey = 1;
-  const usearchKeyToRecord = new Map<number, { id: string; source: string }>();
-  try {
-    usearchIndex = await UsearchVectorIndex.create(PRETRAINED_EMBEDDING_DIMENSIONS);
-  } catch (error) {
-    usearchError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-    // USearch is an acceleration layer; the persisted posting index remains the fallback.
-    console.warn('Demi: USearch WASM unavailable during embedding rebuild; keeping SQLite vector postings.', error);
-  }
-  const total = sqliteCountRecords(db, generationId);
-  if (usearchIndex && total > 0) {
+  disposePretrainedHnswIndexCache(generationId);
+  const wasm = await loadDemiWasm();
+  const HnswIndex = wasm?.DemiHnswIndex;
+  let hnswIndex: DemiHnswIndexHandle | null = null;
+  let hnswError: string | undefined;
+  if (HnswIndex) {
     try {
-      usearchIndex.reserve(total);
+      hnswIndex = new HnswIndex(PRETRAINED_EMBEDDING_DIMENSIONS);
     } catch (error) {
-      usearchError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-      console.warn('Demi: USearch capacity reservation failed; keeping SQLite vector postings.', error);
-      usearchIndex.dispose();
-      usearchIndex = null;
-      usearchKeyToRecord.clear();
+      hnswError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      console.warn('Demi: Rust HNSW initialization failed; retaining SQLite vector postings.', error);
     }
+  } else if (wasm) {
+    hnswError = 'The Rust/WASM package does not export DemiHnswIndex.';
+    console.warn(`Demi: ${hnswError} SQLite vector postings remain enabled.`);
   }
+  let nextHnswKey = 1;
+  const hnswKeyToRecord = new Map<number, { id: string; source: string }>();
+  const total = sqliteCountRecords(db, generationId);
   let processed = 0;
   let skipped = 0;
   const writer = createSqliteRecordWriter(db, generationId);
@@ -3774,7 +3712,7 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
       if (!vectors) {
         throw new Error('Pretrained embedding model is not available in the browser cache.');
       }
-      const pendingUsearchAdds: Array<{
+      const pendingHnswAdds: Array<{
         snapshot: GenerationKnowledgeRecord;
         vector: Float32Array;
       }> = [];
@@ -3782,9 +3720,11 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
         sqliteGuardActiveWrite(db, generationId, pointer.revision);
         for (let index = 0; index < page.records.length; index += 1) {
           const snapshot = page.records[index];
+          const vector = vectors[index];
+          if (!vector) throw new Error('Pretrained embedding batch returned an incomplete page.');
           const embeddingFields = {
-            pretrainedEmbedding: quantizePretrainedEmbedding(vectors[index]),
-            pretrainedVectorKeys: pretrainedEmbeddingKeys(vectors[index]),
+            pretrainedEmbedding: quantizePretrainedEmbedding(vector),
+            pretrainedVectorKeys: pretrainedEmbeddingKeys(vector),
             pretrainedEmbeddingVersion: PRETRAINED_EMBEDDING_VERSION,
           };
           const current = sqliteGetRecord(db, generationId, snapshot.source, snapshot.id);
@@ -3798,22 +3738,26 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
             continue;
           }
           writer.upsert(updated);
-          if (usearchIndex) pendingUsearchAdds.push({ snapshot, vector: vectors[index] });
+          if (hnswIndex) pendingHnswAdds.push({ snapshot, vector });
           processed += 1;
         }
       });
-      if (usearchIndex) {
-        for (const item of pendingUsearchAdds) {
+      if (hnswIndex) {
+        for (const item of pendingHnswAdds) {
           try {
-            const key = usearchKey++;
-            usearchIndex.add(key, item.vector);
-            usearchKeyToRecord.set(key, { id: item.snapshot.id, source: item.snapshot.source });
+            if (nextHnswKey > 0xffff_ffff) {
+              throw new RangeError('Rust HNSW keys exceed the unsigned 32-bit range.');
+            }
+            const key = nextHnswKey;
+            nextHnswKey += 1;
+            hnswIndex.add(key, item.vector);
+            hnswKeyToRecord.set(key, { id: item.snapshot.id, source: item.snapshot.source });
           } catch (error) {
-            usearchError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-            console.warn('Demi: USearch HNSW insertion failed; using SQLite vector postings.', error);
-            usearchIndex.dispose();
-            usearchIndex = null;
-            usearchKeyToRecord.clear();
+            hnswError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+            console.warn('Demi: Rust HNSW insertion failed; using SQLite vector postings.', error);
+            hnswIndex.free();
+            hnswIndex = null;
+            hnswKeyToRecord.clear();
             break;
           }
         }
@@ -3823,17 +3767,22 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
   } finally {
     writer.finalize();
   }
-  if (usearchIndex && usearchIndex.size > 0) {
-    pretrainedUsearchIndexCache.set(usearchCacheKey, {
-      index: usearchIndex,
-      keyToRecord: usearchKeyToRecord,
+  if (hnswIndex && hnswIndex.size > 0) {
+    pretrainedHnswIndexCache.set(`sqlite:${generationId}`, {
+      index: hnswIndex,
+      keyToRecord: hnswKeyToRecord,
       generationId,
-      indexed: usearchIndex.size,
     });
   } else {
-    usearchIndex?.dispose();
+    hnswIndex?.free();
   }
-  return { processed, total, skipped, usearchIndexed: usearchIndex?.size || 0, ...(usearchError ? { usearchError } : {}) };
+  return {
+    processed,
+    total,
+    skipped,
+    hnswIndexed: hnswIndex?.size ?? 0,
+    ...(hnswError ? { hnswError } : {}),
+  };
 }
 
 /** [SQLITE] Mirror of clearPretrainedEmbeddingIndex. */
@@ -3853,7 +3802,7 @@ export async function sqliteClearPretrainedEmbeddingIndex(
   if (isWriteBarrierActive(barrier)) {
     throw new Error('Knowledge writes are paused for a generation migration.');
   }
-  disposePretrainedUsearchIndexCache(generationId);
+  disposePretrainedHnswIndexCache(generationId);
   const total = sqliteCountRecords(db, generationId);
   sqliteSetMetadataValue(db, 'pretrained-embedding-v1', { ready: false, indexed: 0 });
   let processed = 0;
@@ -3960,6 +3909,7 @@ export function sqliteReadActivePointer(db: SqliteDatabase): ActiveGenerationPoi
 
 /** [SQLITE] Deletes every row in the SQLite knowledge store (deleteKnowledgeDatabase path). */
 export function sqlitePurgeAllData(db: SqliteDatabase) {
+  disposePretrainedHnswIndexCache();
   sqliteTransaction(db, () => {
     for (const tableName of [
       'knowledge_records',
@@ -3980,9 +3930,6 @@ export function sqlitePurgeAllData(db: SqliteDatabase) {
     }
   });
 
-  // The in-memory HNSW indexes are generation-scoped snapshots. Purging the
-  // SQLite rows must invalidate every snapshot as well.
-  disposePretrainedUsearchIndexCache();
 }
 
 // ============================ [SQLITE] Restore staging & building-generation lifecycle ============================
@@ -5020,20 +4967,6 @@ function closeGenerationBroadcastListener() {
   generationBroadcastChannel = null;
 }
 
-function emitGenerationBroadcast(message: GenerationMessage) {
-  for (const listener of generationChangeListeners) {
-    try { listener(message); } catch { /* ignore */ }
-  }
-  if (typeof BroadcastChannel === 'undefined') return;
-  try {
-    const channel = new BroadcastChannel('demi-generation');
-    channel.postMessage(message);
-    channel.close();
-  } catch {
-    // BroadcastChannel unavailable or closing
-  }
-}
-
 /**
  * [SQLITE] Opens (or reuses) the SQLite knowledge store and bootstraps the
  * initial active generation. The cached promise mirrors the retired
@@ -5773,14 +5706,7 @@ export async function rollbackActiveGeneration(targetGenerationId: string | null
     rollback: true,
     abortMessage: 'Generation rollback was aborted.',
   });
-  emitGenerationBroadcast({
-    type: 'active-generation-changed',
-    ...switched.pointer,
-    rollback: true,
-  });
-  if (switched.cutover) {
-    emitGenerationBroadcast({ type: 'generation-cutover-changed', ...switched.cutover });
-  }
+  sqliteEmitGenerationMessages(switched.pointer, switched.cutover, true);
   const cutover = sqliteReadCutoverConfig(sqliteDb);
   return { activeGenerationId: target.generationId, pointer: switched.pointer, cutover, health };
 }

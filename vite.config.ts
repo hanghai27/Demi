@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, readFile } from 'node:fs/promises';
+import { access, readFile, readdir } from 'node:fs/promises';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
@@ -26,6 +26,16 @@ async function buildCoiServiceWorkerSource(): Promise<string> {
     target: 'es2022',
   });
   return transformed.code;
+}
+
+async function collectJavaScriptFiles(directory: string): Promise<string[]> {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const nested = await Promise.all(entries.map(async (entry) => {
+    const entryPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) return collectJavaScriptFiles(entryPath);
+    return entry.isFile() && entry.name.endsWith('.js') ? [entryPath] : [];
+  }));
+  return nested.flat();
 }
 
 const base =
@@ -101,6 +111,16 @@ export default defineConfig({
           await access(path.join(outputDirectory, 'favicon.svg'));
         }
         await access(path.join(outputDirectory, COI_SERVICE_WORKER_FILENAME));
+        const javascriptFiles = await collectJavaScriptFiles(outputDirectory);
+        for (const filename of javascriptFiles) {
+          const source = await readFile(filename, 'utf8');
+          assert.doesNotMatch(source, /\bjsxDEV\b/, 'Production bundles must not contain development JSX helpers.');
+          assert.doesNotMatch(
+            source,
+            /(?:file:\/\/\/|\/workspaces\/[^/\s]+\/Demi\/)/,
+            'Production bundles must not contain absolute workspace paths.',
+          );
+        }
         for (const removedAsset of ['manifest.webmanifest', 'sw.js']) {
           await assert.rejects(
             access(path.join(outputDirectory, removedAsset)),

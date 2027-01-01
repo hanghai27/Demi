@@ -27,29 +27,90 @@ pub const MAX_KEYWORDS_PER_RECORD: usize = 32;
 const KNOWLEDGE_SOURCES: &[&str] = &["bundled", "custom", "learned", "pack"];
 const VERSION_STATUSES: &[&str] = &["draft", "pending", "approved", "rejected", "archived"];
 const REVIEW_STATUSES: &[&str] = &["pending", "approved", "rejected", "superseded"];
-const INITIAL_CHAIN_HEX: &str =
-    "0000000000000000000000000000000000000000000000000000000000000000";
+const INITIAL_CHAIN_HEX: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 // ---------------------------------------------------------------------------
 // Zero-dependency FIPS 180-4 SHA-256
 // ---------------------------------------------------------------------------
 
 const SHA256_K: [u32; 64] = [
-    0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4, 0xab1c_5ed5,
-    0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174,
-    0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da,
-    0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7, 0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967,
-    0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc, 0x5338_0d13, 0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85,
-    0xa2bf_e8a1, 0xa81a_664b, 0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070,
-    0x19a4_c116, 0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
-    0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208, 0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
+    0x428a_2f98,
+    0x7137_4491,
+    0xb5c0_fbcf,
+    0xe9b5_dba5,
+    0x3956_c25b,
+    0x59f1_11f1,
+    0x923f_82a4,
+    0xab1c_5ed5,
+    0xd807_aa98,
+    0x1283_5b01,
+    0x2431_85be,
+    0x550c_7dc3,
+    0x72be_5d74,
+    0x80de_b1fe,
+    0x9bdc_06a7,
+    0xc19b_f174,
+    0xe49b_69c1,
+    0xefbe_4786,
+    0x0fc1_9dc6,
+    0x240c_a1cc,
+    0x2de9_2c6f,
+    0x4a74_84aa,
+    0x5cb0_a9dc,
+    0x76f9_88da,
+    0x983e_5152,
+    0xa831_c66d,
+    0xb003_27c8,
+    0xbf59_7fc7,
+    0xc6e0_0bf3,
+    0xd5a7_9147,
+    0x06ca_6351,
+    0x1429_2967,
+    0x27b7_0a85,
+    0x2e1b_2138,
+    0x4d2c_6dfc,
+    0x5338_0d13,
+    0x650a_7354,
+    0x766a_0abb,
+    0x81c2_c92e,
+    0x9272_2c85,
+    0xa2bf_e8a1,
+    0xa81a_664b,
+    0xc24b_8b70,
+    0xc76c_51a3,
+    0xd192_e819,
+    0xd699_0624,
+    0xf40e_3585,
+    0x106a_a070,
+    0x19a4_c116,
+    0x1e37_6c08,
+    0x2748_774c,
+    0x34b0_bcb5,
+    0x391c_0cb3,
+    0x4ed8_aa4a,
+    0x5b9c_ca4f,
+    0x682e_6ff3,
+    0x748f_82ee,
+    0x78a5_636f,
+    0x84c8_7814,
+    0x8cc7_0208,
+    0x90be_fffa,
+    0xa450_6ceb,
+    0xbef9_a3f7,
+    0xc671_78f2,
 ];
 
 /// Computes the raw 32-byte FIPS 180-4 SHA-256 digest.
 pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
-        0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a,
-        0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19,
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
     ];
 
     let bit_len = (input.len() as u64).wrapping_mul(8);
@@ -187,10 +248,7 @@ pub fn prepare_comparable_text(value: &str) -> PreparedComparableText {
         };
     }
     let chars: Vec<char> = normalized.chars().collect();
-    let tokens: BTreeSet<String> = normalized
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
+    let tokens: BTreeSet<String> = normalized.split_whitespace().map(str::to_owned).collect();
     let ngrams = build_ngram_set(&normalized, 3);
     PreparedComparableText {
         normalized,
@@ -617,7 +675,11 @@ fn build_resolution_record(
     Value::Object(obj)
 }
 
-fn allocate_record_id(ids: &mut HashSet<String>, preferred_id: &str, learned_index: usize) -> String {
+fn allocate_record_id(
+    ids: &mut HashSet<String>,
+    preferred_id: &str,
+    learned_index: usize,
+) -> String {
     let mut record_id = preferred_id.trim().to_owned();
     if record_id.is_empty() || ids.contains(&record_id) {
         let mut suffix = 1usize;
@@ -685,10 +747,7 @@ pub fn create_knowledge_export_report(
             }));
             continue;
         }
-        let raw_question = entry
-            .get("question")
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let raw_question = entry.get("question").and_then(Value::as_str).unwrap_or("");
         let clean_question = {
             let display = get_display_question(entry);
             if display.is_empty() {
@@ -751,8 +810,7 @@ pub fn create_knowledge_export_report(
                     }));
                 } else if is_verified && is_skip_resolution(entry_resolution.as_deref()) {
                     let res = entry_resolution.as_deref().unwrap_or("skip");
-                    qa_data[same_id_index] =
-                        stamp_verified_record(existing.clone(), Some(res));
+                    qa_data[same_id_index] = stamp_verified_record(existing.clone(), Some(res));
                     let selected = if res == "skip" {
                         None
                     } else {
@@ -1272,8 +1330,14 @@ pub fn verify_backup_chunk_line(
             let version = rec_obj.get("version").unwrap_or(&Value::Null);
             let expected_id = json!([
                 version.get("source").and_then(Value::as_str).unwrap_or(""),
-                version.get("recordId").and_then(Value::as_str).unwrap_or(""),
-                version.get("versionId").and_then(Value::as_str).unwrap_or("")
+                version
+                    .get("recordId")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+                version
+                    .get("versionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
             ])
             .to_string();
             if rec_obj.get("source").and_then(Value::as_str) != Some("version")
@@ -1311,8 +1375,11 @@ pub fn verify_backup_chunk_line(
         }
     }
 
+    let next_chunk_index = expected_chunk_index
+        .checked_add(1)
+        .ok_or_else(|| "Backup chunk index overflow.".to_owned())?;
     Ok(VerifiedChunkResult {
-        next_chunk_index: expected_chunk_index + 1,
+        next_chunk_index,
         next_chain: actual_chain,
         record_count: records.len() as u64,
         version_count,
@@ -1380,7 +1447,10 @@ pub fn validate_backup_ndjson(
                     return Err("Backup chứa nhiều manifest kết thúc.".into());
                 }
                 end_seen = true;
-                end_chunks = item.get("chunks").and_then(Value::as_u64).unwrap_or(u64::MAX);
+                end_chunks = item
+                    .get("chunks")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(u64::MAX);
                 end_records = item
                     .get("records")
                     .and_then(Value::as_u64)
@@ -1399,7 +1469,9 @@ pub fn validate_backup_ndjson(
         return Err("Tệp backup streaming rỗng hoặc không có dữ liệu.".into());
     }
     let Some(header_info) = header else {
-        return Err("Manifest cuối backup không khớp; dữ liệu có thể bị thiếu hoặc bị sửa đổi.".into());
+        return Err(
+            "Manifest cuối backup không khớp; dữ liệu có thể bị thiếu hoặc bị sửa đổi.".into(),
+        );
     };
     if !end_seen || end_chunks != chunk_index || end_records != total_records || end_root != chain {
         return Err(
@@ -1424,8 +1496,8 @@ pub fn parse_backup_ndjson_line(raw_line: &str) -> Result<Value, String> {
     if trimmed.is_empty() {
         return Err("Dòng NDJSON rỗng.".into());
     }
-    let value: Value =
-        serde_json::from_str(trimmed).map_err(|_| "Backup chứa dòng JSON không hợp lệ.".to_owned())?;
+    let value: Value = serde_json::from_str(trimmed)
+        .map_err(|_| "Backup chứa dòng JSON không hợp lệ.".to_owned())?;
     let Some(line_type) = value.get("type").and_then(Value::as_str) else {
         return Err("Backup chứa loại dòng không được hỗ trợ.".into());
     };
@@ -1454,7 +1526,10 @@ mod tests {
     #[test]
     fn record_fingerprint_is_normalization_invariant() {
         let a = compute_record_fingerprint("  Xin   CHÀO! ", "Câu trả lời  mẫu.");
-        let b = compute_record_fingerprint("xin chao".replace("chao", "chào").as_str(), "câu trả lời mẫu");
+        let b = compute_record_fingerprint(
+            "xin chao".replace("chao", "chào").as_str(),
+            "câu trả lời mẫu",
+        );
         assert_eq!(a, b);
     }
 
@@ -1509,7 +1584,10 @@ mod tests {
             "rootChecksum": chain
         });
         let ndjson = format!("{header}\n{chunk}\n{end}\n");
-        let allowed = KNOWLEDGE_SOURCES.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let allowed = KNOWLEDGE_SOURCES
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<Vec<_>>();
         let summary = validate_backup_ndjson(&ndjson, &allowed).expect("valid backup");
         assert!(summary.ok);
         assert_eq!(summary.chunks, 1);
@@ -1517,5 +1595,39 @@ mod tests {
 
         let tampered = ndjson.replace("A1", "TAMPERED");
         assert!(validate_backup_ndjson(&tampered, &allowed).is_err());
+    }
+
+    #[test]
+    fn backup_chunk_index_overflow_is_reported() {
+        let records = json!([
+            { "id": "r1", "source": "learned", "question": "Q1", "answer": "A1" }
+        ]);
+        let records_payload = serde_json::to_string(&records).unwrap();
+        let checksum = sha256_hex(records_payload.as_bytes());
+        let chain = next_backup_chain_hash(INITIAL_CHAIN_HEX, u64::MAX, &checksum);
+        let chunk = json!({
+            "index": u64::MAX,
+            "count": 1,
+            "checksum": checksum,
+            "chain": chain,
+            "records": records
+        });
+        let allowed = KNOWLEDGE_SOURCES
+            .iter()
+            .map(|source| (*source).to_owned())
+            .collect::<Vec<_>>();
+
+        let result = verify_backup_chunk_line(
+            &chunk,
+            &records_payload,
+            u64::MAX,
+            INITIAL_CHAIN_HEX,
+            KNOWLEDGE_BACKUP_VERSION,
+            &allowed,
+        );
+        assert_eq!(
+            result.err().as_deref(),
+            Some("Backup chunk index overflow.")
+        );
     }
 }

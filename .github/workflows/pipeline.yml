@@ -8,17 +8,19 @@ on:
       - development
   pull_request:
     branches: [main, development]
+  schedule:
+    - cron: '0 2 * * 0'
   workflow_dispatch:
     inputs:
       records:
-        description: Number of SQLite records for the real-browser benchmark
+        description: Number of records for the browser benchmark (maximum 1,000,000)
         required: false
-        default: '1000000'
+        default: '10000'
         type: string
       backup_restore:
-        description: Include streaming backup and restore stress tests
+        description: Include backup and restore stress tests in the 1,000,000-record run
         required: true
-        default: true
+        default: false
         type: boolean
 
 permissions:
@@ -46,6 +48,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack@0.15.2
@@ -53,50 +56,6 @@ jobs:
         run: npm run wasm:build -- --release --force --require
       - name: Application tests
         run: npm test
-      - name: Cache Emscripten SDK
-        uses: actions/cache@v5
-        with:
-          path: emsdk-cache
-          key: emsdk-cache-${{ runner.os }}-3.1.64
-      - name: Set up Emscripten SDK
-        run: |
-          if [ ! -f emsdk-cache/emsdk ]; then
-            rm -rf emsdk-cache
-            git clone --depth 1 https://github.com/emscripten-core/emsdk.git emsdk-cache
-          fi
-          ./emsdk-cache/emsdk install 3.1.64
-          ./emsdk-cache/emsdk activate 3.1.64
-          echo "EMSDK=$GITHUB_WORKSPACE/emsdk-cache" >> "$GITHUB_ENV"
-          echo "$GITHUB_WORKSPACE/emsdk-cache/upstream/emscripten" >> "$GITHUB_PATH"
-      - name: Fetch matching USearch C++ runtime and NumKong headers
-        run: |
-          mkdir -p .tmp
-          git clone --depth 1 --branch v2.26.2 --recurse-submodules https://github.com/unum-cloud/USearch .tmp/usearch-source
-      - name: Build USearch HNSW browser WebAssembly host
-        run: |
-          mkdir -p public/wasm
-          node --input-type=module -e "import { readFileSync } from 'node:fs'; const bytes = readFileSync('crates/demi-core/vendor/usearch/libusearch_c.so'); if (bytes[0] !== 0 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d || !bytes.includes(Buffer.from('dylink.0'))) throw new Error('Vendored USearch artifact is not an Emscripten WebAssembly side module.');"
-          cp crates/demi-core/vendor/usearch/libusearch_c.so public/wasm/libusearch_c.so
-          em++ --version
-          em++ -std=c++17 -O3 -fno-inline -DNDEBUG -DUSEARCH_USE_NUMKONG=1 -DUSEARCH_USE_SIMSIMD=0 -DNK_DYNAMIC_DISPATCH=1 \
-            -I crates/demi-core/vendor/usearch \
-            -I .tmp/usearch-source/include \
-            -I .tmp/usearch-source/c \
-            -I .tmp/usearch-source/numkong/include \
-            crates/demi-core/usearch_bridge.cpp \
-            -o public/wasm/usearch.js \
-            -sMAIN_MODULE=1 \
-            -sWASM_BIGINT=1 \
-            -sMODULARIZE=1 \
-            -sEXPORT_ES6=1 \
-            -sEXPORT_NAME=createUSearchModule \
-            -sENVIRONMENT=web,worker \
-            -sALLOW_MEMORY_GROWTH=1 \
-            -sALLOW_TABLE_GROWTH=1 \
-            -sINITIAL_MEMORY=268435456 \
-            -sMAXIMUM_MEMORY=2147483648 \
-            -sSTACK_SIZE=4194304 \
-            -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - name: Production build
         run: NODE_ENV=production npm run build
       - name: Install Chromium
@@ -124,55 +83,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack@0.15.2
       - name: Build generated WebAssembly package
         run: npm run wasm:build -- --release --force --require
-      - name: Cache Emscripten SDK
-        uses: actions/cache@v5
-        with:
-          path: emsdk-cache
-          key: emsdk-cache-${{ runner.os }}-3.1.64
-      - name: Set up Emscripten SDK
-        run: |
-          if [ ! -f emsdk-cache/emsdk ]; then
-            rm -rf emsdk-cache
-            git clone --depth 1 https://github.com/emscripten-core/emsdk.git emsdk-cache
-          fi
-          ./emsdk-cache/emsdk install 3.1.64
-          ./emsdk-cache/emsdk activate 3.1.64
-          echo "EMSDK=$GITHUB_WORKSPACE/emsdk-cache" >> "$GITHUB_ENV"
-          echo "$GITHUB_WORKSPACE/emsdk-cache/upstream/emscripten" >> "$GITHUB_PATH"
-      - name: Fetch matching USearch C++ runtime and NumKong headers
-        run: |
-          mkdir -p .tmp
-          git clone --depth 1 --branch v2.26.2 --recurse-submodules https://github.com/unum-cloud/USearch .tmp/usearch-source
-      - name: Build USearch HNSW browser WebAssembly host
-        run: |
-          mkdir -p public/wasm
-          node --input-type=module -e "import { readFileSync } from 'node:fs'; const bytes = readFileSync('crates/demi-core/vendor/usearch/libusearch_c.so'); if (bytes[0] !== 0 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d || !bytes.includes(Buffer.from('dylink.0'))) throw new Error('Vendored USearch artifact is not an Emscripten WebAssembly side module.');"
-          cp crates/demi-core/vendor/usearch/libusearch_c.so public/wasm/libusearch_c.so
-          em++ --version
-          em++ -std=c++17 -O3 -fno-inline -DNDEBUG -DUSEARCH_USE_NUMKONG=1 -DUSEARCH_USE_SIMSIMD=0 -DNK_DYNAMIC_DISPATCH=1 \
-            -I crates/demi-core/vendor/usearch \
-            -I .tmp/usearch-source/include \
-            -I .tmp/usearch-source/c \
-            -I .tmp/usearch-source/numkong/include \
-            crates/demi-core/usearch_bridge.cpp \
-            -o public/wasm/usearch.js \
-            -sMAIN_MODULE=1 \
-            -sWASM_BIGINT=1 \
-            -sMODULARIZE=1 \
-            -sEXPORT_ES6=1 \
-            -sEXPORT_NAME=createUSearchModule \
-            -sENVIRONMENT=web,worker \
-            -sALLOW_MEMORY_GROWTH=1 \
-            -sALLOW_TABLE_GROWTH=1 \
-            -sINITIAL_MEMORY=268435456 \
-            -sMAXIMUM_MEMORY=2147483648 \
-            -sSTACK_SIZE=4194304 \
-            -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - run: npm test
       - run: npm run typecheck
       - run: npm run clean
@@ -196,6 +112,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack@0.15.2
@@ -215,57 +132,61 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund --legacy-peer-deps
       - run: npx playwright install --with-deps chromium
-      - name: Cache Emscripten SDK
-        uses: actions/cache@v5
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          path: emsdk-cache
-          key: emsdk-cache-${{ runner.os }}-3.1.64
-      - name: Set up Emscripten SDK
-        run: |
-          if [ ! -f emsdk-cache/emsdk ]; then
-            rm -rf emsdk-cache
-            git clone --depth 1 https://github.com/emscripten-core/emsdk.git emsdk-cache
-          fi
-          ./emsdk-cache/emsdk install 3.1.64
-          ./emsdk-cache/emsdk activate 3.1.64
-          echo "EMSDK=$GITHUB_WORKSPACE/emsdk-cache" >> "$GITHUB_ENV"
-          echo "$GITHUB_WORKSPACE/emsdk-cache/upstream/emscripten" >> "$GITHUB_PATH"
-      - name: Fetch matching USearch C++ runtime and NumKong headers
-        run: |
-          mkdir -p .tmp
-          git clone --depth 1 --branch v2.26.2 --recurse-submodules https://github.com/unum-cloud/USearch .tmp/usearch-source
-      - name: Build USearch HNSW browser WebAssembly host
-        run: |
-          mkdir -p public/wasm
-          node --input-type=module -e "import { readFileSync } from 'node:fs'; const bytes = readFileSync('crates/demi-core/vendor/usearch/libusearch_c.so'); if (bytes[0] !== 0 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d || !bytes.includes(Buffer.from('dylink.0'))) throw new Error('Vendored USearch artifact is not an Emscripten WebAssembly side module.');"
-          cp crates/demi-core/vendor/usearch/libusearch_c.so public/wasm/libusearch_c.so
-          em++ --version
-          em++ -std=c++17 -O3 -fno-inline -DNDEBUG -DUSEARCH_USE_NUMKONG=1 -DUSEARCH_USE_SIMSIMD=0 -DNK_DYNAMIC_DISPATCH=1 \
-            -I crates/demi-core/vendor/usearch \
-            -I .tmp/usearch-source/include \
-            -I .tmp/usearch-source/c \
-            -I .tmp/usearch-source/numkong/include \
-            crates/demi-core/usearch_bridge.cpp \
-            -o public/wasm/usearch.js \
-            -sMAIN_MODULE=1 \
-            -sWASM_BIGINT=1 \
-            -sMODULARIZE=1 \
-            -sEXPORT_ES6=1 \
-            -sEXPORT_NAME=createUSearchModule \
-            -sENVIRONMENT=web,worker \
-            -sALLOW_MEMORY_GROWTH=1 \
-            -sALLOW_TABLE_GROWTH=1 \
-            -sINITIAL_MEMORY=268435456 \
-            -sMAXIMUM_MEMORY=2147483648 \
-            -sSTACK_SIZE=4194304 \
-            -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.15.2
+      - name: Build generated WebAssembly package
+        run: npm run wasm:build -- --release --force --require
       - run: NODE_ENV=production npm run build
       - run: npm run test:ui:browser
       - run: npm run test:storage:browser
       - run: npm run test:embedding:browser
 
-  browser-knowledge-benchmark:
-    if: github.event_name == 'workflow_dispatch'
+  browser-knowledge-smoke:
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || fromJSON(inputs.records) <= 10000)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund --legacy-peer-deps
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('package-lock.json') }}
+      - run: npx playwright install --with-deps chromium
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack@0.15.2
+      - name: Build generated WebAssembly package
+        run: npm run wasm:build -- --release --force --require
+      - name: Run 10,000-record DEMF and SQLite regression benchmark
+        env:
+          DEMI_BENCHMARK_RECORDS: ${{ inputs.records || '10000' }}
+          DEMI_BENCHMARK_BACKUP: '0'
+        run: npm run benchmark:knowledge -- --records "$DEMI_BENCHMARK_RECORDS"
+      - name: Upload benchmark report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: demi-browser-knowledge-smoke
+          path: |
+            browser-knowledge-benchmark.json
+          if-no-files-found: ignore
+
+  browser-knowledge-scale:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && fromJSON(inputs.records) > 10000)
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -283,68 +204,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack@0.15.2
       - name: Build generated WebAssembly package
         run: npm run wasm:build -- --release --force --require
-      - name: Cache Emscripten SDK
-        uses: actions/cache@v5
-        with:
-          path: emsdk-cache
-          key: emsdk-cache-${{ runner.os }}-3.1.64
-      - name: Set up Emscripten SDK
-        run: |
-          if [ ! -f emsdk-cache/emsdk ]; then
-            rm -rf emsdk-cache
-            git clone --depth 1 https://github.com/emscripten-core/emsdk.git emsdk-cache
-          fi
-          ./emsdk-cache/emsdk install 3.1.64
-          ./emsdk-cache/emsdk activate 3.1.64
-          echo "EMSDK=$GITHUB_WORKSPACE/emsdk-cache" >> "$GITHUB_ENV"
-          echo "$GITHUB_WORKSPACE/emsdk-cache/upstream/emscripten" >> "$GITHUB_PATH"
-      - name: Fetch matching USearch C++ runtime and NumKong headers
-        run: |
-          mkdir -p .tmp
-          git clone --depth 1 --branch v2.26.2 --recurse-submodules https://github.com/unum-cloud/USearch .tmp/usearch-source
-      - name: Build USearch HNSW browser WebAssembly host
-        run: |
-          mkdir -p public/wasm
-          node --input-type=module -e "import { readFileSync } from 'node:fs'; const bytes = readFileSync('crates/demi-core/vendor/usearch/libusearch_c.so'); if (bytes[0] !== 0 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d || !bytes.includes(Buffer.from('dylink.0'))) throw new Error('Vendored USearch artifact is not an Emscripten WebAssembly side module.');"
-          cp crates/demi-core/vendor/usearch/libusearch_c.so public/wasm/libusearch_c.so
-          em++ --version
-          em++ -std=c++17 -O3 -fno-inline -DNDEBUG -DUSEARCH_USE_NUMKONG=1 -DUSEARCH_USE_SIMSIMD=0 -DNK_DYNAMIC_DISPATCH=1 \
-            -I crates/demi-core/vendor/usearch \
-            -I .tmp/usearch-source/include \
-            -I .tmp/usearch-source/c \
-            -I .tmp/usearch-source/numkong/include \
-            crates/demi-core/usearch_bridge.cpp \
-            -o public/wasm/usearch.js \
-            -sMAIN_MODULE=1 \
-            -sWASM_BIGINT=1 \
-            -sMODULARIZE=1 \
-            -sEXPORT_ES6=1 \
-            -sEXPORT_NAME=createUSearchModule \
-            -sENVIRONMENT=web,worker \
-            -sALLOW_MEMORY_GROWTH=1 \
-            -sALLOW_TABLE_GROWTH=1 \
-            -sINITIAL_MEMORY=268435456 \
-            -sMAXIMUM_MEMORY=2147483648 \
-            -sSTACK_SIZE=4194304 \
-            -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
-      - name: Production build
-        run: NODE_ENV=production npm run build
-      - name: Run real-browser SQLite benchmark
+      - name: Run 1,000,000-record browser benchmark series
         env:
-          DEMI_BENCHMARK_RECORDS: ${{ inputs.records || '1000000' }}
-          DEMI_BENCHMARK_BACKUP: ${{ github.event_name == 'workflow_dispatch' && inputs.backup_restore == false && '0' || '1' }}
+          DEMI_BENCHMARK_RECORDS: ${{ github.event_name == 'schedule' && '1000000' || inputs.records }}
+          DEMI_BENCHMARK_BACKUP: ${{ github.event_name == 'workflow_dispatch' && inputs.backup_restore && '1' || '0' }}
           DEMI_BENCHMARK_REPETITIONS: '3'
-        run: node --experimental-strip-types scripts/benchmark-knowledge.ts --series
+        run: npm run benchmark:knowledge:series -- --records "$DEMI_BENCHMARK_RECORDS"
       - name: Upload benchmark report
         if: always()
         uses: actions/upload-artifact@v5
         with:
-          name: demi-browser-knowledge-benchmark
+          name: demi-browser-knowledge-scale
           path: |
             browser-knowledge-benchmark.json
             browser-knowledge-benchmark-*.json
@@ -364,55 +240,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack@0.15.2
       - name: Build generated WebAssembly package
         run: npm run wasm:build -- --release --force --require
-      - name: Cache Emscripten SDK
-        uses: actions/cache@v5
-        with:
-          path: emsdk-cache
-          key: emsdk-cache-${{ runner.os }}-3.1.64
-      - name: Set up Emscripten SDK
-        run: |
-          if [ ! -f emsdk-cache/emsdk ]; then
-            rm -rf emsdk-cache
-            git clone --depth 1 https://github.com/emscripten-core/emsdk.git emsdk-cache
-          fi
-          ./emsdk-cache/emsdk install 3.1.64
-          ./emsdk-cache/emsdk activate 3.1.64
-          echo "EMSDK=$GITHUB_WORKSPACE/emsdk-cache" >> "$GITHUB_ENV"
-          echo "$GITHUB_WORKSPACE/emsdk-cache/upstream/emscripten" >> "$GITHUB_PATH"
-      - name: Fetch matching USearch C++ runtime and NumKong headers
-        run: |
-          mkdir -p .tmp
-          git clone --depth 1 --branch v2.26.2 --recurse-submodules https://github.com/unum-cloud/USearch .tmp/usearch-source
-      - name: Build USearch HNSW browser WebAssembly host
-        run: |
-          mkdir -p public/wasm
-          node --input-type=module -e "import { readFileSync } from 'node:fs'; const bytes = readFileSync('crates/demi-core/vendor/usearch/libusearch_c.so'); if (bytes[0] !== 0 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d || !bytes.includes(Buffer.from('dylink.0'))) throw new Error('Vendored USearch artifact is not an Emscripten WebAssembly side module.');"
-          cp crates/demi-core/vendor/usearch/libusearch_c.so public/wasm/libusearch_c.so
-          em++ --version
-          em++ -std=c++17 -O3 -fno-inline -DNDEBUG -DUSEARCH_USE_NUMKONG=1 -DUSEARCH_USE_SIMSIMD=0 -DNK_DYNAMIC_DISPATCH=1 \
-            -I crates/demi-core/vendor/usearch \
-            -I .tmp/usearch-source/include \
-            -I .tmp/usearch-source/c \
-            -I .tmp/usearch-source/numkong/include \
-            crates/demi-core/usearch_bridge.cpp \
-            -o public/wasm/usearch.js \
-            -sMAIN_MODULE=1 \
-            -sWASM_BIGINT=1 \
-            -sMODULARIZE=1 \
-            -sEXPORT_ES6=1 \
-            -sEXPORT_NAME=createUSearchModule \
-            -sENVIRONMENT=web,worker \
-            -sALLOW_MEMORY_GROWTH=1 \
-            -sALLOW_TABLE_GROWTH=1 \
-            -sINITIAL_MEMORY=268435456 \
-            -sMAXIMUM_MEMORY=2147483648 \
-            -sSTACK_SIZE=4194304 \
-            -sEXPORTED_RUNTIME_METHODS=cwrap,loadDynamicLibrary
       - run: npm test
       - run: npm run typecheck
       - run: npm run clean

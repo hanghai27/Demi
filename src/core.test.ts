@@ -2,7 +2,8 @@ import test, { after, afterEach, before, beforeEach, describe } from 'node:test'
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GENERATION_INDEX_STORES, GENERATION_ACTIVE_POINTER_KEY, pretrainedUsearchIndexCache } from './infrastructure/knowledgeStore.ts';
+import { buildGenerationIndexRows, getGenerationRecordIndexKey, normalizeGenerationRecord, GENERATION_INDEX_STORES, GENERATION_ACTIVE_POINTER_KEY, pretrainedHnswIndexCache } from './infrastructure/knowledgeStore.ts';
+import type { DemiHnswIndexHandle } from './bindings/demiWasm.ts';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { buildKnowledgePack, validatePackRecords } from './features/chat/chatRuntime.ts';
@@ -91,7 +92,7 @@ import { createFullBackup, LEARNED_KEY, parseFullBackup, CHAT_STORAGE_KEY, CUSTO
 import { createKnowledgeController, createVerifiedKnowledgeExport, installKnowledgePack, parseKnowledgePackJsonl, prepareVerifiedExportReport, resolveVerifiedExportReport, sha256Hex, verifyKnowledgeExportResolution } from './features/chat/chatRuntime.ts';
 import { commitStagedKnowledgeRestore, createKnowledgeBackupStream, stageKnowledgeRecordsRestore, stageKnowledgeRestore, exportFullBackup, getKnowledgeRestoreStatus, cleanupIncompleteKnowledgeRestores, restoreFullBackupData, restoreKnowledgeStreamToGeneration } from './infrastructure/knowledgeStore.ts';
 import { createKnowledgeSearchClient } from './infrastructure/workers/workerClients.ts';
-import { acquireLegacyKnowledgeWriteBarrier, GENERATION_CUTOVER_KEY, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, releaseLegacyKnowledgeWriteBarrier, renewLegacyKnowledgeWriteBarrier, initSqliteKnowledgeDb, sqliteActiveGenerationId, sqliteSetMetadataValue, sqliteGetMetadataValue, sqliteStageRestoreBatch, sqliteCountStagedRestore, sqliteCreateBuildingGeneration, sqliteMarkGenerationReady, sqliteGetGenerationManifest, sqliteDeleteGenerationById, putKnowledgeRecordsSqlite, sqlitePutRecordsToGeneration, type SqliteDatabase } from './infrastructure/knowledgeStore.ts';
+import { acquireLegacyKnowledgeWriteBarrier, GENERATION_CUTOVER_KEY, LEGACY_KNOWLEDGE_WRITE_BARRIER_KEY, releaseLegacyKnowledgeWriteBarrier, renewLegacyKnowledgeWriteBarrier, initSqliteKnowledgeDb, onSqliteGenerationEvent, sqliteActiveGenerationId, sqliteSetMetadataValue, sqliteGetMetadataValue, sqliteStageRestoreBatch, sqliteCountStagedRestore, sqliteCreateBuildingGeneration, sqliteMarkGenerationReady, sqliteGetGenerationManifest, sqliteDeleteGenerationById, putKnowledgeRecordsSqlite, sqlitePutRecordsToGeneration, type SqliteDatabase } from './infrastructure/knowledgeStore.ts';
 
 type StubSearchClient = Awaited<ReturnType<typeof createKnowledgeSearchClient>>;
 type ReviewStateRecord = { conflicts: Array<Record<string, unknown>>; verifiedData?: unknown; [key: string]: unknown };
@@ -108,6 +109,7 @@ function createStubSearchClient() {
     resolveExportReport: async () => ({ report: null, verifiedData: null }),
     syncFlatIndex: async () => ({}),
     getFlatIndexStats: async () => ({}),
+    compactFlatIndex: async () => ({}),
     dispose: () => {},
   };
 }
@@ -4406,6 +4408,8 @@ describe('generation snapshot cutover, rollback, and recovery matrix', () => {
     // 5. Scenario 5: Successful streaming generation restore creates g2, retains g1, preserves broadcasts, and supports explicit rollback
     const events: Array<Parameters<Parameters<typeof onGenerationChange>[0]>[0]> = [];
     const unsubscribe = onGenerationChange((evt) => events.push(evt));
+    const sqliteEvents: Array<Record<string, unknown>> = [];
+    const unsubscribeSqlite = onSqliteGenerationEvent((evt) => sqliteEvents.push(evt));
     const validG2Blob = await buildStreamBlob([
       { id: 'restored-2', source: 'learned', question: 'Bản ghi thế hệ hai?', answer: 'Dữ liệu g2.' },
     ]);
@@ -4433,6 +4437,11 @@ describe('generation snapshot cutover, rollback, and recovery matrix', () => {
     // Scenario 9 (part A): Explicit rollback restores exact prior records, counts, versions, and reviews
     const rolledBack = await rollbackActiveGeneration(gen1Id);
     assert.equal(rolledBack.activeGenerationId, gen1Id);
+    assert.equal(
+      sqliteEvents.some((event) => event.rollback === true && event.generationId === gen1Id),
+      true,
+      'SQLite generation subscribers must receive rollback events.',
+    );
     assert.equal((await getKnowledgeRecordsByIds(['initial-1'], { source: 'learned' }))[0].answer, 'Giá trị thế hệ g1.');
     assert.equal((await getKnowledgeVersions('initial-1', { source: 'learned' })).length, 1);
     assert.equal((await getKnowledgeReviewProposals({ status: 'pending_review' }))[0].proposalId, p1.proposalId);
@@ -4459,6 +4468,7 @@ describe('generation snapshot cutover, rollback, and recovery matrix', () => {
       (err: Error & { code?: string }) => err.code === 'GENERATION_CHANGED',
     );
     unsubscribe();
+    unsubscribeSqlite();
 
     // 6. Scenario 6 & 8: Interrupted building/validating restore generation cleanup preserves active & retained
     // [SQLITE] Create a stale validating restore generation directly in SQLite.
@@ -6490,21 +6500,27 @@ test('learn_from_command parity (ignoring generated ids/timestamps)', { skip: wa
 });
 
 
-test('deleteKnowledgeDatabase purges HNSW snapshots and keeps the SQLite connection reusable', async () => {
+test('deleteKnowledgeDatabase purges Rust HNSW snapshots and keeps SQLite reusable', async () => {
   const cacheKey = 'sqlite:purge-cache-regression';
   let disposed = false;
-  pretrainedUsearchIndexCache.set(cacheKey, {
-    index: { dispose: () => { disposed = true; } },
+  const index: DemiHnswIndexHandle = {
+    free: () => { disposed = true; },
+    size: 1,
+    memory_usage_bytes: 0,
+    add: () => {},
+    remove: () => true,
+    search_keys: () => new Uint32Array(),
+  };
+  pretrainedHnswIndexCache.set(cacheKey, {
+    index,
     keyToRecord: new Map(),
     generationId: 'purge-cache-regression',
-    indexed: 1,
-  } as never);
+  });
 
   try {
     await deleteKnowledgeDatabase();
-    assert.equal(disposed, true, 'Purging knowledge must dispose cached native HNSW indexes.');
-    assert.equal(pretrainedUsearchIndexCache.has(cacheKey), false);
-
+    assert.equal(disposed, true);
+    assert.equal(pretrainedHnswIndexCache.has(cacheKey), false);
     await setKnowledgeMetadata('purge-reopen-probe', { ready: true });
     assert.deepEqual(await getKnowledgeMetadata('purge-reopen-probe'), { ready: true });
   } finally {

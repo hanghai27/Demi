@@ -461,6 +461,13 @@ export function createKnowledgeSearchClient() {
       return request('flat-index-stats', {}, options);
     },
 
+    compactFlatIndex(options: SearchRequestOptions = {}) {
+      return request('compact-flat-index', {}, {
+        ...options,
+        timeoutMs: options.timeoutMs ?? LONG_OPERATION_TIMEOUT_MS,
+      });
+    },
+
     dispose() {
       bridge.markDisposed();
       const disposedError = Object.assign(new Error(SEARCH_CLIENT_DISPOSED_MESSAGE), {

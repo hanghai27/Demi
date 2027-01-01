@@ -21,10 +21,10 @@ pub const LLM_LOCAL_FALLBACK_NOTE: &str =
 pub const DEMF_QUERY_FILLER_TOKENS: &[&str] = &[
     "là", "gì", "nào", "sao", "vậy", "thế", "có", "không", "được", "cho", "tôi", "mình", "bạn",
     "em", "anh", "chị", "của", "và", "hay", "hoặc", "với", "trong", "ngoài", "trên", "dưới", "về",
-    "đến", "từ", "khi", "nếu", "thì", "mà", "để", "như", "cần", "muốn", "hỏi", "biết", "xin", "vui",
-    "lòng", "nhé", "nha", "ạ", "ơi", "này", "kia", "đó", "ấy", "các", "những", "một", "bị", "bởi",
-    "theo", "is", "are", "am", "the", "a", "an", "of", "in", "on", "for", "with", "to", "what",
-    "how", "why", "when", "where", "who", "please", "about", "can", "you",
+    "đến", "từ", "khi", "nếu", "thì", "mà", "để", "như", "cần", "muốn", "hỏi", "biết", "xin",
+    "vui", "lòng", "nhé", "nha", "ạ", "ơi", "này", "kia", "đó", "ấy", "các", "những", "một", "bị",
+    "bởi", "theo", "is", "are", "am", "the", "a", "an", "of", "in", "on", "for", "with", "to",
+    "what", "how", "why", "when", "where", "who", "please", "about", "can", "you",
 ];
 
 const CONVERSATIONAL_FILLER_TOKENS: &[&str] = &[
@@ -158,7 +158,9 @@ fn is_unicode_mark(ch: char) -> bool {
 fn is_unicode_number(ch: char) -> bool {
     matches!(
         get_general_category(ch),
-        GeneralCategory::DecimalNumber | GeneralCategory::LetterNumber | GeneralCategory::OtherNumber
+        GeneralCategory::DecimalNumber
+            | GeneralCategory::LetterNumber
+            | GeneralCategory::OtherNumber
     )
 }
 
@@ -253,7 +255,9 @@ pub fn tokenize_demf_text(value: &str) -> Vec<String> {
         while i < chars.len() && is_token_core_char(chars[i]) {
             i += 1;
         }
-        while i + 1 < chars.len() && is_token_delimiter(chars[i]) && is_token_core_char(chars[i + 1])
+        while i + 1 < chars.len()
+            && is_token_delimiter(chars[i])
+            && is_token_core_char(chars[i + 1])
         {
             i += 1;
             while i < chars.len() && is_token_core_char(chars[i]) {
@@ -274,11 +278,16 @@ fn has_word_boundary_before(chars: &[char], idx: usize) -> bool {
     if idx == 0 {
         return true;
     }
-    !is_unicode_letter(chars[idx - 1]) && !is_unicode_number(chars[idx - 1]) && chars[idx - 1] != '_'
+    !is_unicode_letter(chars[idx - 1])
+        && !is_unicode_number(chars[idx - 1])
+        && chars[idx - 1] != '_'
 }
 
 fn is_clause_tail_char(ch: char) -> bool {
-    ch.is_ascii_alphabetic() || is_unicode_letter(ch) || ch.is_ascii_digit() || is_token_delimiter(ch)
+    ch.is_ascii_alphabetic()
+        || is_unicode_letter(ch)
+        || ch.is_ascii_digit()
+        || is_token_delimiter(ch)
 }
 
 fn is_clause_end_char(ch: char) -> bool {
@@ -688,7 +697,8 @@ pub fn expand_conversational_query(
         if item.is_error || item.is_streaming {
             continue;
         }
-        let is_user = item.sender.as_deref() == Some("user") || item.role.as_deref() == Some("user");
+        let is_user =
+            item.sender.as_deref() == Some("user") || item.role.as_deref() == Some("user");
         if !is_user {
             continue;
         }
@@ -698,7 +708,9 @@ pub fn expand_conversational_query(
             .or(item.content.as_deref())
             .unwrap_or("")
             .trim();
-        if raw_text.is_empty() || is_slash_command(raw_text) || is_social_greeting_or_filler(raw_text)
+        if raw_text.is_empty()
+            || is_slash_command(raw_text)
+            || is_social_greeting_or_filler(raw_text)
         {
             continue;
         }
@@ -901,7 +913,10 @@ mod tests {
 
     #[test]
     fn fold_vietnamese_handles_d_stroke_and_diacritics() {
-        assert_eq!(fold_vietnamese_text("Điều 15 Nghị Định"), "dieu 15 nghi dinh");
+        assert_eq!(
+            fold_vietnamese_text("Điều 15 Nghị Định"),
+            "dieu 15 nghi dinh"
+        );
         assert_eq!(fold_vietnamese_text("ĐÀ NẴNG - Trợ lý"), "da nang - tro ly");
     }
 
@@ -956,7 +971,10 @@ mod tests {
         ];
         let expanded = expand_conversational_query("còn trường hợp kia?", &history, &[]);
         assert!(expanded.was_expanded);
-        assert_eq!(expanded.context_questions, vec!["Chính sách bảo hành sản phẩm"]);
+        assert_eq!(
+            expanded.context_questions,
+            vec!["Chính sách bảo hành sản phẩm"]
+        );
         assert!(expanded.expanded_query.contains("còn trường hợp kia?"));
     }
 
@@ -995,7 +1013,10 @@ mod tests {
         assert_eq!(t3_loaded.tier, 3);
         assert!(t3_loaded.use_llm);
         assert!(t3_loaded.use_llm_fallback);
-        assert_eq!(t3_loaded.fallback_note.as_deref(), Some(LLM_LOCAL_FALLBACK_NOTE));
+        assert_eq!(
+            t3_loaded.fallback_note.as_deref(),
+            Some(LLM_LOCAL_FALLBACK_NOTE)
+        );
 
         let t3_unloaded = evaluate_answer_tier(&TierEvaluationInput {
             score: Some(0.32),

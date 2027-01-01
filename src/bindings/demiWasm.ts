@@ -3,7 +3,7 @@
  * Generated glue is intentionally not checked in; run:
  *   wasm-pack build --manifest-path Cargo.toml --target web --out-dir public/wasm
  *
- * The JavaScript adapter remains the fallback until parity and browser gates pass.
+ * The TypeScript adapter remains the fallback until parity and browser gates pass.
  */
 import {
   installWasmBackupReconcileEngine,
@@ -111,7 +111,21 @@ export interface DemiWasmModule {
   ): boolean;
   validate_restore_stage_transition?(fromStatus: string, toStatus: string): boolean;
   summarize_knowledge_corpus?(recordsJson: string): string;
+  DemiHnswIndex?: DemiHnswIndexConstructor;
   DemiFlatIndex?: DemiWasmFlatIndexConstructor;
+}
+
+export interface DemiHnswIndexHandle {
+  free(): void;
+  readonly size: number;
+  readonly memory_usage_bytes: number;
+  add(key: number, vector: Float32Array): void;
+  remove(key: number): boolean;
+  search_keys(query: Float32Array, wanted: number): Uint32Array;
+}
+
+export interface DemiHnswIndexConstructor {
+  new (dimensions: number): DemiHnswIndexHandle;
 }
 
 export interface DemiWasmFlatIndexHandle {
@@ -287,249 +301,6 @@ export function loadDemiWasm(): Promise<DemiWasmModule | null> {
   return loadPromise;
 }
 
-
-// USearch HNSW Emscripten side-module contract and adapter.
-type EmscriptenFunction<ReturnType = unknown> = (...args: number[]) => ReturnType;
-
-interface UsearchEmscriptenModule {
-  cwrap(name: string, returnType: 'number', argumentTypes: string[]): EmscriptenFunction<number>;
-  cwrap(name: string, returnType: 'string', argumentTypes: string[]): EmscriptenFunction<string>;
-  cwrap(name: string, returnType: null, argumentTypes: string[]): EmscriptenFunction<void>;
-  cwrap(name: string, returnType: string | null, argumentTypes: string[]): EmscriptenFunction<unknown>;
-  _malloc(bytes: number): number;
-  _free(pointer: number): void;
-  HEAPU8: Uint8Array;
-  HEAPU32: Uint32Array;
-  HEAPF32: Float32Array;
-  loadDynamicLibrary(
-    path: string,
-    options: { loadAsync: boolean; global: boolean; nodelete: boolean },
-  ): Promise<unknown>;
-}
-
-interface UsearchWasmPackage {
-  default(options?: { locateFile?: (path: string) => string }): Promise<UsearchEmscriptenModule>;
-}
-
-export interface UsearchMatch {
-  key: number;
-  distance: number;
-  score: number;
-}
-
-let modulePromise: Promise<UsearchEmscriptenModule> | null = null;
-
-function loadUsearchWasm(): Promise<UsearchEmscriptenModule> {
-  modulePromise ??= (async () => {
-    const basePath = typeof import.meta.env?.BASE_URL === 'string' ? import.meta.env.BASE_URL : '/';
-    const baseUrl = `${basePath}wasm/`;
-    const generated = await import(
-      /* @vite-ignore */ `${baseUrl}usearch.js`
-    ) as UsearchWasmPackage;
-    const module = await generated.default({
-      locateFile: (path) => /^(?:https?:|blob:|data:)/.test(path) ? path : `${baseUrl}${path}`,
-    });
-    await module.loadDynamicLibrary('libusearch_c.so', {
-      loadAsync: true,
-      global: true,
-      nodelete: true,
-    });
-    const version = module.cwrap('demi_usearch_version', 'string', [])();
-    if (typeof version !== 'string' || !version) {
-      throw new Error('USearch side module loaded without exposing its version.');
-    }
-    return module;
-  })().catch((error) => {
-    modulePromise = null;
-    throw error;
-  });
-  return modulePromise;
-}
-
-export class UsearchVectorIndex {
-  private disposed = false;
-  private readonly module: UsearchEmscriptenModule;
-  private readonly handle: number;
-  readonly dimensions: number;
-
-  private constructor(
-    module: UsearchEmscriptenModule,
-    handle: number,
-    dimensions: number,
-  ) {
-    this.module = module;
-    this.handle = handle;
-    this.dimensions = dimensions;
-  }
-
-  static async create(dimensions = 384): Promise<UsearchVectorIndex> {
-    if (!Number.isInteger(dimensions) || dimensions < 1 || dimensions > 4096) {
-      throw new RangeError('USearch dimensions must be between 1 and 4096.');
-    }
-    const module = await loadUsearchWasm();
-    const create = module.cwrap('demi_usearch_create', 'number', ['number']);
-    const handle = create(dimensions);
-    if (!handle) throw new Error(UsearchVectorIndex.lastError(module));
-    return new UsearchVectorIndex(module, handle, dimensions);
-  }
-
-  static async restore(bytes: Uint8Array, dimensions = 384): Promise<UsearchVectorIndex> {
-    if (!Number.isInteger(dimensions) || dimensions < 1 || dimensions > 4096) {
-      throw new RangeError('USearch dimensions must be between 1 and 4096.');
-    }
-    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
-      throw new TypeError('USearch checkpoint must be a non-empty Uint8Array.');
-    }
-    const module = await loadUsearchWasm();
-    const pointer = module._malloc(bytes.byteLength);
-    if (!pointer) throw new Error('Not enough WASM memory to restore the USearch index.');
-    try {
-      module.HEAPU8.set(bytes, pointer);
-      const restore = module.cwrap('demi_usearch_restore', 'number', ['number', 'number', 'number']);
-      const handle = restore(dimensions, pointer, bytes.byteLength);
-      if (!handle) throw new Error(UsearchVectorIndex.lastError(module));
-      return new UsearchVectorIndex(module, handle, dimensions);
-    } finally {
-      module._free(pointer);
-    }
-  }
-
-  private static lastError(module: UsearchEmscriptenModule): string {
-    const readError = module.cwrap('demi_usearch_last_error', 'string', []);
-    return String(readError() || 'USearch WebAssembly operation failed.');
-  }
-
-  private assertActive(): void {
-    if (this.disposed) throw new Error('USearch index has already been disposed.');
-  }
-
-  private assertVector(vector: Float32Array, label: string): void {
-    this.assertActive();
-    if (!(vector instanceof Float32Array) || vector.length !== this.dimensions) {
-      throw new TypeError(`${label} must be a Float32Array with ${this.dimensions} dimensions.`);
-    }
-    for (const value of vector) {
-      if (!Number.isFinite(value)) throw new TypeError(`${label} contains a non-finite value.`);
-    }
-  }
-
-  reserve(capacity: number): void {
-    this.assertActive();
-    if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 0xffffffff) {
-      throw new RangeError('USearch capacity must be a positive 32-bit integer.');
-    }
-    const reserve = this.module.cwrap('demi_usearch_reserve', 'number', ['number', 'number']);
-    if (reserve(this.handle, capacity) !== 0) {
-      throw new Error(UsearchVectorIndex.lastError(this.module));
-    }
-  }
-
-  add(key: number, vector: Float32Array): void {
-    if (!Number.isSafeInteger(key) || key < 1 || key > 0xffffffff) {
-      throw new RangeError('USearch browser keys must be positive 32-bit integers.');
-    }
-    this.assertVector(vector, 'USearch vector');
-    const pointer = this.module._malloc(vector.byteLength);
-    if (!pointer) throw new Error('Not enough WASM memory to add a USearch vector.');
-    try {
-      this.module.HEAPF32.set(vector, pointer >>> 2);
-      const add = this.module.cwrap('demi_usearch_add', 'number', ['number', 'number', 'number']);
-      if (add(this.handle, key, pointer) !== 0) {
-        throw new Error(UsearchVectorIndex.lastError(this.module));
-      }
-    } finally {
-      this.module._free(pointer);
-    }
-  }
-
-  search(query: Float32Array, wanted = 20): UsearchMatch[] {
-    this.assertVector(query, 'USearch query');
-    if (!Number.isInteger(wanted) || wanted < 1 || wanted > 1000) {
-      throw new RangeError('USearch wanted must be between 1 and 1000.');
-    }
-    const queryPointer = this.module._malloc(query.byteLength);
-    const keysPointer = this.module._malloc(wanted * Uint32Array.BYTES_PER_ELEMENT);
-    const distancesPointer = this.module._malloc(wanted * Float32Array.BYTES_PER_ELEMENT);
-    if (!queryPointer || !keysPointer || !distancesPointer) {
-      if (queryPointer) this.module._free(queryPointer);
-      if (keysPointer) this.module._free(keysPointer);
-      if (distancesPointer) this.module._free(distancesPointer);
-      throw new Error('Not enough WASM memory to search the USearch index.');
-    }
-    try {
-      this.module.HEAPF32.set(query, queryPointer >>> 2);
-      const search = this.module.cwrap('demi_usearch_search', 'number', [
-        'number', 'number', 'number', 'number', 'number',
-      ]);
-      const found = search(this.handle, queryPointer, wanted, keysPointer, distancesPointer);
-      if (found < 0) throw new Error(UsearchVectorIndex.lastError(this.module));
-      const keys = this.module.HEAPU32.slice(keysPointer >>> 2, (keysPointer >>> 2) + found);
-      const distances = this.module.HEAPF32.slice(
-        distancesPointer >>> 2,
-        (distancesPointer >>> 2) + found,
-      );
-      return Array.from(keys, (key, index) => ({
-        key,
-        distance: distances[index],
-        score: Math.max(-1, Math.min(1, 1 - distances[index])),
-      }));
-    } finally {
-      this.module._free(queryPointer);
-      this.module._free(keysPointer);
-      this.module._free(distancesPointer);
-    }
-  }
-
-  remove(key: number): number {
-    this.assertActive();
-    if (!Number.isSafeInteger(key) || key < 1 || key > 0xffffffff) {
-      throw new RangeError('USearch browser keys must be positive 32-bit integers.');
-    }
-    const remove = this.module.cwrap('demi_usearch_remove', 'number', ['number', 'number']);
-    const removed = remove(this.handle, key);
-    if (removed < 0) throw new Error(UsearchVectorIndex.lastError(this.module));
-    return removed;
-  }
-
-  get size(): number {
-    this.assertActive();
-    const getSize = this.module.cwrap('demi_usearch_size', 'number', ['number']);
-    return getSize(this.handle);
-  }
-
-  get memoryUsageBytes(): number {
-    this.assertActive();
-    const memoryUsage = this.module.cwrap('demi_usearch_memory_usage', 'number', ['number']);
-    return memoryUsage(this.handle);
-  }
-
-  serialize(): Uint8Array {
-    this.assertActive();
-    const lengthFn = this.module.cwrap('demi_usearch_serialized_length', 'number', ['number']);
-    const length = lengthFn(this.handle);
-    if (!length) throw new Error(UsearchVectorIndex.lastError(this.module));
-    const pointer = this.module._malloc(length);
-    if (!pointer) throw new Error('Not enough WASM memory to serialize the USearch index.');
-    try {
-      const save = this.module.cwrap('demi_usearch_save_buffer', 'number', [
-        'number', 'number', 'number',
-      ]);
-      if (save(this.handle, pointer, length) !== 0) {
-        throw new Error(UsearchVectorIndex.lastError(this.module));
-      }
-      return this.module.HEAPU8.slice(pointer, pointer + length);
-    } finally {
-      this.module._free(pointer);
-    }
-  }
-
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    const free = this.module.cwrap('demi_usearch_free', null, ['number']);
-    free(this.handle);
-  }
-}
 
 // ---- Engine wiring (merged from installWasmEngines.ts) ----
 
