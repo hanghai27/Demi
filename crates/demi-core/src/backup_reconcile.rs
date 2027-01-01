@@ -124,9 +124,9 @@ pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
 
     let mut w = [0u32; 64];
     for block in padded.chunks_exact(64) {
-        for i in 0..16 {
+        for (i, word) in w.iter_mut().take(16).enumerate() {
             let offset = i * 4;
-            w[i] = u32::from_be_bytes([
+            *word = u32::from_be_bytes([
                 block[offset],
                 block[offset + 1],
                 block[offset + 2],
@@ -467,7 +467,7 @@ impl SemanticPhraseIndex {
                 .iter()
                 .filter_map(|gram| self.ngram_postings.get(gram))
                 .collect();
-            let min_shared = ((q_ngram_count + 1 + 3) / 4).max(1);
+            let min_shared = (q_ngram_count + 1).div_ceil(4).max(1);
             let max_skip = (min_shared - 1).min(q_ngram_count - 1);
             let missing = q_ngram_count.saturating_sub(buckets.len());
             let budget = q_ngram_count.saturating_sub(max_skip + missing);
@@ -629,17 +629,30 @@ fn merge_export_keywords(
     )
 }
 
-fn build_resolution_record(
-    action: &str,
-    record_id: &str,
-    learned_id: &str,
-    question: &str,
-    previous_question: &str,
-    previous_answer: &str,
-    selected_answer: Option<&str>,
+struct ResolutionRecordInput<'a> {
+    action: &'a str,
+    record_id: &'a str,
+    learned_id: &'a str,
+    question: &'a str,
+    previous_question: &'a str,
+    previous_answer: &'a str,
+    selected_answer: Option<&'a str>,
     delete_old: bool,
-    deleted_record_id: &str,
-) -> Value {
+    deleted_record_id: &'a str,
+}
+
+fn build_resolution_record(input: ResolutionRecordInput<'_>) -> Value {
+    let ResolutionRecordInput {
+        action,
+        record_id,
+        learned_id,
+        question,
+        previous_question,
+        previous_answer,
+        selected_answer,
+        delete_old,
+        deleted_record_id,
+    } = input;
     let mut obj = Map::new();
     obj.insert("action".into(), Value::String(action.to_owned()));
     obj.insert("recordId".into(), Value::String(record_id.to_owned()));
@@ -817,17 +830,17 @@ pub fn create_knowledge_export_report(
                         Some(existing_answer.as_str())
                     };
                     let existing_id = existing.get("id").and_then(Value::as_str).unwrap_or("");
-                    resolutions.push(build_resolution_record(
-                        res,
-                        existing_id,
-                        &id,
-                        &clean_question,
-                        "",
-                        &candidate_answer,
-                        selected,
-                        false,
-                        "",
-                    ));
+                    resolutions.push(build_resolution_record(ResolutionRecordInput {
+                        action: res,
+                        record_id: existing_id,
+                        learned_id: &id,
+                        question: &clean_question,
+                        previous_question: "",
+                        previous_answer: &candidate_answer,
+                        selected_answer: selected,
+                        delete_old: false,
+                        deleted_record_id: "",
+                    }));
                     skipped += 1;
                 } else {
                     let merged_kw = merge_export_keywords(
@@ -850,17 +863,17 @@ pub fn create_knowledge_export_report(
                     semantic_index.add_entry(&stamped, same_id_index);
                     qa_data[same_id_index] = stamped;
                     let existing_id = existing.get("id").and_then(Value::as_str).unwrap_or("");
-                    resolutions.push(build_resolution_record(
-                        "replace",
-                        existing_id,
-                        &id,
-                        &clean_question,
-                        "",
-                        &existing_answer,
-                        Some(&candidate_answer),
-                        false,
-                        "",
-                    ));
+                    resolutions.push(build_resolution_record(ResolutionRecordInput {
+                        action: "replace",
+                        record_id: existing_id,
+                        learned_id: &id,
+                        question: &clean_question,
+                        previous_question: "",
+                        previous_answer: &existing_answer,
+                        selected_answer: Some(&candidate_answer),
+                        delete_old: false,
+                        deleted_record_id: "",
+                    }));
                 }
                 continue;
             }
@@ -1046,17 +1059,17 @@ fn apply_verified_conflict(
         } else {
             Some(existing_answer.as_str())
         };
-        resolutions.push(build_resolution_record(
-            res,
-            &existing_id,
+        resolutions.push(build_resolution_record(ResolutionRecordInput {
+            action: res,
+            record_id: &existing_id,
             learned_id,
             question,
-            "",
-            answer,
-            selected,
-            false,
-            "",
-        ));
+            previous_question: "",
+            previous_answer: answer,
+            selected_answer: selected,
+            delete_old: false,
+            deleted_record_id: "",
+        }));
         *skipped += 1;
         return;
     }
@@ -1077,17 +1090,17 @@ fn apply_verified_conflict(
         added.push(separate_record.clone());
         semantic_index.add_entry(&separate_record, next_idx);
         qa_data.push(separate_record);
-        resolutions.push(build_resolution_record(
-            "keep_separate",
-            &separate_id,
+        resolutions.push(build_resolution_record(ResolutionRecordInput {
+            action: "keep_separate",
+            record_id: &separate_id,
             learned_id,
             question,
-            "",
-            &existing_answer,
-            Some(answer),
-            false,
-            "",
-        ));
+            previous_question: "",
+            previous_answer: &existing_answer,
+            selected_answer: Some(answer),
+            delete_old: false,
+            deleted_record_id: "",
+        }));
         return;
     }
 
@@ -1111,17 +1124,17 @@ fn apply_verified_conflict(
     } else {
         String::new()
     };
-    resolutions.push(build_resolution_record(
-        "replace",
-        &existing_id,
+    resolutions.push(build_resolution_record(ResolutionRecordInput {
+        action: "replace",
+        record_id: &existing_id,
         learned_id,
         question,
-        &prev_q,
-        &existing_answer,
-        Some(answer),
-        false,
-        "",
-    ));
+        previous_question: &prev_q,
+        previous_answer: &existing_answer,
+        selected_answer: Some(answer),
+        delete_old: false,
+        deleted_record_id: "",
+    }));
 }
 
 // ---------------------------------------------------------------------------

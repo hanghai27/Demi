@@ -99,7 +99,7 @@ type StubSearchClient = Awaited<ReturnType<typeof createKnowledgeSearchClient>>;
 type ReviewStateRecord = { conflicts: Array<Record<string, unknown>>; verifiedData?: unknown; [key: string]: unknown };
 type TestStorageValue = { [index: number]: TestStorageValue; [key: string]: TestStorageValue };
 
-test('holds the OPFS Web Lock until SQLite closes and retries one busy lock after 500ms', async () => {
+test('holds the OPFS Web Lock until SQLite closes and waits for an existing owner', async () => {
   let locked = false;
   let closed = false;
   const db: SqliteDatabase = {
@@ -115,10 +115,12 @@ test('holds the OPFS Web Lock until SQLite closes and retries one busy lock afte
   const grantedLock = { name: 'demi-opfs-sqlite-lock', mode: 'exclusive' } as Lock;
   const grantingLockManager = {
     request: async (
-      _name: string,
-      _options: LockOptions,
+      name: string,
+      options: LockOptions,
       callback: (lock: Lock | null) => Promise<void>,
     ) => {
+      assert.equal(name, 'demi-opfs-sqlite-lock');
+      assert.equal(options.mode, 'exclusive');
       locked = true;
       try {
         await callback(grantedLock);
@@ -135,26 +137,48 @@ test('holds the OPFS Web Lock until SQLite closes and retries one busy lock afte
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(locked, false);
 
-  let busyAttempts = 0;
-  let openedWhileBusy = false;
-  const busyLockManager = {
+  let queued = false;
+  let releaseQueuedRequest!: () => void;
+  let openedBeforeLock = false;
+  const queuedLockManager = {
     request: async (
-      _name: string,
-      _options: LockOptions,
+      name: string,
+      options: LockOptions,
       callback: (lock: Lock | null) => Promise<void>,
     ) => {
-      busyAttempts += 1;
-      await callback(null);
+      assert.equal(name, 'demi-opfs-sqlite-lock');
+      assert.equal(options.mode, 'exclusive');
+      queued = true;
+      await new Promise<void>((resolve) => {
+        releaseQueuedRequest = resolve;
+      });
+      await callback(grantedLock);
     },
   } as Pick<LockManager, 'request'>;
-  const busyResult = await openSqliteDatabaseWithOpfsLock(async () => {
-    openedWhileBusy = true;
-    return db;
-  }, busyLockManager);
-
-  assert.equal(busyResult, null);
-  assert.equal(busyAttempts, 2);
-  assert.equal(openedWhileBusy, false);
+  let queuedDbClosed = false;
+  const queuedOpen = openSqliteDatabaseWithOpfsLock(async () => {
+    openedBeforeLock = true;
+    return {
+      exec: () => undefined,
+      prepare: () => {
+        throw new Error('Unexpected statement in queued lock test.');
+      },
+      close: () => {
+        queuedDbClosed = true;
+      },
+      isOpen: () => !queuedDbClosed,
+    };
+  }, queuedLockManager);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(queued, true);
+  assert.equal(openedBeforeLock, false);
+  releaseQueuedRequest();
+  const queuedDb = await queuedOpen;
+  assert.ok(queuedDb);
+  assert.equal(openedBeforeLock, true);
+  queuedDb.close();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(queuedDbClosed, true);
 
   let openedWithoutLockApi = false;
   const unsupportedLockResult = await openSqliteDatabaseWithOpfsLock(async () => {

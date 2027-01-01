@@ -12,6 +12,7 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use demi_core::backup_reconcile::sha256_hex;
 use demi_core::normalize_text;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -55,15 +56,6 @@ struct KnowledgePackManifest {
     file_name: String,
     sha256: String,
     flatbin: FlatbinManifest,
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
 }
 
 fn is_valid_pack_id(pack_id: &str) -> bool {
@@ -279,14 +271,14 @@ fn write_knowledge_pack(
         if obj
             .get("locale")
             .and_then(Value::as_str)
-            .is_none_or(|s| s.is_empty())
+            .map_or(true, |s| s.is_empty())
         {
             obj.insert("locale".into(), Value::String(locale.to_owned()));
         }
         if obj
             .get("categoryId")
             .and_then(Value::as_str)
-            .is_none_or(|s| s.is_empty())
+            .map_or(true, |s| s.is_empty())
         {
             obj.insert("categoryId".into(), Value::String(category_id.to_owned()));
         }

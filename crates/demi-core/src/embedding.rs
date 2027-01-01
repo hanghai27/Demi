@@ -24,7 +24,7 @@ fn hash_feature(value: &str) -> u32 {
 
 /// `embedTextOffline`: deterministic subword feature hashing baseline.
 pub fn embed_text_offline(input: &str, dimensions: usize) -> Result<Vec<f32>, String> {
-    if dimensions < 32 || dimensions > 4096 {
+    if !(32..=4096).contains(&dimensions) {
         return Err("Số chiều embedding phải từ 32 đến 4.096.".into());
     }
 
@@ -274,7 +274,7 @@ pub fn quantize_pretrained_embedding(vector: &[f32]) -> Result<Vec<i8>, String> 
 /// `pretrainedEmbeddingKeys`.
 pub fn pretrained_embedding_keys(vector: &[f32], count: usize) -> Result<Vec<String>, String> {
     validate_float32_embedding(vector)?;
-    if count < 1 || count > PRETRAINED_EMBEDDING_DIMENSIONS {
+    if !(1..=PRETRAINED_EMBEDDING_DIMENSIONS).contains(&count) {
         return Err("Số khóa embedding không hợp lệ.".into());
     }
     select_top_vector_keys(vector, count)
@@ -335,7 +335,7 @@ mod tests {
         let a = vec![1.0f32, 0.0];
         let b = vec![1.0f32, 0.0];
         assert_eq!(cosine_similarity(&a, &b).unwrap(), 1.0);
-        assert!(cosine_similarity(&a, &vec![1.0f32]).is_err());
+        assert!(cosine_similarity(&a, &[1.0f32]).is_err());
         assert!(cosine_similarity(&[], &[]).is_err());
         let scaled = cosine_similarity(&[2.0, 0.0], &[10.0, 10.0]).unwrap();
         assert!((scaled - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
