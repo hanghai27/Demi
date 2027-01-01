@@ -145,26 +145,6 @@ test('holds the OPFS Web Lock through database close and delays release for Wind
   assert.equal(locked, false);
   assert.equal(closed, true);
 
-  let openedWhileBusy = false;
-  const busyLockManager = {
-    request: async (
-      name: string,
-      options: LockOptions,
-      callback: (lock: Lock | null) => Promise<void>,
-    ) => {
-      assert.equal(name, 'demi-opfs-sqlite-lock');
-      assert.equal(options.mode, 'exclusive');
-      assert.equal(options.ifAvailable, true);
-      await callback(null);
-    },
-  } as Pick<LockManager, 'request'>;
-  const busyResult = await openSqliteDatabaseWithOpfsLock(async () => {
-    openedWhileBusy = true;
-    return db;
-  }, busyLockManager);
-  assert.equal(busyResult, null);
-  assert.equal(openedWhileBusy, false);
-
   let openedWithoutLockApi = false;
   const unsupportedLockResult = await openSqliteDatabaseWithOpfsLock(async () => {
     openedWithoutLockApi = true;

@@ -338,7 +338,7 @@ export async function verifyKnowledgeExportResolution(data: UnknownRecord | null
   if (manifestRecord.schemaVersion !== KNOWLEDGE_RESOLUTION_SCHEMA_VERSION ||
     manifestRecord.algorithm !== 'SHA-256' ||
     !/^[a-f0-9]{64}$/i.test((manifestRecord.checksum as string | undefined) || '') ||
-    !Array.isArray(manifestResolutions) || manifestResolutions.length > 100000) {
+    !Array.isArray(manifestResolutions) || manifestResolutions.length > MAX_KNOWLEDGE_PACK_RECORDS) {
     throw new Error('Thông tin xác minh quyết định xung đột trong demi-knowledge.json không hợp lệ.');
   }
   const qaDataValue = data?.qaData;

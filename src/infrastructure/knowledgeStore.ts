@@ -614,10 +614,9 @@ export const GENERATION_ACTIVE_POINTER_KEY = 'knowledge:active-generation';
 
 // ---------------------------------------------------------------------------
 // [SQLITE] Primary persistence path backed by OPFS SQLite WASM (SAHPool VFS).
-// Falls back to :memory: SQLite whenever OPFS /
-// SharedArrayBuffer / sqlite-wasm are unavailable (Node tests, non-isolated
-// contexts, older browsers). Module bootstrap is async; all other helpers in
-// this section are synchronous except pretrained-embedding attachment.
+// Uses :memory: only when OPFS or Web Locks are unsupported (and in tests).
+// Module bootstrap is async; other helpers in this section are synchronous
+// except pretrained-embedding attachment.
 // ---------------------------------------------------------------------------
 
 const SQLITE_FILE_NAME = 'demi-knowledge.sqlite3';
@@ -919,7 +918,7 @@ export function resetUnavailableSqliteKnowledgeDb(): void {
  * [SQLITE] Lazily boots the SQLite WASM engine.
  * - Browser (Dedicated Worker / top-level): `poolUtil.OpfsSAHPoolDb` (or `oo1.OpfsDb`)
  *   for persistent storage. A busy Web Lock returns null so the worker can proxy
- *   requests to the current Leader; unsupported OPFS uses `:memory:`.
+ *   requests to the current Leader; unsupported OPFS or Web Locks use `:memory:`.
  * - Node.js / jsdom tests: `sqlite3.oo1.DB(':memory:')` on WASM linear memory.
  * Returns null when another tab owns OPFS or when SQLite cannot be instantiated.
  */

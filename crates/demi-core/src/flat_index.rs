@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::*;
 use crate::embedding::embed_text_offline;
 use crate::nlp::{
     compute_query_coverage, extract_document_identifiers, extract_folded_keyword_tokens,
-    fold_vietnamese_text, is_demf_filler_token, tokenize_demf_text,
+    fold_vietnamese_text, is_demf_filler_token, tokenize_demf_text, tokenize_demf_text_into,
 };
 use crate::normalize_l2_in_place;
 
@@ -42,6 +42,7 @@ const COMPACT_DEAD_BYTE_MIN: usize = 65_536;
 const COMPACT_DEAD_SLOT_MIN: usize = 1024;
 const COMPACT_DEAD_ANN_MIN: usize = 1024;
 const KEYWORD_SEPARATOR: char = '\u{001f}';
+const KEYWORD_SEPARATOR_STR: &str = "\u{001f}";
 const HNSW_EF_CONSTRUCTION: usize = 64;
 const HNSW_INITIAL_CANDIDATES: usize = 64;
 
@@ -155,7 +156,7 @@ fn merge_keyword_strings(keywords: &[String], aliases: &[String]) -> String {
             merged.push(trimmed.to_owned());
         }
     }
-    merged.join(&KEYWORD_SEPARATOR.to_string())
+    merged.join(KEYWORD_SEPARATOR_STR)
 }
 
 fn build_record_embedding_input(
@@ -327,6 +328,14 @@ struct Bm25QueryContext {
     has_phrase_length: bool,
     idf_map: HashMap<String, f64>,
     folded_idf_map: HashMap<String, f64>,
+}
+
+#[derive(Default)]
+struct Bm25Scratch {
+    chars: Vec<char>,
+    tokens: Vec<String>,
+    tf_map: HashMap<String, f64>,
+    folded_tf_map: HashMap<String, f64>,
 }
 
 struct Bm25ScoreResult {
@@ -1034,26 +1043,33 @@ impl DemiFlatIndex {
         keywords: &[String],
         doc_length_override: usize,
         matched_identifiers: &[String],
+        scratch: &mut Bm25Scratch,
     ) -> Bm25ScoreResult {
         let safe_avg_dl = if avg_doc_len.is_finite() && avg_doc_len > 0.0 {
             avg_doc_len.max(1.0)
         } else {
             1.0
         };
-        let packed_keywords = keywords.join(&KEYWORD_SEPARATOR.to_string());
-        let doc_tokens =
-            tokenize_demf_text(&build_slot_lexical_text(question, answer, &packed_keywords));
+        let packed_keywords = keywords.join(KEYWORD_SEPARATOR_STR);
+        let lexical_text = build_slot_lexical_text(question, answer, &packed_keywords);
+        let Bm25Scratch {
+            chars,
+            tokens,
+            tf_map,
+            folded_tf_map,
+        } = scratch;
+        tokenize_demf_text_into(&lexical_text, tokens, chars);
         let effective_dl = if doc_length_override > 0 {
             doc_length_override
         } else {
-            doc_tokens.len().max(1)
+            tokens.len().max(1)
         } as f64;
 
-        let mut tf_map: HashMap<String, f64> = HashMap::new();
-        let mut folded_tf_map: HashMap<String, f64> = HashMap::new();
-        for tok in doc_tokens {
+        tf_map.clear();
+        folded_tf_map.clear();
+        for tok in tokens.iter() {
             *tf_map.entry(tok.clone()).or_insert(0.0) += 1.0;
-            let ftok = fold_vietnamese_text(&tok);
+            let ftok = fold_vietnamese_text(tok);
             if !ftok.is_empty() {
                 *folded_tf_map.entry(ftok).or_insert(0.0) += 1.0;
             }
@@ -1098,9 +1114,11 @@ impl DemiFlatIndex {
 
         let mut phrase_bonus = 0.0f64;
         if ctx.has_phrase_length {
-            let q_phrase = tokenize_demf_text(question).join(" ");
+            tokenize_demf_text_into(question, tokens, chars);
+            let q_phrase = tokens.join(" ");
             let fq_phrase = fold_vietnamese_text(&q_phrase);
-            let a_phrase = tokenize_demf_text(answer).join(" ");
+            tokenize_demf_text_into(answer, tokens, chars);
+            let a_phrase = tokens.join(" ");
             let fa_phrase = fold_vietnamese_text(&a_phrase);
             if (!q_phrase.is_empty() && q_phrase == ctx.query_phrase)
                 || (!fq_phrase.is_empty() && fq_phrase == ctx.folded_query_phrase)
@@ -1237,6 +1255,7 @@ impl DemiFlatIndex {
         };
         let bm25_ctx = self.build_bm25_context(query, n);
         let mut matches = Vec::with_capacity(candidate_pool.len());
+        let mut bm25_scratch = Bm25Scratch::default();
 
         for (slot, (vector_score, matched_idents)) in candidate_pool {
             let Some(decoded) = self.decode_slot(slot) else {
@@ -1253,6 +1272,7 @@ impl DemiFlatIndex {
                 &decoded.keywords,
                 dl,
                 &matched_idents,
+                &mut bm25_scratch,
             );
             let base_combined =
                 DEMF_VECTOR_WEIGHT * vector_score + DEMF_LEXICAL_WEIGHT * bm25.lexical_score;
@@ -1361,14 +1381,14 @@ impl DemiFlatIndex {
         let graph_len = self.ann_index.len();
         let mut candidate_count = graph_len.min(HNSW_INITIAL_CANDIDATES.max(limit));
         let mut searcher = HnswSearcher::new();
+        let empty_neighbor = Neighbor {
+            index: usize::MAX,
+            distance: u32::MAX,
+        };
+        let mut neighbors = Vec::new();
         while candidate_count > 0 {
-            let mut neighbors = vec![
-                Neighbor {
-                    index: usize::MAX,
-                    distance: u32::MAX,
-                };
-                candidate_count
-            ];
+            neighbors.resize(candidate_count, empty_neighbor);
+            neighbors.fill(empty_neighbor);
             let found = self
                 .ann_index
                 .nearest(&unit_q, candidate_count, &mut searcher, &mut neighbors)
@@ -1542,6 +1562,7 @@ impl DemiFlatIndex {
         }
 
         let mut reranked = Vec::with_capacity(pool.len());
+        let mut bm25_scratch = Bm25Scratch::default();
         for (_, item) in pool {
             let bm25 = self.score_document_bm25_hybrid(
                 query,
@@ -1552,6 +1573,7 @@ impl DemiFlatIndex {
                 &item.keywords,
                 0,
                 &item.matched_idents,
+                &mut bm25_scratch,
             );
             let base_combined =
                 DEMF_VECTOR_WEIGHT * item.vector_score + DEMF_LEXICAL_WEIGHT * bm25.lexical_score;

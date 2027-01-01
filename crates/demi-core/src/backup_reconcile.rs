@@ -223,7 +223,7 @@ pub fn compute_json_checksum(payload: &str) -> String {
 // Text preparation & semantic duplicate matching (threshold = 0.78)
 // ---------------------------------------------------------------------------
 
-fn is_valid_hex_sha256(value: &str) -> bool {
+pub(crate) fn is_valid_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -1307,12 +1307,12 @@ pub fn verify_backup_chunk_line(
 
     let expected_checksum = obj.get("checksum").and_then(Value::as_str).unwrap_or("");
     let actual_checksum = sha256_hex(records_payload_json.as_bytes());
-    if !is_valid_hex_sha256(expected_checksum) || actual_checksum != expected_checksum {
+    if !is_valid_sha256_hex(expected_checksum) || actual_checksum != expected_checksum {
         return Err(format!("Checksum chunk {expected_chunk_index} không khớp."));
     }
     let expected_chain = obj.get("chain").and_then(Value::as_str).unwrap_or("");
     let actual_chain = next_backup_chain_hash(prev_chain, expected_chunk_index, &actual_checksum);
-    if !is_valid_hex_sha256(expected_chain) || actual_chain != expected_chain {
+    if !is_valid_sha256_hex(expected_chain) || actual_chain != expected_chain {
         return Err(format!(
             "Chuỗi checksum chunk {expected_chunk_index} không khớp."
         ));

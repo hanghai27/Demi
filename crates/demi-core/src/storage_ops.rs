@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::backup_reconcile::sha256_hex;
+use crate::backup_reconcile::{is_valid_sha256_hex, sha256_hex};
 use crate::{normalize_search_text, normalize_text};
 
 pub const MAX_KNOWLEDGE_BATCH_SIZE: usize = 5000;
@@ -17,10 +17,6 @@ const KNOWLEDGE_SOURCES: &[&str] = &["bundled", "custom", "learned", "pack"];
 
 fn is_valid_source(source: &str) -> bool {
     KNOWLEDGE_SOURCES.contains(&source)
-}
-
-fn is_valid_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 // ---------------------------------------------------------------------------

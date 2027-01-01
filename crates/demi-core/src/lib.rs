@@ -23,7 +23,7 @@ pub mod text {
 
     use crate::normalize_text;
 
-    fn is_letter_mark_or_number(character: char) -> bool {
+    pub(crate) fn is_unicode_letter(character: char) -> bool {
         matches!(
             get_general_category(character),
             GeneralCategory::UppercaseLetter
@@ -31,13 +31,29 @@ pub mod text {
                 | GeneralCategory::TitlecaseLetter
                 | GeneralCategory::ModifierLetter
                 | GeneralCategory::OtherLetter
-                | GeneralCategory::NonspacingMark
+        )
+    }
+
+    pub(crate) fn is_unicode_mark(character: char) -> bool {
+        matches!(
+            get_general_category(character),
+            GeneralCategory::NonspacingMark
                 | GeneralCategory::SpacingMark
                 | GeneralCategory::EnclosingMark
-                | GeneralCategory::DecimalNumber
+        )
+    }
+
+    pub(crate) fn is_unicode_number(character: char) -> bool {
+        matches!(
+            get_general_category(character),
+            GeneralCategory::DecimalNumber
                 | GeneralCategory::LetterNumber
                 | GeneralCategory::OtherNumber
         )
+    }
+
+    fn is_letter_mark_or_number(character: char) -> bool {
+        is_unicode_letter(character) || is_unicode_mark(character) || is_unicode_number(character)
     }
 
     /// Matches JavaScript `String.prototype.trim`: Unicode whitespace plus U+FEFF.

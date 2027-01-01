@@ -219,6 +219,17 @@ function resetLoadedModelState() {
   activeDtype = null;
 }
 
+async function disposeCurrentGenerator(message: string): Promise<void> {
+  const currentGenerator = generator;
+  generator = null;
+  if (!currentGenerator?.dispose) return;
+  try {
+    await currentGenerator.dispose();
+  } catch (error) {
+    console.info(`Demi: ${message}`, error);
+  }
+}
+
 function emitCancelled(requestId: number, device: string | null = null, dtype: string | null = null) {
   send(requestId, {
     type: 'cancelled',
@@ -439,9 +450,13 @@ async function unload() {
     interruptCriteria.interrupt();
   }
   interruptCriteria = null;
-  if (generator?.dispose) await generator.dispose();
+  const currentGenerator = generator;
   generator = null;
-  resetLoadedModelState();
+  try {
+    await currentGenerator?.dispose?.();
+  } finally {
+    resetLoadedModelState();
+  }
 }
 
 function progressCallback(requestId: number) {
@@ -868,15 +883,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
           send(requestId, { type: 'reset' });
         }
 
-        const failedGenerator = generator;
-        generator = null;
-        if (failedGenerator?.dispose) {
-          try {
-            await failedGenerator.dispose();
-          } catch (disposeError) {
-            console.info('Demi: không thể giải phóng pipeline WASM trước khi giảm số luồng.', disposeError);
-          }
-        }
+        await disposeCurrentGenerator('không thể giải phóng pipeline WASM trước khi giảm số luồng.');
 
         const model = resolveModelDescriptor(activeModelId);
         const dtype = activeDtype;
@@ -926,15 +933,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
 
       emitStatusProgress(requestId, 'gpu-runtime-fallback', null);
 
-      const failedGenerator = generator;
-      generator = null;
-      if (failedGenerator?.dispose) {
-        try {
-          await failedGenerator.dispose();
-        } catch (disposeError) {
-          console.info('Demi: không thể giải phóng hoàn toàn pipeline WebGPU sau lỗi runtime.', disposeError);
-        }
-      }
+      await disposeCurrentGenerator('không thể giải phóng hoàn toàn pipeline WebGPU sau lỗi runtime.');
       activeDevice = null;
       activeDtype = null;
 
@@ -971,8 +970,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
 
       // Không chạy lại nếu stop được gửi trong lúc pipeline WASM đang tải.
       if (stopRequested) {
-        if (generator?.dispose) await generator.dispose().catch(() => {});
-        generator = null;
+        await disposeCurrentGenerator('không thể giải phóng pipeline WASM khi hủy yêu cầu.');
         resetLoadedModelState();
         emitCancelled(requestId);
         return;
@@ -1005,28 +1003,12 @@ async function generate(requestId: number, payload: UnknownRecord) {
       return;
     }
     if (isWasmOutOfMemory(error)) {
-      const failedGenerator = generator;
-      generator = null;
-      if (failedGenerator?.dispose) {
-        try {
-          await failedGenerator.dispose();
-        } catch (disposeError) {
-          console.info('Demi: không thể giải phóng pipeline sau lỗi bộ nhớ.', disposeError);
-        }
-      }
+      await disposeCurrentGenerator('không thể giải phóng pipeline sau lỗi bộ nhớ.');
       resetLoadedModelState();
       throw createMemoryExhaustedError(error);
     }
     if (isWasmUnalignedAccessError(error)) {
-      const failedGenerator = generator;
-      generator = null;
-      if (failedGenerator?.dispose) {
-        try {
-          await failedGenerator.dispose();
-        } catch (disposeError) {
-          console.info('Demi: không thể giải phóng pipeline sau lỗi truy cập WASM không căn chỉnh.', disposeError);
-        }
-      }
+      await disposeCurrentGenerator('không thể giải phóng pipeline sau lỗi truy cập WASM không căn chỉnh.');
       resetLoadedModelState();
       const runtimeError = new Error(
         'ONNX/WASM gặp lỗi truy cập bộ nhớ không căn chỉnh; pipeline đã được giải phóng. Hãy tải lại mô hình rồi thử lại.',
@@ -1036,15 +1018,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
       throw runtimeError;
     }
     if (webgpuFallbackAttempted || wasmOutOfMemoryRetryAttempted) {
-      const failedGenerator = generator;
-      generator = null;
-      if (failedGenerator?.dispose) {
-        try {
-          await failedGenerator.dispose();
-        } catch (disposeError) {
-          console.info('Demi: không thể giải phóng pipeline WASM sau lỗi runtime.', disposeError);
-        }
-      }
+      await disposeCurrentGenerator('không thể giải phóng pipeline WASM sau lỗi runtime.');
       resetLoadedModelState();
     }
     const generationError = error as Error & { code?: string };

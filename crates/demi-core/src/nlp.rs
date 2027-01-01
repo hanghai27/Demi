@@ -8,9 +8,10 @@
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
-use unicode_general_category::{get_general_category, GeneralCategory};
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::UnicodeNormalization;
+
+use crate::text::{is_unicode_letter, is_unicode_mark, is_unicode_number};
 
 pub const TIER1_DIRECT_THRESHOLD: f64 = 0.85;
 pub const TIER2_LLM_THRESHOLD: f64 = 0.55;
@@ -135,35 +136,6 @@ const FOLLOW_UP_DEICTIC_PHRASES: &[&str] = &[
 
 const VALID_KNOWLEDGE_SOURCES: &[&str] = &["bundled", "custom", "learned", "pack", "user_learning"];
 
-fn is_unicode_letter(ch: char) -> bool {
-    matches!(
-        get_general_category(ch),
-        GeneralCategory::UppercaseLetter
-            | GeneralCategory::LowercaseLetter
-            | GeneralCategory::TitlecaseLetter
-            | GeneralCategory::ModifierLetter
-            | GeneralCategory::OtherLetter
-    )
-}
-
-fn is_unicode_mark(ch: char) -> bool {
-    matches!(
-        get_general_category(ch),
-        GeneralCategory::NonspacingMark
-            | GeneralCategory::SpacingMark
-            | GeneralCategory::EnclosingMark
-    )
-}
-
-fn is_unicode_number(ch: char) -> bool {
-    matches!(
-        get_general_category(ch),
-        GeneralCategory::DecimalNumber
-            | GeneralCategory::LetterNumber
-            | GeneralCategory::OtherNumber
-    )
-}
-
 fn is_token_core_char(ch: char) -> bool {
     is_unicode_letter(ch) || is_unicode_mark(ch) || is_unicode_number(ch)
 }
@@ -234,17 +206,29 @@ pub fn fold_vietnamese_text(value: &str) -> String {
 
 /// Exact mirror of `tokenizeDemfText` (`/[\p{L}\p{M}\p{N}]+(?:[\/.-][\p{L}\p{M}\p{N}]+)*/gu`).
 pub fn tokenize_demf_text(value: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut chars = Vec::new();
+    tokenize_demf_text_into(value, &mut tokens, &mut chars);
+    tokens
+}
+
+pub(crate) fn tokenize_demf_text_into(
+    value: &str,
+    tokens: &mut Vec<String>,
+    chars: &mut Vec<char>,
+) {
+    tokens.clear();
+    chars.clear();
     if value.is_empty() {
-        return Vec::new();
+        return;
     }
     let normalized = value.nfc().collect::<String>().to_lowercase();
     let trimmed = normalized.trim();
     if trimmed.is_empty() {
-        return Vec::new();
+        return;
     }
 
-    let chars: Vec<char> = trimmed.chars().collect();
-    let mut tokens = Vec::new();
+    chars.extend(trimmed.chars());
     let mut i = 0;
     while i < chars.len() {
         if !is_token_core_char(chars[i]) {
@@ -267,7 +251,6 @@ pub fn tokenize_demf_text(value: &str) -> Vec<String> {
         let token: String = chars[start..i].iter().collect();
         tokens.push(token);
     }
-    tokens
 }
 
 fn collapse_whitespace(input: &str) -> String {

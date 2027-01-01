@@ -2326,7 +2326,9 @@ function handleDbStreamCancel(message: UnknownRecord) {
   const reader = rpcStreamReaders.get(streamId);
   rpcStreamReaders.delete(streamId);
   if (reader) {
-    void reader.cancel().catch(() => {});
+    void reader.cancel().catch((error: unknown) => {
+      console.info('Demi: không thể hủy luồng RPC kho kiến thức.', error);
+    });
   }
 }
 

@@ -1,4 +1,4 @@
-# Demi — Trợ lý AI đa lĩnh vực Local-First (TypeScript Strict + Rust/WASM, 0% JavaScript)
+# Demi — Trợ lý AI Local-First đa lĩnh vực (Rust/WASM + TypeScript Strict, 0% JavaScript, OPFS đa tab)
 
 Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / Offline-Ready**) theo kiến trúc **TypeScript Strict** (React 19, điều phối SQLite OPFS, chạy mô hình AI cục bộ) và **100% Pure Rust/WASM** cho lõi tính toán (DEMF v2, HNSW cosine ANN bằng crate `hnsw 0.11.0`, **Hybrid Search + Global BM25** zero-copy, xử lý tiếng Việt, phân tầng độ tin cậy, đối soát sao lưu/xung đột + **SHA-256**, phân trang/lô ghi/máy trạng thái generation & restore, và CLI đóng gói tri thức **`demi-pack`**). HNSW Rust được dùng cho cả vector offline 128D trong DEMF v2 và cache ANN embedding pretrained 384D.
 
@@ -98,8 +98,8 @@ Các tệp JSON kiến thức, Knowledge Pack (manifest + JSONL tổng cộng) v
 
 | Ngôn ngữ | Toàn bộ mã nguồn (kể cả test) | Chỉ mã sản xuất & script (trừ `core.test.ts`, `ui.test.tsx`) |
 | --- | --- | --- |
-| **Rust (`.rs`)** | 9 tệp / 8.710 dòng / **305.200 B (16,42%)** | 9 tệp / 8.710 dòng / **305.200 B (21,27%)** |
-| **TypeScript (`.ts`/`.tsx`)** | 17 tệp / 41.451 dòng / **1.553.023 B (83,58%)** | 15 tệp / 30.784 dòng / **1.129.530 B (78,73%)** |
+| **Rust (`.rs`)** | 9 tệp / 8.727 dòng / **305.652 B (16,29%)** | 9 tệp / 8.727 dòng / **305.652 B (21,07%)** |
+| **TypeScript (`.ts`/`.tsx`)** | 17 tệp / 41.917 dòng / **1.570.621 B (83,71%)** | 15 tệp / 31.185 dòng / **1.144.712 B (78,93%)** |
 | **JavaScript (`.js`/`.mjs`/`.cjs`)** | **0 tệp / 0 B (0,00%)** | **0 tệp / 0 B (0,00%)** |
 
 > *Lưu ý:* Không có tệp JavaScript nguồn; các binding `.js` dưới `public/wasm/` là artifact do `wasm-pack` sinh. Phần dự phòng TypeScript trong `coreUtils.ts`, `knowledgeStore.ts` và `knowledgeSearch.worker.ts` được giữ lại để ứng dụng và bộ kiểm thử hoạt động đầy đủ khi chưa có `public/wasm/demi_wasm_bg.wasm`.
@@ -135,12 +135,12 @@ npm run rust:test   # Unit test Rust workspace (demi-core + demi-pack)
 npm run rust:fmt    # Kiểm tra định dạng Rust
 npm run wasm:build  # Kiểm tra toolchain, biên dịch tăng dần và cập nhật public/wasm/
 npx tsc --noEmit    # Kiểm tra kiểu TypeScript strict
-npm test            # Chạy 211 Node/core test và 85 UI test (Vitest)
+npm test            # Chạy 213 Node/core test và 86 UI test (Vitest)
 NODE_ENV=production npm run build # Build production; kiểm tra không có jsxDEV/đường dẫn workspace
 npm run check       # rust:fmt -> rust:test -> npm test -> typecheck -> clean -> production build
 ```
 
-Tổng suite hiện tại: **49 Rust tests**, **211 Node/core tests** và **85 UI tests**.
+Tổng suite hiện tại: **49 Rust tests**, **213 Node/core tests** và **86 UI tests** (348 tests).
 
 CI dùng benchmark hồi quy 10.000 bản ghi; bài stress 1.000.000 bản ghi chạy hàng tuần hoặc qua `workflow_dispatch`, độc lập với deploy-pages.
 
