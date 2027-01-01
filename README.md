@@ -32,7 +32,7 @@ Các tệp JSON kiến thức, Knowledge Pack (manifest + JSONL tổng cộng) v
 ## Mô hình AI & Tìm kiếm lai (Rust/WASM)
 
 1. **Embedding Model:** `onnx-community/granite-embedding-97m-multilingual-r2-ONNX` (**Granite Multilingual R2**, `q8`, 384 chiều) kết hợp embedding ngoại tuyến 128 chiều tính trực tiếp trong Rust (`embed_text_offline`).
-2. **Chat LLM:** `onnx-community/gemma-3-270m-it-ONNX` (**Gemma 3 270M Instruct**), chạy độc lập trong `llm.worker.ts`, tự chọn `q4` (WebGPU) hoặc `int8` (WASM), ép luân phiên chặt chẽ `user`/`assistant`, streaming an toàn UTF-16 và tự giải phóng sau 5 phút rảnh (`LLM_IDLE_UNLOAD_MS`).
+2. **Chat LLM:** `onnx-community/gemma-3-270m-it-ONNX` (**Gemma 3 270M Instruct**), chạy độc lập trong `llm.worker.ts`, tự chọn `q4` (WebGPU) hoặc `q4`/`int8` (WASM); mọi lỗi suy luận WebGPU, trừ `AbortError`, giải phóng pipeline và tự chuyển/rerun trên WASM đa luồng (tối đa 2 luồng). Ép luân phiên chặt chẽ `user`/`assistant`, streaming an toàn UTF-16 và tự giải phóng sau 5 phút rảnh (`LLM_IDLE_UNLOAD_MS`).
 3. **Hybrid Search 2 giai đoạn trong Rust (`DemiFlatIndex::search_top_k_text`):**
    - **Giai đoạn 1 (Recall pool):** HNSW cosine ANN tìm ứng viên trên vector L2-normalized và exact cosine rescoring trên ma trận DEMF; kết hợp chỉ mục mã hiệu `identifier_index` (như `Điều 15`, `12/2024/NĐ-CP`) và chỉ mục từ khóa bỏ dấu tiếng Việt `folded_token_index` (Top-40 theo trọng số IDF). Cập nhật dùng tombstone/revision để loại kết quả cũ; `compact()` dựng lại đồ thị HNSW chỉ từ slot còn sống.
    - **Giai đoạn 2 (Global BM25 Rerank + Trọng số động):** Giải mã UTF-8 duy nhất cho tập ứng viên giai đoạn 1, chấm **Global BM25** (`k1 = 1.2`, `b = 0.75`, bão hòa `k = 1.5`), thưởng cụm từ chính xác / mã hiệu, hỗ trợ chấm điểm thuần từ khóa khi chưa có vector và tự động đổi trọng số:
@@ -86,7 +86,7 @@ Các tệp JSON kiến thức, Knowledge Pack (manifest + JSONL tổng cộng) v
 │   ├── utils/                    # coreUtils.ts (chuẩn hóa tiếng Việt, tokenize, đối soát 0.78 + adapter WASM)
 │   ├── coi-serviceworker.ts      # Service Worker COOP/COEP viết bằng TypeScript strict (xuất dist/coi-serviceworker.js)
 │   ├── core.test.ts              # 211 Node/core test và WASM parity
-│   └── ui.test.tsx               # 82 UI test (Vitest + Testing Library)
+│   └── ui.test.tsx               # 85 UI test (Vitest + Testing Library)
 ├── benchmark.html                # Trang đo hiệu năng 1M bản ghi trên trình duyệt thật
 ├── tsconfig.json                 # TypeScript strict mode
 └── vite.config.ts                # Vite + biên dịch src/coi-serviceworker.ts -> dist/coi-serviceworker.js
@@ -98,8 +98,8 @@ Các tệp JSON kiến thức, Knowledge Pack (manifest + JSONL tổng cộng) v
 
 | Ngôn ngữ | Toàn bộ mã nguồn (kể cả test) | Chỉ mã sản xuất & script (trừ `core.test.ts`, `ui.test.tsx`) |
 | --- | --- | --- |
-| **Rust (`.rs`)** | 9 tệp / 8.703 dòng / **304.089 B (16,62%)** | 9 tệp / 8.703 dòng / **304.089 B (21,40%)** |
-| **TypeScript (`.ts`/`.tsx`)** | 17 tệp / 40.648 dòng / **1.525.785 B (83,38%)** | 15 tệp / 30.405 dòng / **1.116.733 B (78,60%)** |
+| **Rust (`.rs`)** | 9 tệp / 8.710 dòng / **305.200 B (16,42%)** | 9 tệp / 8.710 dòng / **305.200 B (21,27%)** |
+| **TypeScript (`.ts`/`.tsx`)** | 17 tệp / 41.451 dòng / **1.553.023 B (83,58%)** | 15 tệp / 30.784 dòng / **1.129.530 B (78,73%)** |
 | **JavaScript (`.js`/`.mjs`/`.cjs`)** | **0 tệp / 0 B (0,00%)** | **0 tệp / 0 B (0,00%)** |
 
 > *Lưu ý:* Không có tệp JavaScript nguồn; các binding `.js` dưới `public/wasm/` là artifact do `wasm-pack` sinh. Phần dự phòng TypeScript trong `coreUtils.ts`, `knowledgeStore.ts` và `knowledgeSearch.worker.ts` được giữ lại để ứng dụng và bộ kiểm thử hoạt động đầy đủ khi chưa có `public/wasm/demi_wasm_bg.wasm`.
@@ -135,12 +135,12 @@ npm run rust:test   # Unit test Rust workspace (demi-core + demi-pack)
 npm run rust:fmt    # Kiểm tra định dạng Rust
 npm run wasm:build  # Kiểm tra toolchain, biên dịch tăng dần và cập nhật public/wasm/
 npx tsc --noEmit    # Kiểm tra kiểu TypeScript strict
-npm test            # Chạy 211 Node/core test và 82 UI test (Vitest)
+npm test            # Chạy 211 Node/core test và 85 UI test (Vitest)
 NODE_ENV=production npm run build # Build production; kiểm tra không có jsxDEV/đường dẫn workspace
 npm run check       # rust:fmt -> rust:test -> npm test -> typecheck -> clean -> production build
 ```
 
-Tổng suite hiện tại: **49 Rust tests**, **211 Node/core tests** và **82 UI tests**.
+Tổng suite hiện tại: **49 Rust tests**, **211 Node/core tests** và **85 UI tests**.
 
 CI dùng benchmark hồi quy 10.000 bản ghi; bài stress 1.000.000 bản ghi chạy hàng tuần hoặc qua `workflow_dispatch`, độc lập với deploy-pages.
 

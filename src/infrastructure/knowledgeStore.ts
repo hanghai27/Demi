@@ -4847,7 +4847,7 @@ function requireRemoteTransport(): KnowledgeRemoteTransport {
 
 /**
  * Invokes an exported storage function on the dedicated worker.
- * Typed as Promise<never> so it can be returned from any async signature.
+ * Typed as Promise<never> so it fits every async signature.
  */
 export function remoteKnowledgeInvoke(
   fn: string,

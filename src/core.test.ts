@@ -720,11 +720,16 @@ function assertUniqueIds<T extends { id: string }>(items: readonly T[]) {
 }
 
 test('normalizes Unicode canonically without removing language-specific marks', () => {
-  assert.equal(normalizeText('  E\u0301COLE   中 文  '), 'école 中 文');
-  assert.equal(normalizeText('العَرَبِيَّة'), 'العَرَبِيَّة');
-  assert.equal(normalizeText(null), '');
-  assert.equal(normalizeSearchText('  Câu hỏi ĐẶC BIỆT  '), 'cau hoi đac biet');
-  assert.equal(normalizeSearchText('العَرَبِيَّة'), 'العَرَبِيَّة');
+  const cases: Array<{ input: unknown; normalized: string; searchNormalized: string }> = [
+    { input: '  E\u0301COLE   中 文  ', normalized: 'école 中 文', searchNormalized: 'ecole 中 文' },
+    { input: 'العَرَبِيَّة', normalized: 'العَرَبِيَّة', searchNormalized: 'العَرَبِيَّة' },
+    { input: '  Câu hỏi ĐẶC BIỆT  ', normalized: 'câu hỏi đặc biệt', searchNormalized: 'cau hoi đac biet' },
+    { input: null, normalized: '', searchNormalized: '' },
+  ];
+  for (const { input, normalized, searchNormalized } of cases) {
+    assert.equal(normalizeText(input), normalized);
+    assert.equal(normalizeSearchText(input), searchNormalized);
+  }
 });
 
 test('tokenizes every Unicode letter, including single-character alphabet items', () => {
@@ -4521,7 +4526,7 @@ describe('generation snapshot cutover, rollback, and recovery matrix', () => {
 
     // 3. Scenario 2: Transaction abort during activation preserves prior active pointer
     // [SQLITE] Generation fixtures and the abort injection target the SQLite
-    // store: any metadata write inside the activation transaction throws, so
+    // store: metadata writes inside the activation transaction throw, so
     // BEGIN IMMEDIATE rolls back and the prior pointer survives.
     const sqliteDb = await initSqliteKnowledgeDb();
     assert.ok(sqliteDb);

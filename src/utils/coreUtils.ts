@@ -448,6 +448,12 @@ export function createAbortError(message = 'Thao tác đã bị hủy.'): Error 
   return error;
 }
 
+export function isAbortError(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false;
+  const candidate = error as { name?: unknown; code?: unknown };
+  return candidate.name === 'AbortError' || candidate.code === 'ABORT_ERR';
+}
+
 export function createUniqueId(prefix = '', separator = '-'): string {
   const random = globalThis.crypto?.randomUUID?.() ||
     `${Date.now().toString(36)}${separator}${Math.random().toString(36).slice(2, 10)}`;

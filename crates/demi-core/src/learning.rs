@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::similarity::calculate_similarity;
-use crate::text::{extract_keywords, normalize_record_keywords};
+use crate::text::{extract_keywords, normalize_record_keywords, utf16_len};
 
 pub const LEARN_DUPLICATE_THRESHOLD: f64 = 0.58;
 
@@ -21,10 +21,6 @@ pub enum LearnParseResult {
 /// `validateKnowledgeQuestionAndAnswer` limits mirrored from textNormalization.
 const MAX_QUESTION_LENGTH: usize = 500;
 const MAX_ANSWER_LENGTH: usize = 10000;
-
-fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
-}
 
 fn validate_learned_knowledge(question: &str, answer: &str) -> Result<(), String> {
     if question.trim().is_empty() {

@@ -8,6 +8,7 @@ import {
   formatErrorMessage,
   formatLocaleCount,
   getRecordDisplayQuestion,
+  isAbortError,
   isSkipConflictResolution,
   normalizeRecordVerification,
   normalizeText,
@@ -642,7 +643,7 @@ export async function installKnowledgePack({ manifest, file }: { manifest: unkno
   const result = await replaceKnowledgePack(manifest.packId, records);
   // [SQLITE] Persist the linear Flat Binary Buffer so the search runtime can
   // hydrate Top-K hits without re-reading JSONL. Failure is non-fatal: the
-  // buffer stays rebuildable from SQLite at any time.
+  // buffer stays rebuildable from SQLite whenever needed.
   try {
     const flatBuffer = buildFlatKnowledgeBuffer(records);
     await persistFlatKnowledgeBuffer(manifest.packId, flatBuffer);
@@ -1415,7 +1416,7 @@ export function createKnowledgeController({
       try {
         return await client[workerMethod](payload, reportExportProgress, { signal });
       } catch (error) {
-        if ((error as { name?: unknown } | null)?.name === 'AbortError') throw error;
+        if (isAbortError(error)) throw error;
         // Fall back to chunked async execution on environments without Worker support.
       }
     }
@@ -1526,7 +1527,7 @@ export function createKnowledgeController({
       );
       return true;
     } catch (error) {
-      if ((error as { name?: unknown } | null)?.name === 'AbortError') return false;
+      if (isAbortError(error)) return false;
       throw error;
     } finally {
       if (exportAbortController === controller) {
@@ -1617,7 +1618,7 @@ export function createKnowledgeController({
           : `Xuất thành công ${formatLocaleCount(added)} bản ghi mới (tổng ${formatLocaleCount(total)} bản ghi; 0 bản ghi nghi ngờ trùng lặp đang chờ duyệt). Hãy kiểm tra nội dung trước khi cập nhật dự án.`,
       );
     } catch (error) {
-      if ((error as { name?: unknown } | null)?.name === 'AbortError') return;
+      if (isAbortError(error)) return;
       appendBotReply(`Không xuất được dữ liệu: ${formatErrorMessage(error)}`);
     } finally {
       isExportActionBusy = false;
@@ -3192,7 +3193,7 @@ async function runStep<T>(
 
     const interrupted = outcome.kind === 'abort' ||
       outcome.kind === 'timeout' ||
-      error?.name === 'AbortError' ||
+      isAbortError(error) ||
       error?.name === 'TimeoutError';
 
     if (interrupted) {
@@ -3208,7 +3209,7 @@ async function runStep<T>(
     reportProgress({
       name,
       label,
-      status: error?.name === 'AbortError' ? 'cancelled' : 'error',
+      status: isAbortError(error) ? 'cancelled' : 'error',
     });
     throw error;
   } finally {

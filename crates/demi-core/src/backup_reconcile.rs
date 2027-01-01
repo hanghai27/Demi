@@ -12,8 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::normalize_text;
-use crate::similarity::{build_ngram_set, levenshtein};
-use crate::text::{are_questions_equivalent, extract_keywords, normalize_record_keywords};
+use crate::similarity::{build_ngram_set, dice_similarity_sets, levenshtein};
+use crate::text::{
+    are_questions_equivalent, extract_keywords, normalize_record_keywords, utf16_len,
+};
 
 pub const SEMANTIC_DUPLICATE_THRESHOLD: f64 = 0.78;
 pub const KNOWLEDGE_BACKUP_FORMAT: &str = "demi-knowledge-stream";
@@ -221,10 +223,6 @@ pub fn compute_json_checksum(payload: &str) -> String {
 // Text preparation & semantic duplicate matching (threshold = 0.78)
 // ---------------------------------------------------------------------------
 
-fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
-}
-
 fn is_valid_hex_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -256,15 +254,6 @@ pub fn prepare_comparable_text(value: &str) -> PreparedComparableText {
         tokens,
         ngrams,
     }
-}
-
-fn dice_similarity(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    let overlap = small.iter().filter(|item| large.contains(*item)).count();
-    (2.0 * overlap as f64) / (a.len() + b.len()) as f64
 }
 
 fn jaccard_similarity(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
@@ -299,7 +288,7 @@ pub fn score_prepared_pair(
     }
     let max_len = left.chars.len().max(right.chars.len());
     let min_len = left.chars.len().min(right.chars.len());
-    let char_dice = dice_similarity(&left.ngrams, &right.ngrams);
+    let char_dice = dice_similarity_sets(&left.ngrams, &right.ngrams);
     let token_jaccard = jaccard_similarity(&left.tokens, &right.tokens);
 
     // Quick upper-bound guard before running O(m*n) Levenshtein.

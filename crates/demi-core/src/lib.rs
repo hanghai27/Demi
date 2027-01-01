@@ -76,7 +76,7 @@ pub mod text {
         keywords
     }
 
-    fn utf16_len(text: &str) -> usize {
+    pub(crate) fn utf16_len(text: &str) -> usize {
         text.chars().map(char::len_utf16).sum()
     }
 

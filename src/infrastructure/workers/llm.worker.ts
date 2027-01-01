@@ -9,6 +9,7 @@ import {
   configureOnnxWasmPaths,
   configureTransformersEnv,
   formatErrorMessage,
+  isAbortError,
   isWasmMultiThreadingSupported,
   type TransformersModule,
   type UnknownRecord,
@@ -181,13 +182,9 @@ function isInputOrTemplateError(error: unknown) {
   return /Conversation roles must alternate|apply_chat_template|chat template/i.test(message);
 }
 
-function isWebGpuRuntimeError(error: unknown): boolean {
-  const errName = (error as { name?: unknown } | null)?.name;
-  if (typeof errName === 'string' && /RuntimeError/i.test(errName)) {
-    return true;
-  }
-  const message = formatErrorMessage(error, String(error ?? ''));
-  return /unaligned accesses|RuntimeError/i.test(message);
+function markWebGpuUnavailable(error: unknown, phase: 'nạp mô hình' | 'suy luận'): void {
+  webgpuFailed = true;
+  console.warn(`Demi: WebGPU lỗi khi ${phase}; chuyển sang WASM CPU cho phiên hiện tại.`, error);
 }
 
 function isWasmUnalignedAccessError(error: unknown): boolean {
@@ -630,12 +627,9 @@ async function load(
     generator = await createPipeline(model, options, requestId);
   } catch (initialError) {
     generator = null;
-    if (options.device !== 'webgpu') throw initialError;
+    if (options.device !== 'webgpu' || isAbortError(initialError)) throw initialError;
 
-    webgpuFailed = true;
-    if (isWebGpuRuntimeError(initialError)) {
-      console.warn('Demi: WebGPU gặp lỗi runtime khi nạp mô hình; chuyển hẳn sang WASM CPU cho phiên hiện tại.', initialError);
-    }
+    markWebGpuUnavailable(initialError, 'nạp mô hình');
 
     emitStatusProgress(requestId, 'gpu-fallback', null);
 
@@ -860,15 +854,13 @@ async function generate(requestId: number, payload: UnknownRecord) {
         emitCancelled(requestId, activeDevice, activeDtype);
         return;
       }
+      if (isAbortError(gpuError)) throw gpuError;
       if (isInputOrTemplateError(gpuError) || activeDevice !== 'webgpu') {
         throw gpuError;
       }
 
-      webgpuFailed = true;
+      markWebGpuUnavailable(gpuError, 'suy luận');
       webgpuFallbackAttempted = true;
-      if (isWebGpuRuntimeError(gpuError)) {
-        console.warn('Demi: WebGPU gặp lỗi runtime khi sinh văn bản; chuyển hẳn sang WASM CPU cho phiên hiện tại.', gpuError);
-      }
 
       if (emittedAnyToken) {
         emittedAnyToken = false;

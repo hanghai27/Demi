@@ -769,10 +769,13 @@ describe('LLM worker generation protocol', () => {
 
     await scope.dispatch({ requestId: 2, type: 'cancel' });
     transformerMocks.streamers[0].callback_function('late');
-    resolveGeneration?.();
+    const abortError = new Error('Generation was aborted');
+    abortError.name = 'AbortError';
+    rejectGeneration?.(abortError);
     await running;
 
     expect(transformerMocks.interrupts).toHaveLength(1);
+    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(1);
     expect(scope.messages.filter((message) => message.type === 'token')).toHaveLength(0);
     expect(terminals(2)).toEqual([
       {
@@ -1143,7 +1146,27 @@ describe('LLM worker generation protocol', () => {
     ]);
   });
 
-  it('falls back from WebGPU to multi-threaded WASM after an unaligned access', async () => {
+  it.each([
+    {
+      scenario: 'unaligned access',
+      error: 'RuntimeError: operation does not support unaligned accesses',
+      availableDtypes: ['q4f16', 'int8'],
+      webGpuDtype: 'q4f16',
+      wasmDtype: 'int8',
+    },
+    {
+      scenario: 'IO Binding output-count mismatch',
+      error: 'failed to call OrtRun(). ERROR_CODE: 2, ERROR_MESSAGE: Output count is inconsistent with IO Binding output data',
+      availableDtypes: ['q4', 'int8'],
+      webGpuDtype: 'q4',
+      wasmDtype: 'q4',
+    },
+  ])('falls back from WebGPU to multi-threaded WASM after $scenario', async ({
+    error,
+    availableDtypes,
+    webGpuDtype,
+    wasmDtype,
+  }) => {
     vi.stubGlobal('navigator', {
       hardwareConcurrency: 8,
       gpu: {
@@ -1152,11 +1175,11 @@ describe('LLM worker generation protocol', () => {
     });
     vi.stubGlobal('SharedArrayBuffer', globalThis.SharedArrayBuffer || ArrayBuffer);
     scope.crossOriginIsolated = true;
-    transformerMocks.getAvailableDtypes.mockResolvedValue(['q4f16', 'int8']);
+    transformerMocks.getAvailableDtypes.mockResolvedValue(availableDtypes);
 
     const webGpuDispose = vi.fn().mockResolvedValue(undefined);
     const webGpuGenerator = Object.assign(
-      vi.fn().mockRejectedValue(new Error('RuntimeError: operation does not support unaligned accesses')),
+      vi.fn().mockRejectedValue(new Error(error)),
       { tokenizer: {}, dispose: webGpuDispose },
     );
     const wasmGenerator = Object.assign(
@@ -1171,7 +1194,7 @@ describe('LLM worker generation protocol', () => {
     await scope.dispatch({
       requestId: 27,
       type: 'generate',
-      prompt: 'Kiểm tra WebGPU fallback do lỗi alignment',
+      prompt: 'Kiểm tra WebGPU fallback',
     });
 
     expect(webGpuDispose).toHaveBeenCalledOnce();
@@ -1180,27 +1203,27 @@ describe('LLM worker generation protocol', () => {
       1,
       'text-generation',
       DEFAULT_LLM_MODEL.id,
-      expect.objectContaining({ device: 'webgpu', dtype: 'q4f16' }),
+      expect.objectContaining({ device: 'webgpu', dtype: webGpuDtype }),
     );
     expect(transformerMocks.pipeline).toHaveBeenNthCalledWith(
       2,
       'text-generation',
       DEFAULT_LLM_MODEL.id,
-      expect.objectContaining({ device: 'wasm', dtype: 'int8' }),
+      expect.objectContaining({ device: 'wasm', dtype: wasmDtype }),
     );
     expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
     expect(scope.messages).toContainEqual(expect.objectContaining({
       requestId: 27,
       type: 'runtime-changed',
       device: 'wasm',
-      dtype: 'int8',
+      dtype: wasmDtype,
       reason: 'webgpu-inference-failed',
     }));
     expect(terminals(27)).toContainEqual(expect.objectContaining({
       requestId: 27,
       type: 'complete',
       device: 'wasm',
-      dtype: 'int8',
+      dtype: wasmDtype,
     }));
   });
 

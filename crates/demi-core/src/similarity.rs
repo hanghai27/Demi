@@ -98,7 +98,7 @@ pub fn extract_character_ngrams(text: &str, size: usize) -> Vec<String> {
     grams
 }
 
-fn dice_similarity_sets(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
+pub(crate) fn dice_similarity_sets(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
