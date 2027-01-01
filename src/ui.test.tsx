@@ -1106,7 +1106,7 @@ describe('LLM worker generation protocol', () => {
     );
   });
 
-  it('retries a WASM bad_alloc with one thread and disposes the failed pipeline', async () => {
+  it('disposes a WASM bad_alloc without retrying with fewer threads', async () => {
     vi.stubGlobal('navigator', {
       hardwareConcurrency: 8,
       gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
@@ -1115,18 +1115,12 @@ describe('LLM worker generation protocol', () => {
     scope.crossOriginIsolated = true;
 
     const failedDispose = vi.fn().mockResolvedValue(undefined);
-    const retryGenerator = Object.assign(
-      vi.fn().mockResolvedValue(undefined),
-      { tokenizer: {}, dispose: vi.fn().mockResolvedValue(undefined) },
-    );
     const failedGenerator = Object.assign(
       vi.fn()
         .mockRejectedValue(new Error('OrtRun ERROR_CODE: 6 std::bad_alloc')),
       { tokenizer: {}, dispose: failedDispose },
     );
-    transformerMocks.pipeline
-      .mockResolvedValueOnce(failedGenerator)
-      .mockResolvedValueOnce(retryGenerator);
+    transformerMocks.pipeline.mockResolvedValueOnce(failedGenerator);
 
     await loadModel();
     expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
@@ -1138,67 +1132,133 @@ describe('LLM worker generation protocol', () => {
     await running;
 
     expect(failedDispose).toHaveBeenCalledOnce();
-    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(2);
-    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(1);
-    expect(scope.messages).toContainEqual(expect.objectContaining({
-      requestId: 25,
-      type: 'runtime-changed',
-      reason: 'wasm-memory-reduced-threads',
-    }));
-    expect(retryGenerator).toHaveBeenLastCalledWith(
-      expect.any(Array),
-      expect.objectContaining({ max_length: 1024, max_new_tokens: 256 }),
-    );
-    expect(terminals(25)).toContainEqual(expect.objectContaining({
-      requestId: 25,
-      type: 'complete',
-    }));
+    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(1);
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
+    expect(terminals(25)).toEqual([
+      expect.objectContaining({
+        requestId: 25,
+        type: 'error',
+        code: LLM_MEMORY_EXHAUSTED_CODE,
+      }),
+    ]);
   });
 
-  it('retries an unaligned WASM access with a fresh single-thread pipeline', async () => {
+  it('falls back from WebGPU to multi-threaded WASM after an unaligned access', async () => {
     vi.stubGlobal('navigator', {
       hardwareConcurrency: 8,
-      gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
+      gpu: {
+        requestAdapter: vi.fn().mockResolvedValue({ features: new Set(['shader-f16']) }),
+      },
     });
     vi.stubGlobal('SharedArrayBuffer', globalThis.SharedArrayBuffer || ArrayBuffer);
     scope.crossOriginIsolated = true;
+    transformerMocks.getAvailableDtypes.mockResolvedValue(['q4f16', 'int8']);
 
-    const failedDispose = vi.fn().mockResolvedValue(undefined);
-    const failedGenerator = Object.assign(
+    const webGpuDispose = vi.fn().mockResolvedValue(undefined);
+    const webGpuGenerator = Object.assign(
       vi.fn().mockRejectedValue(new Error('RuntimeError: operation does not support unaligned accesses')),
-      { tokenizer: {}, dispose: failedDispose },
+      { tokenizer: {}, dispose: webGpuDispose },
     );
-    const retryGenerator = Object.assign(
+    const wasmGenerator = Object.assign(
       vi.fn().mockResolvedValue(undefined),
       { tokenizer: {}, dispose: vi.fn().mockResolvedValue(undefined) },
     );
     transformerMocks.pipeline
-      .mockResolvedValueOnce(failedGenerator)
-      .mockResolvedValueOnce(retryGenerator);
+      .mockResolvedValueOnce(webGpuGenerator)
+      .mockResolvedValueOnce(wasmGenerator);
 
     await loadModel();
-    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
     await scope.dispatch({
       requestId: 27,
       type: 'generate',
-      prompt: 'Kiểm tra phục hồi lỗi alignment',
+      prompt: 'Kiểm tra WebGPU fallback do lỗi alignment',
     });
 
-    expect(failedDispose).toHaveBeenCalledOnce();
+    expect(webGpuDispose).toHaveBeenCalledOnce();
     expect(transformerMocks.pipeline).toHaveBeenCalledTimes(2);
-    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(1);
+    expect(transformerMocks.pipeline).toHaveBeenNthCalledWith(
+      1,
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({ device: 'webgpu', dtype: 'q4f16' }),
+    );
+    expect(transformerMocks.pipeline).toHaveBeenNthCalledWith(
+      2,
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({ device: 'wasm', dtype: 'int8' }),
+    );
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
     expect(scope.messages).toContainEqual(expect.objectContaining({
       requestId: 27,
       type: 'runtime-changed',
-      reason: 'wasm-unaligned-retry',
+      device: 'wasm',
+      dtype: 'int8',
+      reason: 'webgpu-inference-failed',
     }));
     expect(terminals(27)).toContainEqual(expect.objectContaining({
       requestId: 27,
       type: 'complete',
+      device: 'wasm',
+      dtype: 'int8',
     }));
   });
 
-  it('disposes the WASM pipeline and reports an explicit error if alignment retry fails', async () => {
+  it('disposes and resets a failed WASM inference after WebGPU fallback', async () => {
+    vi.stubGlobal('navigator', {
+      hardwareConcurrency: 8,
+      gpu: {
+        requestAdapter: vi.fn().mockResolvedValue({ features: new Set(['shader-f16']) }),
+      },
+    });
+    vi.stubGlobal('SharedArrayBuffer', globalThis.SharedArrayBuffer || ArrayBuffer);
+    scope.crossOriginIsolated = true;
+    transformerMocks.getAvailableDtypes.mockResolvedValue(['q4', 'int8']);
+
+    const webGpuDispose = vi.fn().mockResolvedValue(undefined);
+    const wasmDispose = vi.fn().mockResolvedValue(undefined);
+    const webGpuGenerator = Object.assign(
+      vi.fn().mockRejectedValue(new Error('WebGPU shader execution failed')),
+      { tokenizer: {}, dispose: webGpuDispose },
+    );
+    const failedWasmGenerator = Object.assign(
+      vi.fn().mockRejectedValue(new Error('WASM inference failed')),
+      { tokenizer: {}, dispose: wasmDispose },
+    );
+    transformerMocks.pipeline
+      .mockResolvedValueOnce(webGpuGenerator)
+      .mockResolvedValueOnce(failedWasmGenerator);
+
+    await loadModel();
+    await scope.dispatch({
+      requestId: 29,
+      type: 'generate',
+      prompt: 'Kiểm tra reset sau lỗi WASM fallback',
+    });
+
+    expect(webGpuDispose).toHaveBeenCalledOnce();
+    expect(wasmDispose).toHaveBeenCalledOnce();
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
+    expect(terminals(29)).toEqual([
+      expect.objectContaining({
+        requestId: 29,
+        type: 'error',
+        code: 'GENERATION_FAILED',
+        error: 'WASM inference failed',
+      }),
+    ]);
+
+    await scope.dispatch({ requestId: 30, type: 'load', model: DEFAULT_LLM_MODEL });
+    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(3);
+    expect(transformerMocks.pipeline).toHaveBeenNthCalledWith(
+      3,
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({ device: 'wasm' }),
+    );
+  });
+
+  it('disposes the WASM pipeline and reports an explicit error on WASM alignment failure', async () => {
     vi.stubGlobal('navigator', {
       hardwareConcurrency: 8,
       gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
@@ -1207,18 +1267,11 @@ describe('LLM worker generation protocol', () => {
     scope.crossOriginIsolated = true;
 
     const failedDispose = vi.fn().mockResolvedValue(undefined);
-    const retryDispose = vi.fn().mockResolvedValue(undefined);
     const failedGenerator = Object.assign(
       vi.fn().mockRejectedValue(new Error('RuntimeError: operation does not support unaligned accesses')),
       { tokenizer: {}, dispose: failedDispose },
     );
-    const retryGenerator = Object.assign(
-      vi.fn().mockRejectedValue(new Error('RuntimeError: operation does not support unaligned accesses')),
-      { tokenizer: {}, dispose: retryDispose },
-    );
-    transformerMocks.pipeline
-      .mockResolvedValueOnce(failedGenerator)
-      .mockResolvedValueOnce(retryGenerator);
+    transformerMocks.pipeline.mockResolvedValueOnce(failedGenerator);
 
     await loadModel();
     await scope.dispatch({
@@ -1228,49 +1281,14 @@ describe('LLM worker generation protocol', () => {
     });
 
     expect(failedDispose).toHaveBeenCalledOnce();
-    expect(retryDispose).toHaveBeenCalledOnce();
+    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(1);
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
     expect(terminals(28)).toEqual([
       expect.objectContaining({
         requestId: 28,
         type: 'error',
         code: 'WASM_UNALIGNED_ACCESS',
         error: expect.stringContaining('bộ nhớ không căn chỉnh'),
-      }),
-    ]);
-  });
-
-  it('returns a clear memory error when a one-thread WASM retry still exhausts memory', async () => {
-    vi.stubGlobal('navigator', {
-      hardwareConcurrency: 8,
-      gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
-    });
-    vi.stubGlobal('SharedArrayBuffer', globalThis.SharedArrayBuffer || ArrayBuffer);
-    scope.crossOriginIsolated = true;
-    const failedDispose = vi.fn().mockResolvedValue(undefined);
-    const retryDispose = vi.fn().mockResolvedValue(undefined);
-    const failedGenerator = Object.assign(
-      vi.fn().mockRejectedValue(new Error('std::bad_alloc')),
-      { tokenizer: {}, dispose: failedDispose },
-    );
-    const retryGenerator = Object.assign(
-      vi.fn().mockRejectedValue(new Error('std::bad_alloc')),
-      { tokenizer: {}, dispose: retryDispose },
-    );
-    transformerMocks.pipeline
-      .mockResolvedValueOnce(failedGenerator)
-      .mockResolvedValueOnce(retryGenerator);
-
-    await loadModel();
-    await scope.dispatch({ requestId: 26, type: 'generate', prompt: 'Xin chào' });
-
-    expect(failedDispose).toHaveBeenCalledOnce();
-    expect(retryDispose).toHaveBeenCalledOnce();
-    expect(terminals(26)).toEqual([
-      expect.objectContaining({
-        requestId: 26,
-        type: 'error',
-        code: LLM_MEMORY_EXHAUSTED_CODE,
-        error: expect.stringContaining(LLM_MEMORY_EXHAUSTED_NOTE),
       }),
     ]);
   });

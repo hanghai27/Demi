@@ -1316,6 +1316,7 @@ const defaultModel = Object.freeze({
   runtimeCompatibility: Object.freeze({
     transformersJs: '^4.3.2',
     expectedDevices: Object.freeze(['webgpu', 'wasm']),
+    preferredWasmDtypes: Object.freeze(['q4', 'int8']),
     browserTested: false,
   }),
   license: 'Gemma Terms of Use for the base model (google/gemma-3-270m-it); ONNX artifacts hosted at onnx-community/gemma-3-270m-it-ONNX.',
