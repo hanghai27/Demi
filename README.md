@@ -21,9 +21,11 @@ Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / O
 | Thành phần | Triển khai hiện tại |
 | --- | --- |
 | **Lõi Rust/WASM (`crates/demi-core`)** | Biên dịch tự động qua `scripts/build-wasm.ts` (`wasm-pack` → `public/wasm/demi_wasm_bg.wasm` với `[profile.release]` tối ưu dung lượng), gồm `flat_index.rs` (DEMF v2 + HNSW cosine ANN bằng `hnsw 0.11.0` cho vector 128D và cache pretrained 384D), Hybrid Search + Global BM25 zero-copy, `nlp.rs`, `learning.rs`, `similarity.rs`, `embedding.rs`, `backup_reconcile.rs` (SHA-256 thuần Rust, dấu vân tay chuẩn hóa, đối soát trùng lặp/xuất file ngưỡng `0.78`, xác thực NDJSON streaming) và `storage_ops.rs` (lọc/sắp xếp/phân trang cursor, gộp & chia batch ghi SQLite, checksum chuỗi generation, máy trạng thái generation & restore staging) |
-| **Công cụ đóng gói Rust CLI (`crates/demi-pack`)** | CLI đóng gói tri thức thuần Rust; xác thực bản ghi, kiểm tra trùng lặp bằng dấu vân tay chuẩn hóa, xuất `.jsonl` theo luồng, đóng gói `.flatbin` nhị phân và ký **SHA-256** |
+| **Công cụ đóng gói Rust CLI (`crates/demi-pack`)** | CLI đóng gói tri thức thuần Rust; xác thực tối đa **100.000 bản ghi**, kiểm tra trùng lặp bằng dấu vân tay chuẩn hóa, xuất `.jsonl` theo luồng, đóng gói `.flatbin` nhị phân và ký **SHA-256** |
 | **Tầng TypeScript (Strict, không có JavaScript nguồn)** | React `^19.0.1`, Tailwind CSS `^4.3.3`, điều phối Web Workers (`knowledgeSearch.worker.ts`, `llm.worker.ts`), SQLite OPFS-SAHPool, chạy mô hình Transformers.js và giữ bản dự phòng TypeScript để ứng dụng chạy mượt khi chưa có `public/wasm/demi_wasm_bg.wasm` |
 | **Đa luồng & Bảo toàn dữ liệu** | `src/coi-serviceworker.ts` (TypeScript strict) được Vite biên dịch bằng `transformWithOxc` ra `dist/coi-serviceworker.js` để bật `SharedArrayBuffer` / WASM threads cùng header `COOP`/`COEP`; sao lưu/khôi phục JSON & NDJSON có **staging**, **SHA-256**, đối soát trùng lặp/xuất file (ngưỡng ngữ nghĩa `SEMANTIC_DUPLICATE_THRESHOLD = 0.78`) và rollback nguyên tử |
+
+Các tệp JSON kiến thức, Knowledge Pack (manifest + JSONL tổng cộng) và Backup JSON được nhập qua UI có giới hạn **128 MiB**. Knowledge Pack chấp nhận tối đa **100.000 bản ghi**; thao tác ghi vẫn chia thành các lô SQLite.
 
 ---
 
@@ -41,7 +43,7 @@ Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / O
 
 ## Cơ sở dữ liệu SQLite & DEMF v2
 
-- **Lưu trữ bền vững (Schema v14):** Một tệp `demi-knowledge.sqlite3` trên **OPFS (`opfs-sahpool` VFS)**, tự fallback sang **`:memory:`** khi bị chặn. Mọi tác vụ ghi chạy trong `BEGIN IMMEDIATE` với hàng rào ghi liên tab qua `BroadcastChannel('demi-generation')`.
+- **Lưu trữ bền vững (Schema v14):** Một tệp `demi-knowledge.sqlite3` trên **OPFS (`opfs-sahpool` VFS)**, có Web Lock chờ tối đa **800 ms** trước khi fallback sang **`:memory:`**. Mọi tác vụ ghi chạy trong `BEGIN IMMEDIATE` với hàng rào ghi liên tab qua `BroadcastChannel('demi-generation')`.
 - **Chỉ mục phẳng DEMF v2 (`DemiFlatIndex` trong Rust linear memory):**
   - Chứa `meta_table` (`u32`, stride 12), `vector_matrix` (`f32`), `utf8_blob` (`u8`), `df_map`, `folded_df_map`, `folded_token_index` và `identifier_index`.
   - Cung cấp con trỏ truy cập **zero-copy** (`meta_table_ptr/len`, `utf8_blob_ptr/len`, `vector_matrix_ptr/len`) để phía TypeScript dựng TypedArray view trực tiếp trên `WebAssembly.Memory.buffer`.
@@ -83,8 +85,8 @@ Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / O
 │   ├── infrastructure/           # knowledgeStore.ts (SQLite OPFS, backup/restore gọi WASM) & workers (Search + LLM)
 │   ├── utils/                    # coreUtils.ts (chuẩn hóa tiếng Việt, tokenize, đối soát 0.78 + adapter WASM)
 │   ├── coi-serviceworker.ts      # Service Worker COOP/COEP viết bằng TypeScript strict (xuất dist/coi-serviceworker.js)
-│   ├── core.test.ts              # 208 Node/core test và WASM parity
-│   └── ui.test.tsx               # 79 UI test (Vitest + Testing Library)
+│   ├── core.test.ts              # 211 Node/core test và WASM parity
+│   └── ui.test.tsx               # 82 UI test (Vitest + Testing Library)
 ├── benchmark.html                # Trang đo hiệu năng 1M bản ghi trên trình duyệt thật
 ├── tsconfig.json                 # TypeScript strict mode
 └── vite.config.ts                # Vite + biên dịch src/coi-serviceworker.ts -> dist/coi-serviceworker.js
@@ -133,12 +135,12 @@ npm run rust:test   # Unit test Rust workspace (demi-core + demi-pack)
 npm run rust:fmt    # Kiểm tra định dạng Rust
 npm run wasm:build  # Kiểm tra toolchain, biên dịch tăng dần và cập nhật public/wasm/
 npx tsc --noEmit    # Kiểm tra kiểu TypeScript strict
-npm test            # Chạy 208 Node/core test và 79 UI test (Vitest)
+npm test            # Chạy 211 Node/core test và 82 UI test (Vitest)
 NODE_ENV=production npm run build # Build production; kiểm tra không có jsxDEV/đường dẫn workspace
 npm run check       # rust:fmt -> rust:test -> npm test -> typecheck -> clean -> production build
 ```
 
-Tổng suite hiện tại: **48 Rust tests**, **208 Node/core tests** và **79 UI tests**.
+Tổng suite hiện tại: **49 Rust tests**, **211 Node/core tests** và **82 UI tests**.
 
 CI dùng benchmark hồi quy 10.000 bản ghi; bài stress 1.000.000 bản ghi chạy hàng tuần hoặc qua `workflow_dispatch`, độc lập với deploy-pages.
 

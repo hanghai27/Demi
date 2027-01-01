@@ -559,7 +559,7 @@ export default function App() {
         knowledgeActionsDisabled={isKnowledgeActionsDisabled}
         isDataLoading={isDataLoading}
         dataLoadError={dataLoadError}
-        dataLoadingStatus={(bootstrapProgress as { label?: string } | null)?.label}
+        dataLoadingStatus={bootstrapProgress?.label}
         onRetryDataLoad={retryBootstrap}
         llmStatus={llmState.status}
         reviewCount={reviewCount}

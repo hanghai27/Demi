@@ -37,6 +37,7 @@ import {
   tokenizeDemfText,
   KNOWLEDGE_SOURCES,
   MAX_KNOWLEDGE_PACK_BYTES,
+  MAX_KNOWLEDGE_PACK_RECORDS,
 } from '../../utils/coreUtils.ts';
 import {
   calculateSimilarity,
@@ -396,8 +397,6 @@ export async function verifyKnowledgeExportResolution(data: UnknownRecord | null
 }
 
 export const KNOWLEDGE_PACK_SCHEMA_VERSION = 1;
-// MAX_KNOWLEDGE_PACK_BYTES imported from coreUtils.ts
-const MAX_KNOWLEDGE_PACK_RECORDS = 20000;
 const PACK_PROVENANCE_TYPES = new Set([
   'official',
   'publication',
@@ -624,7 +623,7 @@ export async function installKnowledgePack({ manifest, file }: { manifest: unkno
     throw new Error('Tệp gói kiến thức rỗng hoặc không có dữ liệu.');
   }
   if (file.size > MAX_KNOWLEDGE_PACK_BYTES) {
-    throw new Error(`Gói vượt giới hạn ${MAX_KNOWLEDGE_PACK_BYTES / 1024 / 1024} MB.`);
+    throw new Error(`Gói vượt giới hạn ${MAX_KNOWLEDGE_PACK_BYTES / 1024 / 1024} MiB.`);
   }
 
   const buffer = await file.arrayBuffer();
@@ -1233,7 +1232,7 @@ export function createKnowledgeController({
       assertValidImportFile(
         file,
         'Tệp JSON rỗng hoặc không có dữ liệu.',
-        'Tệp vượt quá giới hạn 32 MB.',
+        `Tệp vượt quá giới hạn ${MAX_KNOWLEDGE_PACK_BYTES / 1024 / 1024} MiB.`,
       );
 
       const importText = await file.text();
@@ -1279,15 +1278,15 @@ export function createKnowledgeController({
       assertValidImportFile(
         manifestFile,
         'Tệp manifest.json hoặc dữ liệu .jsonl đang rỗng.',
-        `Tổng dung lượng gói vượt ${MAX_KNOWLEDGE_PACK_BYTES / 1024 / 1024} MB.`,
+        `Tổng dung lượng gói vượt ${MAX_KNOWLEDGE_PACK_BYTES / 1024 / 1024} MiB.`,
       );
       assertValidImportFile(
         dataFile,
         'Tệp manifest.json hoặc dữ liệu .jsonl đang rỗng.',
-        `Tổng dung lượng gói vượt ${MAX_KNOWLEDGE_PACK_BYTES / 1024 / 1024} MB.`,
+        `Tổng dung lượng gói vượt ${MAX_KNOWLEDGE_PACK_BYTES / 1024 / 1024} MiB.`,
       );
       if (manifestFile.size + dataFile.size > MAX_KNOWLEDGE_PACK_BYTES) {
-        throw new Error(`Tổng dung lượng gói vượt ${MAX_KNOWLEDGE_PACK_BYTES / 1024 / 1024} MB.`);
+        throw new Error(`Tổng dung lượng gói vượt ${MAX_KNOWLEDGE_PACK_BYTES / 1024 / 1024} MiB.`);
       }
 
       setIsDataLoading(true);
@@ -3333,6 +3332,18 @@ export async function initializeDemi(options: BootstrapOptions) {
     signal
   );
 
+  await runStep(
+    'search-index',
+    'Khởi tạo chỉ mục tìm kiếm',
+    async (stepSignal) => {
+      await searchClient.syncFlatIndex({ signal: stepSignal, timeoutMs });
+      throwIfAborted(stepSignal);
+    },
+    onProgress,
+    timeoutMs,
+    signal
+  );
+
   try {
     await runStep(
       'recovery',
@@ -3480,12 +3491,19 @@ export function useDemiBootstrap({
           signal, // Truyền signal vào
           onProgress: (progress) => {
             if (!cancelled && !signal.aborted) {
+              const searchIndexReady = progress.name === 'search-index' &&
+                progress.status === 'complete';
               setBootstrapProgressState((previous) => ({
                 key: bootstrapKey,
-                status: previous?.key === bootstrapKey ? previous.status : 'loading',
+                status: searchIndexReady
+                  ? 'ready'
+                  : previous?.key === bootstrapKey
+                    ? previous.status
+                    : 'loading',
                 progress,
                 error: previous?.key === bootstrapKey ? previous.error : '',
               }));
+              if (searchIndexReady) indexReadyRef.current = true;
             }
           },
         });

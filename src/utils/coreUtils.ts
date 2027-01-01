@@ -1568,8 +1568,9 @@ export function computeQueryCoverage(
 
 
 
-/** Maximum accepted knowledge pack archive/file size in bytes (32 MiB). */
-export const MAX_KNOWLEDGE_PACK_BYTES = 32 * 1024 * 1024;
+/** Maximum accepted knowledge import, pack, or backup file size in bytes (128 MiB). */
+export const MAX_KNOWLEDGE_PACK_BYTES = 128 * 1024 * 1024;
+export const MAX_KNOWLEDGE_PACK_RECORDS = 100_000;
 
 
 // === Section 2: Chat History, Backup Schema & Conflict Resolution ===

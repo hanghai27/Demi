@@ -33,7 +33,7 @@ import {
   TIER3_INSUFFICIENT_DATA_MESSAGE,
   type ChatMessage,
 } from './features/chat/chatRuntime.ts';
-import { areQuestionsEquivalent, canonicalizeValue, computeQueryCoverage, computeTextDiff, createKnowledgeSignature, extractDocumentIdentifiers, extractKeywords, foldVietnameseText, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, installWasmTextNormalizer, sliceTextHeadSafe, stampVerifiedRecord, tokenizeDemfText } from './utils/coreUtils.ts';
+import { areQuestionsEquivalent, canonicalizeValue, computeQueryCoverage, computeTextDiff, createKnowledgeSignature, extractDocumentIdentifiers, extractKeywords, foldVietnameseText, getRecordCategory, getRecordDisplayQuestion, getSurrogateSafeSliceIndex, matchesRecordCategory, normalizeRecordKeywords, normalizeSearchText, normalizeText, installWasmTextNormalizer, sliceTextHeadSafe, stampVerifiedRecord, tokenizeDemfText, MAX_KNOWLEDGE_PACK_BYTES, MAX_KNOWLEDGE_PACK_RECORDS } from './utils/coreUtils.ts';
 import { embedTextOffline, embedTextOfflineInto, cosineSimilarity, getOfflineVectorKeys, OFFLINE_EMBEDDING_DIMENSIONS } from './engines/engines.ts';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/engines.ts';
 import { selectTopVectorKeys, tryNormalizeQueryVectorL2 } from './engines/engines.ts';
@@ -187,6 +187,36 @@ test('holds the OPFS Web Lock until SQLite closes and waits for an existing owne
   }, null);
   assert.equal(unsupportedLockResult, null);
   assert.equal(openedWithoutLockApi, false);
+});
+
+test('aborts an OPFS Web Lock request after 800ms and returns for the memory fallback', async () => {
+  let openAttempted = false;
+  let requestAborted = false;
+  const lockManager = {
+    request: async (
+      _name: string,
+      options: LockOptions,
+      _callback: (lock: Lock | null) => Promise<void>,
+    ) => {
+      const { signal } = options;
+      assert.ok(signal);
+      return new Promise<void>((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          requestAborted = true;
+          reject(signal.reason);
+        }, { once: true });
+      });
+    },
+  } as Pick<LockManager, 'request'>;
+
+  const opened = await openSqliteDatabaseWithOpfsLock(async () => {
+    openAttempted = true;
+    throw new Error('The database must not open without the OPFS lock.');
+  }, lockManager);
+
+  assert.equal(opened, null);
+  assert.equal(requestAborted, true);
+  assert.equal(openAttempted, false);
 });
 
 function createStubSearchClient() {
@@ -1296,6 +1326,44 @@ test('createChatController executes /clear without ghost user messages and guard
 describe("knowledgePack.test.ts", () => {
 beforeEach(async () => {
   await deleteKnowledgeDatabase();
+});
+
+test('uses the 100,000-record and 128 MiB import limits', async () => {
+  assert.equal(MAX_KNOWLEDGE_PACK_RECORDS, 100_000);
+  assert.equal(MAX_KNOWLEDGE_PACK_BYTES, 128 * 1024 * 1024);
+  const manifest = {
+    schemaVersion: 1,
+    packId: 'communication.vi',
+    recordCount: 1,
+    format: 'jsonl',
+    sha256: 'a'.repeat(64),
+    locale: 'vi',
+    categoryId: 'communication',
+  };
+
+  assert.throws(
+    () => validatePackRecords(new Array<never>(MAX_KNOWLEDGE_PACK_RECORDS + 1), manifest.packId),
+    /100000/,
+  );
+  assert.throws(
+    () => parseKnowledgePackJsonl('', {
+      ...manifest,
+      recordCount: MAX_KNOWLEDGE_PACK_RECORDS + 1,
+    }),
+    /100000/,
+  );
+  await assert.rejects(
+    installKnowledgePack({
+      manifest,
+      file: {
+        size: MAX_KNOWLEDGE_PACK_BYTES + 1,
+        arrayBuffer: async () => {
+          throw new Error('Oversized pack should be rejected before reading.');
+        },
+      },
+    }),
+    /128 MiB/,
+  );
 });
 
 test('parses JSONL pack records and applies manifest metadata', () => {

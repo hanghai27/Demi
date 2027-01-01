@@ -19,7 +19,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 const KNOWLEDGE_PACK_SCHEMA_VERSION: u32 = 1;
-const MAX_KNOWLEDGE_PACK_RECORDS: usize = 20_000;
+const MAX_KNOWLEDGE_PACK_RECORDS: usize = 100_000;
 const FLAT_KNOWLEDGE_BUFFER_MAGIC: u32 = 0x4445_4d46; // 'DEMF'
 const FLAT_KNOWLEDGE_BUFFER_VERSION: u32 = 1;
 const FLAT_KNOWLEDGE_HEADER_BYTES: usize = 16;
@@ -444,6 +444,23 @@ mod tests {
         ];
         assert!(validate_records(&records, "demo.vi").is_ok());
         assert!(validate_records(&dup_records, "demo.vi").is_err());
+    }
+
+    #[test]
+    fn accepts_one_hundred_thousand_records_and_rejects_the_next_record() {
+        let records: Vec<Value> = (0..MAX_KNOWLEDGE_PACK_RECORDS)
+            .map(|index| {
+                sample_record(
+                    &format!("record-{index}"),
+                    &format!("Question {index}"),
+                    &format!("Answer {index}"),
+                )
+            })
+            .collect();
+        assert!(validate_records(&records, "demo.vi").is_ok());
+
+        let too_many = vec![Value::Null; MAX_KNOWLEDGE_PACK_RECORDS + 1];
+        assert!(validate_records(&too_many, "demo.vi").is_err());
     }
 
     #[test]

@@ -820,8 +820,22 @@ const sqliteRealmId = `${Date.now()}-${Math.random()}`;
 let sqliteOpfsRelinquished = false;
 const SQLITE_MEMORY_FILE_NAME = ':memory:';
 const SQLITE_OPFS_LOCK_NAME = 'demi-opfs-sqlite-lock';
+const SQLITE_OPFS_LOCK_TIMEOUT_MS = 800;
 
 type OpfsLockResult = { db: SqliteDatabase } | { busy: true } | { error: unknown };
+
+function createSqliteOpfsLockTimeout(timeoutMs: number): { signal: AbortSignal; dispose: () => void } {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return { signal: AbortSignal.timeout(timeoutMs), dispose: () => undefined };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return {
+    signal: controller.signal,
+    dispose: () => clearTimeout(timer),
+  };
+}
 
 export async function openSqliteDatabaseWithOpfsLock(
   openDatabase: () => Promise<SqliteDatabase>,
@@ -830,7 +844,9 @@ export async function openSqliteDatabaseWithOpfsLock(
 ): Promise<SqliteDatabase | null> {
   if (!lockManager) return null;
 
+  const timeout = createSqliteOpfsLockTimeout(SQLITE_OPFS_LOCK_TIMEOUT_MS);
   let settled = false;
+  let lockAcquired = false;
   let resolveResult!: (result: OpfsLockResult) => void;
   const resultPromise = new Promise<OpfsLockResult>((resolve) => {
     resolveResult = resolve;
@@ -838,16 +854,30 @@ export async function openSqliteDatabaseWithOpfsLock(
   const settle = (result: OpfsLockResult) => {
     if (settled) return;
     settled = true;
+    timeout.signal.removeEventListener('abort', onTimeout);
+    timeout.dispose();
     resolveResult(result);
   };
-  const requestPromise = lockManager.request(
+  const onTimeout = () => {
+    if (!lockAcquired) settle({ busy: true });
+  };
+  timeout.signal.addEventListener('abort', onTimeout, { once: true });
+
+  const requestPromise = Promise.resolve().then(() => lockManager.request(
     SQLITE_OPFS_LOCK_NAME,
-    { mode: 'exclusive' },
+    { mode: 'exclusive', signal: timeout.signal },
     async (lock) => {
+      if (settled || timeout.signal.aborted) {
+        settle({ busy: true });
+        return;
+      }
       if (!lock) {
         settle({ busy: true });
         return;
       }
+      lockAcquired = true;
+      timeout.signal.removeEventListener('abort', onTimeout);
+      timeout.dispose();
       let releaseLock!: () => void;
       const holdLock = new Promise<void>((resolve) => {
         releaseLock = resolve;
@@ -871,13 +901,14 @@ export async function openSqliteDatabaseWithOpfsLock(
         settle({ error });
       }
     },
-  );
-  void requestPromise.catch((error: unknown) => settle({ error }));
+  ));
+  void requestPromise.catch((error: unknown) => {
+    settle(timeout.signal.aborted ? { busy: true } : { error });
+  });
 
   const result = await resultPromise;
   if ('db' in result) return result.db;
   if ('error' in result) throw result.error;
-  await requestPromise;
   return null;
 }
 
@@ -976,7 +1007,7 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
             return db;
           }
           console.info(
-            'Demi: Web Locks không khả dụng cho OPFS SQLite; chuyển sang :memory:.',
+            'Demi: không lấy được Web Lock OPFS trong 800 ms; chuyển sang :memory:.',
           );
           return openMemoryDb();
         } catch (error) {
@@ -7868,7 +7899,9 @@ export function createBackupManagement({
     });
     try {
       if (file.size <= 0) throw new Error('Tệp backup rỗng hoặc không có dữ liệu.');
-      if (file.size > MAX_KNOWLEDGE_PACK_BYTES) throw new Error('Tệp vượt quá giới hạn 32 MB.');
+      if (file.size > MAX_KNOWLEDGE_PACK_BYTES) {
+        throw new Error(`Tệp vượt quá giới hạn ${MAX_KNOWLEDGE_PACK_BYTES / 1024 / 1024} MiB.`);
+      }
       const backup = parseFullBackup(await file.text());
       const summary = {
         schemaVersion: backup.schemaVersion,
