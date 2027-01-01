@@ -1452,6 +1452,174 @@ describe('LLM worker generation protocol', () => {
     ]);
     expect(scope.messages).toContainEqual({ requestId: 41, type: 'unloaded' });
   });
+
+  it('skips q4f16 on WebGPU adapters without shader-f16 support', async () => {
+    vi.stubGlobal('navigator', {
+      gpu: {
+        requestAdapter: vi.fn().mockResolvedValue({ features: new Set<string>() }),
+      },
+    });
+    transformerMocks.getAvailableDtypes.mockResolvedValue(['q4f16', 'int8']);
+
+    await loadModel();
+
+    expect(transformerMocks.pipeline).toHaveBeenCalledWith(
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({ device: 'webgpu', dtype: 'int8' }),
+    );
+  });
+
+  it('allows cold WebGPU first token compilation past 20s without premature fallback', async () => {
+    vi.useFakeTimers();
+    try {
+      await loadModel();
+      const running = scope.dispatch({ requestId: 50, type: 'generate', prompt: 'cold start' });
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      transformerMocks.streamers[0].callback_function('ready');
+      resolveGeneration?.();
+      await running;
+
+      expect(transformerMocks.pipeline).toHaveBeenCalledTimes(1);
+      expect(transformerMocks.interrupts).toHaveLength(0);
+      expect(terminals(50)).toEqual([
+        expect.objectContaining({
+          requestId: 50,
+          type: 'complete',
+          text: 'ready',
+          device: 'webgpu',
+          dtype: 'q4',
+        }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers from WASM memory access out of bounds by downgrading to one-thread compact mode and then int8', async () => {
+    vi.stubGlobal('navigator', {
+      hardwareConcurrency: 8,
+      gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
+    });
+    vi.stubGlobal('SharedArrayBuffer', globalThis.SharedArrayBuffer || ArrayBuffer);
+    scope.crossOriginIsolated = true;
+    transformerMocks.getAvailableDtypes.mockResolvedValue(['q4', 'int8']);
+
+    const mtDispose = vi.fn().mockResolvedValue(undefined);
+    const mtGenerator = Object.assign(
+      vi.fn().mockRejectedValue(new Error('RuntimeError: memory access out of bounds')),
+      { tokenizer: {}, model: {}, processor: {}, dispose: mtDispose },
+    );
+    const stQ4Dispose = vi.fn().mockResolvedValue(undefined);
+    const stQ4Generator = Object.assign(
+      vi.fn().mockRejectedValue(new Error('RuntimeError: memory access out of bounds')),
+      { tokenizer: {}, model: {}, processor: {}, dispose: stQ4Dispose },
+    );
+    const int8Generator = Object.assign(
+      vi.fn().mockResolvedValue(undefined),
+      { tokenizer: {}, model: {}, dispose: vi.fn().mockResolvedValue(undefined) },
+    );
+
+    transformerMocks.pipeline
+      .mockResolvedValueOnce(mtGenerator)
+      .mockResolvedValueOnce(stQ4Generator)
+      .mockResolvedValueOnce(int8Generator);
+
+    await loadModel();
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
+
+    await scope.dispatch({
+      requestId: 51,
+      type: 'generate',
+      prompt: 'Kiểm tra phục hồi memory access out of bounds',
+    });
+
+    expect(mtDispose).toHaveBeenCalledOnce();
+    expect(stQ4Dispose).toHaveBeenCalledOnce();
+    expect(mtGenerator.tokenizer).toBeNull();
+    expect(mtGenerator.model).toBeNull();
+    expect(mtGenerator.processor).toBeNull();
+    expect(stQ4Generator.tokenizer).toBeNull();
+    expect(stQ4Generator.model).toBeNull();
+    expect(stQ4Generator.processor).toBeNull();
+    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(3);
+    expect(transformerMocks.pipeline).toHaveBeenNthCalledWith(
+      2,
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({ device: 'wasm', dtype: 'q4' }),
+    );
+    expect(transformerMocks.pipeline).toHaveBeenNthCalledWith(
+      3,
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({ device: 'wasm', dtype: 'int8' }),
+    );
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(1);
+    expect(int8Generator).toHaveBeenLastCalledWith(
+      expect.arrayContaining([]),
+      expect.objectContaining({ do_sample: false }),
+    );
+    expect(scope.messages).toContainEqual(expect.objectContaining({
+      requestId: 51,
+      type: 'runtime-changed',
+      device: 'wasm',
+      dtype: 'q4',
+      reason: 'wasm-memory-recovery',
+    }));
+    expect(scope.messages).toContainEqual(expect.objectContaining({
+      requestId: 51,
+      type: 'runtime-changed',
+      device: 'wasm',
+      dtype: 'int8',
+      reason: 'wasm-dtype-fallback',
+    }));
+    expect(terminals(51)).toContainEqual(expect.objectContaining({
+      requestId: 51,
+      type: 'complete',
+      device: 'wasm',
+      dtype: 'int8',
+    }));
+  });
+
+  it('uses warm 25s WebGPU timeout after shader compilation and resets to cold 60s after unload', async () => {
+    vi.useFakeTimers();
+    try {
+      await loadModel();
+
+      // First turn compiles shader (cold 60s): still succeeds at 30s.
+      const coldRun = scope.dispatch({ requestId: 60, type: 'generate', prompt: 'first turn' });
+      await vi.advanceTimersByTimeAsync(30_000);
+      transformerMocks.streamers[0].callback_function('warm');
+      resolveGeneration?.();
+      await coldRun;
+      expect(terminals(60)).toEqual([
+        expect.objectContaining({ requestId: 60, type: 'complete', device: 'webgpu' }),
+      ]);
+
+      // Unload resets hasCompiledWebGpuShader so reloading gets cold 60s again.
+      await scope.dispatch({ requestId: 61, type: 'unload' });
+      await scope.dispatch({ requestId: 62, type: 'load', model: DEFAULT_LLM_MODEL });
+      const reloadedColdRun = scope.dispatch({ requestId: 63, type: 'generate', prompt: 'after reload' });
+      await vi.advanceTimersByTimeAsync(30_000);
+      transformerMocks.streamers[1].callback_function('reloaded');
+      resolveGeneration?.();
+      await reloadedColdRun;
+
+      expect(terminals(63)).toEqual([
+        expect.objectContaining({
+          requestId: 63,
+          type: 'complete',
+          text: 'reloaded',
+          device: 'webgpu',
+        }),
+      ]);
+      expect(transformerMocks.interrupts).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('WASM thread resolution and chat streaming optimization', () => {
@@ -1485,6 +1653,31 @@ describe('WASM thread resolution and chat streaming optimization', () => {
     expect(fakeEnv.env.backends.onnx.wasm.numThreads).toBe(2);
     expect(fakeEnv.env.backends.onnx.wasm.simd).toBe(true);
     expect(fakeEnv.env.backends.onnx.wasm.proxy).toBe(false);
+
+    const unsetPathsEnv: {
+      env: {
+        backends: {
+          onnx: {
+            versions: { web: string };
+            wasm: { wasmPaths?: unknown };
+          };
+        };
+      };
+    } = {
+      env: {
+        backends: {
+          onnx: {
+            versions: { web: '1.31.1' },
+            wasm: {},
+          },
+        },
+      },
+    };
+    configureOnnxWasmPaths(unsetPathsEnv, 'wasm');
+    expect(unsetPathsEnv.env.backends.onnx.wasm.wasmPaths).toEqual({
+      mjs: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.mjs',
+      wasm: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm',
+    });
   });
 
   it('suppresses unrelated knowledge candidates on unknown conversational prompts while preserving matched entries', () => {

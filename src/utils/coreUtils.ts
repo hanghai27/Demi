@@ -1146,8 +1146,8 @@ interface TransformersModuleLike {
       onnx?: {
         wasm?: TransformersOnnxWasmEnv;
         webgpu?: { powerPreference?: unknown };
+        versions?: { web?: string };
       };
-      versions?: { web?: string };
     };
   };
 }
@@ -1194,7 +1194,7 @@ export function configureOnnxWasmPaths(
     return;
   }
   const version = (transformers as TransformersModuleLike | null | undefined)
-    ?.env?.backends?.versions?.web;
+    ?.env?.backends?.onnx?.versions?.web;
   if (version) {
     const prefix = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${version}/dist/`;
     wasmEnv.wasmPaths = {

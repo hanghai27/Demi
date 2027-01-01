@@ -20,7 +20,9 @@ type CatalogModel = (typeof LLM_MODEL_CATALOG)[number];
 
 interface TextGenerationGenerator {
   (...args: unknown[]): Promise<unknown>;
-  tokenizer?: ConstructorParameters<TransformersModule['TextStreamer']>[0];
+  tokenizer?: ConstructorParameters<TransformersModule['TextStreamer']>[0] | null;
+  model?: { dispose?: () => Promise<unknown> } | null;
+  processor?: unknown;
   dispose?: () => Promise<unknown>;
 }
 
@@ -137,8 +139,12 @@ let activeModelId: string | null = null;
 let activeModelRevision: string | null = null;
 let activeDevice: string | null = null;
 let activeDtype: string | null = null;
+let activeWasmThreads = 1;
 let initializedWasmDevice: string | null = null;
 let webgpuFailed = false;
+let hasCompiledWebGpuShader = false;
+const failedWasmDtypes = new Set<string>();
+let inFlightGeneration: Promise<unknown> | null = null;
 let interruptCriteria: InstanceType<TransformersModule['InterruptableStoppingCriteria']> | null = null;
 let generating = false;
 let stopRequested = false;
@@ -188,28 +194,77 @@ function markWebGpuUnavailable(error: unknown, phase: 'nạp mô hình' | 'suy l
   console.warn(`Demi: WebGPU lỗi khi ${phase}; chuyển sang WASM CPU cho phiên hiện tại.`, error);
 }
 
-function isWasmUnalignedAccessError(error: unknown): boolean {
-  return /operation does not support unaligned accesses/i.test(
-    formatErrorMessage(error, String(error ?? '')),
-  );
-}
+type WasmRuntimeErrorKind = 'oom' | 'memory-bounds' | 'unaligned' | 'none';
 
-function isWasmOutOfMemory(error: unknown): boolean {
+function classifyWasmRuntimeError(error: unknown): WasmRuntimeErrorKind {
   const record = error !== null && typeof error === 'object'
     ? error as Record<string, unknown>
     : null;
   const message = formatErrorMessage(error, String(error ?? ''));
-  return record?.code === 6 ||
-    /ERROR_CODE\s*:\s*6|std::bad_alloc|bad_alloc|out of memory/i.test(message);
+  if (/operation does not support unaligned accesses/i.test(message)) {
+    return 'unaligned';
+  }
+  if (
+    record?.code === 6 ||
+    /ERROR_CODE\s*:\s*6|std::bad_alloc|bad_alloc|out of memory|cannot enlarge memory|cannot allocate/i.test(message)
+  ) {
+    return 'oom';
+  }
+  if (
+    /memory access out of bounds|offset is out of bounds|wasm trap|unreachable/i.test(message) ||
+    (error instanceof RangeError && /offset|bound/i.test(message))
+  ) {
+    return 'memory-bounds';
+  }
+  return 'none';
 }
 
-function createMemoryExhaustedError(cause: unknown): Error & { code: string } {
+function createMemoryExhaustedError(cause: unknown, reason: 'oom' | 'memory-bounds' = 'oom'): Error & { code: string } {
+  const detail = reason === 'memory-bounds'
+    ? 'ONNX/WASM gặp lỗi vượt giới hạn bộ nhớ khi suy luận.'
+    : LLM_MEMORY_EXHAUSTED_NOTE;
   const error = new Error(
-    `${LLM_MEMORY_EXHAUSTED_NOTE} Hãy thử lại sau khi giải phóng bộ nhớ trình duyệt.`,
+    `${detail} Hãy thử lại sau khi giải phóng bộ nhớ trình duyệt.`,
     { cause },
   ) as Error & { code: string };
   error.code = LLM_MEMORY_EXHAUSTED_CODE;
   return error;
+}
+
+const IN_FLIGHT_DRAIN_MS = 2_000;
+
+async function waitForInFlightDrain(promise: Promise<unknown> | null, timeoutMs = IN_FLIGHT_DRAIN_MS): Promise<void> {
+  if (!promise) return;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      promise.catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+function releaseGeneratorReferences(target: TextGenerationGenerator | null): void {
+  if (!target) return;
+  try {
+    target.tokenizer = null;
+  } catch {
+    // Ignore non-writable wrapper properties.
+  }
+  try {
+    target.model = null;
+  } catch {
+    // Ignore non-writable wrapper properties.
+  }
+  try {
+    target.processor = null;
+  } catch {
+    // Ignore non-writable wrapper properties.
+  }
 }
 
 function resetLoadedModelState() {
@@ -217,16 +272,29 @@ function resetLoadedModelState() {
   activeModelRevision = null;
   activeDevice = null;
   activeDtype = null;
+  activeWasmThreads = 1;
+  hasCompiledWebGpuShader = false;
 }
 
-async function disposeCurrentGenerator(message: string): Promise<void> {
+async function disposeCurrentGenerator(message: string, drainTimeoutMs = IN_FLIGHT_DRAIN_MS): Promise<void> {
   const currentGenerator = generator;
   generator = null;
-  if (!currentGenerator?.dispose) return;
+  hasCompiledWebGpuShader = false;
+  interruptCriteria?.interrupt();
+  if (inFlightGeneration) {
+    await waitForInFlightDrain(inFlightGeneration, drainTimeoutMs);
+  }
+  if (!currentGenerator) return;
   try {
-    await currentGenerator.dispose();
+    if (typeof currentGenerator.dispose === 'function') {
+      await currentGenerator.dispose();
+    } else if (typeof currentGenerator.model?.dispose === 'function') {
+      await currentGenerator.model.dispose();
+    }
   } catch (error) {
     console.info(`Demi: ${message}`, error);
+  } finally {
+    releaseGeneratorReferences(currentGenerator);
   }
 }
 
@@ -257,7 +325,8 @@ function resolveModelDescriptor(candidate: unknown) {
 }
 
 const WEBGPU_PIPELINE_STALL_MS = 45_000;
-const WEBGPU_FIRST_TOKEN_TIMEOUT_MS = 20_000;
+const WEBGPU_COLD_FIRST_TOKEN_TIMEOUT_MS = 60_000;
+const WEBGPU_WARM_FIRST_TOKEN_TIMEOUT_MS = 25_000;
 const REMOTE_METADATA_TIMEOUT_MS = 12_000;
 
 function withTimeout(promise: Promise<unknown>, timeoutMs: number, message: string) {
@@ -323,12 +392,25 @@ function filterAllowedDtypes(dtypes: readonly string[]): string[] {
   return dtypes.filter((item) => !DISALLOWED_DTYPES.has(item));
 }
 
-function selectWasmDtype(model: CatalogModel, dtypes: readonly string[], notFoundMessage: string) {
+function adapterSupportsShaderF16(adapter: GPUAdapter | null | undefined): boolean {
+  try {
+    return Boolean(adapter?.features?.has?.('shader-f16'));
+  } catch {
+    return false;
+  }
+}
+
+function selectWasmDtype(
+  model: CatalogModel,
+  dtypes: readonly string[],
+  notFoundMessage: string,
+  excludedDtypes: ReadonlySet<string> = failedWasmDtypes,
+) {
   const { quantization, preferredWasmDtypes } = getRuntimePreferences(model);
   if (DISALLOWED_DTYPES.has(quantization)) {
     throw new Error('Không hỗ trợ định dạng không lượng tử hóa fp32: ' + quantization);
   }
-  const allowed = filterAllowedDtypes(dtypes);
+  const allowed = filterAllowedDtypes(dtypes).filter((item) => !excludedDtypes.has(item));
   const dtype = preferredWasmDtypes.find((item) => allowed.includes(item));
   if (!dtype) throw new Error(notFoundMessage);
   return dtype;
@@ -347,7 +429,11 @@ async function chooseRuntime(model: CatalogModel): Promise<RuntimeChoice> {
     : null;
 
   if (adapter && canUseWebGPU) {
-    const webGpuDtype = preferredWebGpuDtypes.find((item) => dtypes.includes(item));
+    const supportsF16 = adapterSupportsShaderF16(adapter);
+    const compatibleWebGpuDtypes = supportsF16
+      ? preferredWebGpuDtypes
+      : preferredWebGpuDtypes.filter((item) => item !== 'q4f16');
+    const webGpuDtype = compatibleWebGpuDtypes.find((item) => dtypes.includes(item));
     if (webGpuDtype) {
       return { device: 'webgpu', dtype: webGpuDtype, reason: 'webgpu-q4', adapter };
     }
@@ -374,7 +460,10 @@ async function chooseRuntime(model: CatalogModel): Promise<RuntimeChoice> {
   };
 }
 
-async function chooseWasmRuntime(model: CatalogModel): Promise<RuntimeChoice> {
+async function chooseWasmRuntime(
+  model: CatalogModel,
+  excludedDtypes: ReadonlySet<string> = failedWasmDtypes,
+): Promise<RuntimeChoice> {
   const { expectedDevices } = getRuntimePreferences(model);
   if (!expectedDevices.includes('wasm')) {
     throw new Error('Model không cho phép chuyển sang WASM khi WebGPU gặp lỗi.');
@@ -385,6 +474,7 @@ async function chooseWasmRuntime(model: CatalogModel): Promise<RuntimeChoice> {
     model,
     dtypes,
     'Model không có định dạng WASM tương thích với cấu hình hiện tại (cần q4, q4f16 hoặc int8).',
+    excludedDtypes,
   );
   return { device: 'wasm', dtype, reason: 'wasm-fallback' };
 }
@@ -445,16 +535,11 @@ async function checkStorage(modelId: string, options: { revision?: string }, cac
 }
 
 async function unload() {
-  if (interruptCriteria) {
-    stopRequested = true;
-    interruptCriteria.interrupt();
-  }
-  interruptCriteria = null;
-  const currentGenerator = generator;
-  generator = null;
+  stopRequested = true;
   try {
-    await currentGenerator?.dispose?.();
+    await disposeCurrentGenerator('không thể giải phóng hoàn toàn pipeline khi unload.', 1_500);
   } finally {
+    interruptCriteria = null;
     resetLoadedModelState();
   }
 }
@@ -508,6 +593,15 @@ async function createPipeline(
   setOnnxWebGpuAdapter(transformers, pipelineOptions.device === 'webgpu' ? adapter : null);
   configureOnnxWasmPaths(transformers, pipelineOptions.device, threadLimit);
   initializedWasmDevice = pipelineOptions.device;
+  if (pipelineOptions.device === 'wasm') {
+    const optimalThreads = resolveOptimalWasmThreads();
+    activeWasmThreads = threadLimit === undefined
+      ? optimalThreads
+      : Math.max(1, Math.min(optimalThreads, Math.floor(threadLimit)));
+  } else {
+    activeWasmThreads = 1;
+    hasCompiledWebGpuShader = false;
+  }
 
   const createOptions: TextGenPipelineOptions = {
     device: pipelineOptions.device as TextGenPipelineOptions['device'],
@@ -680,7 +774,7 @@ async function load(
   });
 }
 
-function getInferenceRuntimeProfile(device: string | null) {
+function getInferenceRuntimeProfile(device: string | null, wasmThreads = activeWasmThreads) {
   if (device === 'webgpu') {
     return {
       maxPairs: 3,
@@ -693,7 +787,7 @@ function getInferenceRuntimeProfile(device: string | null) {
       topK: 24,
     };
   }
-  if (isWasmMultiThreadingSupported()) {
+  if (wasmThreads > 1 && isWasmMultiThreadingSupported()) {
     return {
       maxPairs: 2,
       maxChars: 1400,
@@ -705,7 +799,7 @@ function getInferenceRuntimeProfile(device: string | null) {
       topK: 20,
     };
   }
-  // Khi WASM chạy đơn luồng (!crossOriginIsolated), thu gọn ngữ cảnh và bỏ top-k/softmax trên 262k từ vựng để giảm mạnh độ trễ.
+  // Khi WASM chạy đơn luồng (!crossOriginIsolated hoặc sau phục hồi bộ nhớ), thu gọn ngữ cảnh và dùng greedy decoding để tránh tăng heap và giảm độ trễ.
   return {
     maxPairs: 1,
     maxChars: 900,
@@ -769,7 +863,8 @@ async function generate(requestId: number, payload: UnknownRecord) {
   activeGenerationId = requestId;
   stopRequested = false;
   let webgpuFallbackAttempted = false;
-  let wasmOutOfMemoryRetryAttempted = false;
+  let wasmRecoveryAttempted = false;
+  let wasmDtypeFallbackAttempted = false;
 
   try {
     // A model can only be generated after load(), which initializes this module.
@@ -781,18 +876,22 @@ async function generate(requestId: number, payload: UnknownRecord) {
       TextStreamer,
     } = transformers;
     interruptCriteria = new InterruptableStoppingCriteria();
-    const initialProfile = getInferenceRuntimeProfile(activeDevice);
+    const initialProfile = getInferenceRuntimeProfile(activeDevice, activeWasmThreads);
     let messages = buildAlternatingChatMessages(payload, initialProfile);
     let emittedAnyToken = false;
-    const run = async ({
+
+    const runManagedGeneration = async ({
       firstTokenTimeoutMs = null,
       runtimeProfile = initialProfile,
+      currentMessages = messages,
     }: {
       firstTokenTimeoutMs?: number | null;
       runtimeProfile?: RuntimeProfile;
+      currentMessages?: ReturnType<typeof buildAlternatingChatMessages>;
     } = {}) => {
       let generatedText = '';
       let firstTokenTimer: ReturnType<typeof setTimeout> | null = null;
+      let timedOut = false;
       const clearFirstTokenTimer = () => {
         if (firstTokenTimer !== null) {
           clearTimeout(firstTokenTimer);
@@ -800,36 +899,30 @@ async function generate(requestId: number, payload: UnknownRecord) {
         }
       };
 
-      let onFirstTokenTimeout: (() => void) | null = null;
-      const armFirstTokenTimer = (delayMs: number | null) => {
-        clearFirstTokenTimer();
-        if (!onFirstTokenTimeout) return;
-        firstTokenTimer = setTimeout(onFirstTokenTimeout, delayMs ?? 0);
-      };
-
-      const gen = generator;
+      let gen: TextGenerationGenerator | null = generator;
       if (!gen) throw new Error('LLM generator is not loaded.');
-      const streamer = new TextStreamer(gen.tokenizer as TextStreamerTokenizer, {
-        skip_prompt: true,
-        skip_special_tokens: true,
-        token_callback_function: () => {
-          if (!stopRequested && !emittedAnyToken && onFirstTokenTimeout) {
-            armFirstTokenTimer(firstTokenTimeoutMs);
-          }
+      let streamer: InstanceType<TransformersModule['TextStreamer']> | null = new TextStreamer(
+        gen.tokenizer as TextStreamerTokenizer,
+        {
+          skip_prompt: true,
+          skip_special_tokens: true,
+          callback_function: (chunk) => {
+            if (stopRequested || timedOut || !chunk) return;
+            clearFirstTokenTimer();
+            if (activeDevice === 'webgpu') {
+              hasCompiledWebGpuShader = true;
+            }
+            generatedText += chunk;
+            emittedAnyToken = true;
+            send(requestId, { type: 'token', token: chunk });
+          },
         },
-        callback_function: (chunk) => {
-          if (stopRequested || !chunk) return;
-          clearFirstTokenTimer();
-          generatedText += chunk;
-          emittedAnyToken = true;
-          send(requestId, { type: 'token', token: chunk });
-        },
-      });
+      );
 
       const activeCriteria = interruptCriteria ?? new InterruptableStoppingCriteria();
       interruptCriteria = activeCriteria;
-      const generationPromise = gen(
-        messages,
+      const rawPromise = Promise.resolve(gen(
+        currentMessages,
         buildGenerationOptions(
           payload,
           streamer,
@@ -837,82 +930,163 @@ async function generate(requestId: number, payload: UnknownRecord) {
           StoppingCriteriaList,
           runtimeProfile,
         )
-      );
+      ));
+      // Drop local wrapper references immediately after dispatching so GC can reclaim
+      // old model/tokenizer objects once dispose() runs on downgrade.
+      gen = null;
+      streamer = null;
+      const trackedPromise = rawPromise.finally(() => {
+        if (inFlightGeneration === trackedPromise) {
+          inFlightGeneration = null;
+        }
+      });
+      // Prevent unhandled rejections if a timed-out WebGPU run rejects after fallback begins.
+      trackedPromise.catch(() => {});
+      inFlightGeneration = trackedPromise;
 
       if (firstTokenTimeoutMs && firstTokenTimeoutMs > 0) {
-        const timeoutPromise = new Promise((_, reject) => {
-          onFirstTokenTimeout = () => {
+        let rejectTimeout: ((reason: Error) => void) | null = null;
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          rejectTimeout = reject;
+          firstTokenTimer = setTimeout(() => {
             if (!stopRequested && !emittedAnyToken) {
-              interruptCriteria?.interrupt();
-              reject(new Error('WebGPU không phản hồi token đầu tiên kịp thời.'));
+              timedOut = true;
+              activeCriteria.interrupt();
+              rejectTimeout?.(new Error('WebGPU không phản hồi token đầu tiên kịp thời.'));
             }
-          };
-          armFirstTokenTimer(firstTokenTimeoutMs);
+          }, firstTokenTimeoutMs);
         });
         try {
-          await Promise.race([generationPromise, timeoutPromise]);
+          await Promise.race([trackedPromise, timeoutPromise]);
+          if (activeDevice === 'webgpu' && !timedOut) {
+            hasCompiledWebGpuShader = true;
+          }
+        } catch (error) {
+          if (timedOut) {
+            await waitForInFlightDrain(trackedPromise);
+          }
+          throw error;
         } finally {
-          onFirstTokenTimeout = null;
+          rejectTimeout = null;
           clearFirstTokenTimer();
         }
       } else {
-        await generationPromise;
+        await trackedPromise;
+        if (activeDevice === 'webgpu') {
+          hasCompiledWebGpuShader = true;
+        }
       }
       return generatedText;
     };
-    const runWithWasmMemoryRecovery = async (
+
+    const runWithWasmRecovery = async (
       runtimeProfile: RuntimeProfile,
       firstTokenTimeoutMs: number | null = null,
-    ) => {
+    ): Promise<string> => {
       try {
-        return await run({ runtimeProfile, firstTokenTimeoutMs });
+        return await runManagedGeneration({
+          runtimeProfile,
+          firstTokenTimeoutMs,
+          currentMessages: messages,
+        });
       } catch (error) {
+        const errorKind = classifyWasmRuntimeError(error);
         if (
-          !isWasmOutOfMemory(error) ||
           activeDevice !== 'wasm' ||
-          wasmOutOfMemoryRetryAttempted ||
           stopRequested ||
-          resolveOptimalWasmThreads() <= 1
+          (errorKind !== 'oom' && errorKind !== 'memory-bounds')
         ) {
           throw error;
         }
 
-        wasmOutOfMemoryRetryAttempted = true;
-        if (emittedAnyToken) {
-          emittedAnyToken = false;
-          send(requestId, { type: 'reset' });
+        const model = resolveModelDescriptor(activeModelId);
+        const currentDtype = activeDtype;
+        if (!currentDtype) throw error;
+
+        // Step 1: Downgrade multi-threaded WASM to single-threaded compact mode
+        // to eliminate shared-heap/KV-cache races during dynamic decode.
+        if (!wasmRecoveryAttempted && activeWasmThreads > 1) {
+          wasmRecoveryAttempted = true;
+          if (emittedAnyToken) {
+            emittedAnyToken = false;
+            send(requestId, { type: 'reset' });
+          }
+
+          await disposeCurrentGenerator('không thể giải phóng pipeline WASM trước khi giảm số luồng.');
+
+          generator = await createPipeline(
+            model,
+            { device: 'wasm', dtype: currentDtype, reason: 'wasm-out-of-memory-retry' },
+            requestId,
+            1,
+          );
+          activeDevice = 'wasm';
+          activeDtype = currentDtype;
+          interruptCriteria = new InterruptableStoppingCriteria();
+          const compactProfile = getInferenceRuntimeProfile('wasm', 1);
+          messages = buildAlternatingChatMessages(payload, compactProfile);
+          send(requestId, {
+            type: 'runtime-changed',
+            device: 'wasm',
+            dtype: currentDtype,
+            reason: errorKind === 'memory-bounds' ? 'wasm-memory-recovery' : 'wasm-out-of-memory-retry',
+          });
+          return runWithWasmRecovery(compactProfile);
         }
 
-        await disposeCurrentGenerator('không thể giải phóng pipeline WASM trước khi giảm số luồng.');
+        // Step 2: For memory-bounds traps (e.g. 4-bit block-quantized kernels on WASM),
+        // promote to the next safe quantized dtype (e.g. q4 -> int8) on one thread.
+        if (errorKind === 'memory-bounds' && !wasmDtypeFallbackAttempted) {
+          failedWasmDtypes.add(currentDtype);
+          let fallbackChoice: RuntimeChoice | null = null;
+          try {
+            fallbackChoice = await chooseWasmRuntime(model, failedWasmDtypes);
+          } catch {
+            fallbackChoice = null;
+          }
+          if (fallbackChoice && fallbackChoice.dtype !== currentDtype) {
+            wasmDtypeFallbackAttempted = true;
+            if (emittedAnyToken) {
+              emittedAnyToken = false;
+              send(requestId, { type: 'reset' });
+            }
 
-        const model = resolveModelDescriptor(activeModelId);
-        const dtype = activeDtype;
-        if (!dtype) throw error;
-        generator = await createPipeline(
-          model,
-          { device: 'wasm', dtype, reason: 'wasm-out-of-memory-retry' },
-          requestId,
-          1,
-        );
-        activeDevice = 'wasm';
-        activeDtype = dtype;
-        interruptCriteria = new InterruptableStoppingCriteria();
-        send(requestId, {
-          type: 'runtime-changed',
-          device: 'wasm',
-          dtype,
-          reason: 'wasm-out-of-memory-retry',
-        });
-        return run({ runtimeProfile });
+            await disposeCurrentGenerator('không thể giải phóng pipeline WASM trước khi đổi định dạng an toàn.');
+
+            generator = await createPipeline(
+              model,
+              { device: 'wasm', dtype: fallbackChoice.dtype, reason: 'wasm-dtype-fallback' },
+              requestId,
+              1,
+            );
+            activeDevice = 'wasm';
+            activeDtype = fallbackChoice.dtype;
+            interruptCriteria = new InterruptableStoppingCriteria();
+            const compactProfile = getInferenceRuntimeProfile('wasm', 1);
+            messages = buildAlternatingChatMessages(payload, compactProfile);
+            send(requestId, {
+              type: 'runtime-changed',
+              device: 'wasm',
+              dtype: fallbackChoice.dtype,
+              reason: 'wasm-dtype-fallback',
+            });
+            return runManagedGeneration({
+              runtimeProfile: compactProfile,
+              currentMessages: messages,
+            });
+          }
+        }
+
+        throw error;
       }
     };
 
     let text: string;
     try {
-      text = await runWithWasmMemoryRecovery(
-        initialProfile,
-        activeDevice === 'webgpu' ? WEBGPU_FIRST_TOKEN_TIMEOUT_MS : null,
-      );
+      const webGpuTimeoutMs = activeDevice === 'webgpu'
+        ? (hasCompiledWebGpuShader ? WEBGPU_WARM_FIRST_TOKEN_TIMEOUT_MS : WEBGPU_COLD_FIRST_TOKEN_TIMEOUT_MS)
+        : null;
+      text = await runWithWasmRecovery(initialProfile, webGpuTimeoutMs);
     } catch (gpuError) {
       if (stopRequested) {
         emitCancelled(requestId, activeDevice, activeDtype);
@@ -985,9 +1159,9 @@ async function generate(requestId: number, payload: UnknownRecord) {
         dtype: activeDtype,
         reason: 'webgpu-inference-failed',
       });
-      const fallbackProfile = getInferenceRuntimeProfile(activeDevice);
+      const fallbackProfile = getInferenceRuntimeProfile(activeDevice, activeWasmThreads);
       messages = buildAlternatingChatMessages(payload, fallbackProfile);
-      text = await runWithWasmMemoryRecovery(fallbackProfile);
+      text = await runWithWasmRecovery(fallbackProfile);
     }
 
     send(requestId, {
@@ -1002,12 +1176,13 @@ async function generate(requestId: number, payload: UnknownRecord) {
       emitCancelled(requestId, activeDevice, activeDtype);
       return;
     }
-    if (isWasmOutOfMemory(error)) {
+    const errorKind = classifyWasmRuntimeError(error);
+    if (errorKind === 'oom' || errorKind === 'memory-bounds') {
       await disposeCurrentGenerator('không thể giải phóng pipeline sau lỗi bộ nhớ.');
       resetLoadedModelState();
-      throw createMemoryExhaustedError(error);
+      throw createMemoryExhaustedError(error, errorKind);
     }
-    if (isWasmUnalignedAccessError(error)) {
+    if (errorKind === 'unaligned') {
       await disposeCurrentGenerator('không thể giải phóng pipeline sau lỗi truy cập WASM không căn chỉnh.');
       resetLoadedModelState();
       const runtimeError = new Error(
@@ -1017,7 +1192,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
       runtimeError.code = 'WASM_UNALIGNED_ACCESS';
       throw runtimeError;
     }
-    if (webgpuFallbackAttempted || wasmOutOfMemoryRetryAttempted) {
+    if (webgpuFallbackAttempted || wasmRecoveryAttempted || wasmDtypeFallbackAttempted) {
       await disposeCurrentGenerator('không thể giải phóng pipeline WASM sau lỗi runtime.');
       resetLoadedModelState();
     }
@@ -1068,6 +1243,7 @@ self.addEventListener('message', async (event) => {
         if (activeModelId === modelId && activeModelRevision === model.revision) {
           await unload();
         }
+        failedWasmDtypes.clear();
 
         const dtypes = await getAvailableDtypes(modelId, {
           revision: model.revision,

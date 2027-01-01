@@ -22,7 +22,7 @@ Demi là trợ lý AI chạy hoàn toàn trên trình duyệt (**Local-First / O
 | --- | --- |
 | **Lõi Rust/WASM (`crates/demi-core`)** | Biên dịch tự động qua `scripts/build-wasm.ts` (`wasm-pack` → `public/wasm/demi_wasm_bg.wasm` với `[profile.release]` tối ưu dung lượng), gồm `flat_index.rs` (DEMF v2 + HNSW cosine ANN bằng `hnsw 0.11.0` cho vector 128D và cache pretrained 384D), Hybrid Search + Global BM25 zero-copy, `nlp.rs`, `learning.rs`, `similarity.rs`, `embedding.rs`, `backup_reconcile.rs` (SHA-256 thuần Rust, dấu vân tay chuẩn hóa, đối soát trùng lặp/xuất file ngưỡng `0.78`, xác thực NDJSON streaming) và `storage_ops.rs` (lọc/sắp xếp/phân trang cursor, gộp & chia batch ghi SQLite, checksum chuỗi generation, máy trạng thái generation & restore staging) |
 | **Công cụ đóng gói Rust CLI (`crates/demi-pack`)** | CLI đóng gói tri thức thuần Rust; xác thực tối đa **100.000 bản ghi**, kiểm tra trùng lặp bằng dấu vân tay chuẩn hóa, xuất `.jsonl` theo luồng, đóng gói `.flatbin` nhị phân và ký **SHA-256** |
-| **Tầng TypeScript (Strict, không có JavaScript nguồn)** | React `^19.0.1`, Tailwind CSS `^4.3.3`, điều phối Web Workers (`knowledgeSearch.worker.ts`, `llm.worker.ts`), SQLite OPFS-SAHPool, chạy mô hình Transformers.js và giữ bản dự phòng TypeScript để ứng dụng chạy mượt khi chưa có `public/wasm/demi_wasm_bg.wasm` |
+| **Tầng TypeScript (Strict, không có JavaScript nguồn)** | TypeScript `^7.1.2`, Vite `^8.4.6`, React `^19.0.1`, Tailwind CSS `^4.3.3`, điều phối Web Workers (`knowledgeSearch.worker.ts`, `llm.worker.ts`), SQLite OPFS-SAHPool, chạy mô hình Transformers.js và giữ bản dự phòng TypeScript để ứng dụng chạy mượt khi chưa có `public/wasm/demi_wasm_bg.wasm` |
 | **Đa luồng & Bảo toàn dữ liệu** | `src/coi-serviceworker.ts` (TypeScript strict) được Vite biên dịch bằng `transformWithOxc` ra `dist/coi-serviceworker.js` để bật `SharedArrayBuffer` / WASM threads cùng header `COOP`/`COEP`; sao lưu/khôi phục JSON & NDJSON có **staging**, **SHA-256**, đối soát trùng lặp/xuất file (ngưỡng ngữ nghĩa `SEMANTIC_DUPLICATE_THRESHOLD = 0.78`) và rollback nguyên tử |
 
 Các tệp JSON kiến thức, Knowledge Pack (manifest + JSONL tổng cộng) và Backup JSON được nhập qua UI có giới hạn **128 MiB**. Knowledge Pack chấp nhận tối đa **100.000 bản ghi**; thao tác ghi vẫn chia thành các lô SQLite.
@@ -86,10 +86,10 @@ Các tệp JSON kiến thức, Knowledge Pack (manifest + JSONL tổng cộng) v
 │   ├── utils/                    # coreUtils.ts (chuẩn hóa tiếng Việt, tokenize, đối soát 0.78 + adapter WASM)
 │   ├── coi-serviceworker.ts      # Service Worker COOP/COEP viết bằng TypeScript strict (xuất dist/coi-serviceworker.js)
 │   ├── core.test.ts              # 213 Node/core test, RPC OPFS và WASM parity
-│   └── ui.test.tsx               # 86 UI test (Vitest + Testing Library)
+│   └── ui.test.tsx               # 90 UI test (Vitest + Testing Library)
 ├── benchmark.html                # Trang đo hiệu năng 1M bản ghi trên trình duyệt thật
-├── tsconfig.json                 # TypeScript strict mode
-└── vite.config.ts                # Vite + biên dịch src/coi-serviceworker.ts -> dist/coi-serviceworker.js
+├── tsconfig.json                 # TypeScript 7.1 strict mode (target ES2024, types: node, vite/client)
+└── vite.config.ts                # Vite 8.4 + biên dịch src/coi-serviceworker.ts -> dist/coi-serviceworker.js
 ```
 
 ## Tỷ lệ ngôn ngữ mã nguồn thực tế (không dùng `.gitattributes`)
@@ -108,7 +108,7 @@ Các tệp JSON kiến thức, Knowledge Pack (manifest + JSONL tổng cộng) v
 
 ## Yêu cầu & Cài đặt
 
-- **Node.js `>= 22.12`** và **npm**
+- **Node.js `>= 22.12`**, **npm**, **TypeScript `^7.1.2`** và **Vite `^8.4.6`** (cài qua `devDependencies`)
 - **Rust (`rustc` / `cargo`)**, target `wasm32-unknown-unknown` và **`wasm-pack`** (để biên dịch WASM & chạy `demi-pack`)
 - **Chromium** (tùy chọn, dùng cho benchmark và E2E Playwright)
 
@@ -135,12 +135,12 @@ npm run rust:test   # Unit test Rust workspace (demi-core + demi-pack)
 npm run rust:fmt    # Kiểm tra định dạng Rust
 npm run wasm:build  # Kiểm tra toolchain, biên dịch tăng dần và cập nhật public/wasm/
 npx tsc --noEmit    # Kiểm tra kiểu TypeScript strict
-npm test            # Chạy 213 Node/core test và 86 UI test (Vitest)
+npm test            # Chạy 213 Node/core test và 90 UI test (Vitest)
 NODE_ENV=production npm run build # Build production; kiểm tra không có jsxDEV/đường dẫn workspace
 npm run check       # rust:fmt -> rust:test -> npm test -> typecheck -> clean -> production build
 ```
 
-Tổng suite hiện tại: **49 Rust tests**, **213 Node/core tests** và **86 UI tests** (348 tests).
+Tổng suite hiện tại: **49 Rust tests**, **213 Node/core tests** và **90 UI tests** (352 tests).
 
 CI dùng benchmark hồi quy 10.000 bản ghi; bài stress 1.000.000 bản ghi chạy hàng tuần hoặc qua `workflow_dispatch`, độc lập với deploy-pages.
 
