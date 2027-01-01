@@ -37,7 +37,13 @@ import { areQuestionsEquivalent, canonicalizeValue, computeQueryCoverage, comput
 import { embedTextOffline, embedTextOfflineInto, cosineSimilarity, getOfflineVectorKeys, OFFLINE_EMBEDDING_DIMENSIONS } from './engines/engines.ts';
 import { PRETRAINED_EMBEDDING_DIMENSIONS, cosineQuantizedEmbedding, pretrainedEmbeddingKeys, quantizePretrainedEmbedding } from './engines/engines.ts';
 import { selectTopVectorKeys, tryNormalizeQueryVectorL2 } from './engines/engines.ts';
-import { DEMF_MAGIC, DEMF_VERSION, FlatKnowledgeIndexBuffer } from './infrastructure/workers/knowledgeSearch.worker.ts';
+import {
+  createOpfsRpcRequestEnvelope,
+  createOpfsRpcResponseEnvelope,
+  DEMF_MAGIC,
+  DEMF_VERSION,
+  FlatKnowledgeIndexBuffer,
+} from './infrastructure/workers/knowledgeSearch.worker.ts';
 import { buildAlternatingChatMessages, LLM_FALLBACK_SYSTEM_PROMPT, LLM_SYSTEM_PROMPT, normalizeConversationHistory } from './engines/engines.ts';
 import {
   clearPretrainedEmbeddingIndex,
@@ -99,7 +105,7 @@ type StubSearchClient = Awaited<ReturnType<typeof createKnowledgeSearchClient>>;
 type ReviewStateRecord = { conflicts: Array<Record<string, unknown>>; verifiedData?: unknown; [key: string]: unknown };
 type TestStorageValue = { [index: number]: TestStorageValue; [key: string]: TestStorageValue };
 
-test('holds the OPFS Web Lock until SQLite closes and waits for an existing owner', async () => {
+test('holds the OPFS Web Lock through database close and delays release for Windows', async () => {
   let locked = false;
   let closed = false;
   const db: SqliteDatabase = {
@@ -121,6 +127,7 @@ test('holds the OPFS Web Lock until SQLite closes and waits for an existing owne
     ) => {
       assert.equal(name, 'demi-opfs-sqlite-lock');
       assert.equal(options.mode, 'exclusive');
+      assert.equal(options.ifAvailable, true);
       locked = true;
       try {
         await callback(grantedLock);
@@ -134,13 +141,12 @@ test('holds the OPFS Web Lock until SQLite closes and waits for an existing owne
   assert.equal(opened, db);
   assert.equal(locked, true);
   opened?.close();
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await new Promise<void>((resolve) => setTimeout(resolve, 110));
   assert.equal(locked, false);
+  assert.equal(closed, true);
 
-  let queued = false;
-  let releaseQueuedRequest!: () => void;
-  let openedBeforeLock = false;
-  const queuedLockManager = {
+  let openedWhileBusy = false;
+  const busyLockManager = {
     request: async (
       name: string,
       options: LockOptions,
@@ -148,37 +154,16 @@ test('holds the OPFS Web Lock until SQLite closes and waits for an existing owne
     ) => {
       assert.equal(name, 'demi-opfs-sqlite-lock');
       assert.equal(options.mode, 'exclusive');
-      queued = true;
-      await new Promise<void>((resolve) => {
-        releaseQueuedRequest = resolve;
-      });
-      await callback(grantedLock);
+      assert.equal(options.ifAvailable, true);
+      await callback(null);
     },
   } as Pick<LockManager, 'request'>;
-  let queuedDbClosed = false;
-  const queuedOpen = openSqliteDatabaseWithOpfsLock(async () => {
-    openedBeforeLock = true;
-    return {
-      exec: () => undefined,
-      prepare: () => {
-        throw new Error('Unexpected statement in queued lock test.');
-      },
-      close: () => {
-        queuedDbClosed = true;
-      },
-      isOpen: () => !queuedDbClosed,
-    };
-  }, queuedLockManager);
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(queued, true);
-  assert.equal(openedBeforeLock, false);
-  releaseQueuedRequest();
-  const queuedDb = await queuedOpen;
-  assert.ok(queuedDb);
-  assert.equal(openedBeforeLock, true);
-  queuedDb.close();
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(queuedDbClosed, true);
+  const busyResult = await openSqliteDatabaseWithOpfsLock(async () => {
+    openedWhileBusy = true;
+    return db;
+  }, busyLockManager);
+  assert.equal(busyResult, null);
+  assert.equal(openedWhileBusy, false);
 
   let openedWithoutLockApi = false;
   const unsupportedLockResult = await openSqliteDatabaseWithOpfsLock(async () => {
@@ -189,38 +174,92 @@ test('holds the OPFS Web Lock until SQLite closes and waits for an existing owne
   assert.equal(openedWithoutLockApi, false);
 });
 
-test('aborts an OPFS Web Lock request after 800ms and returns for the memory fallback', async () => {
+test('does not wait or open SQLite when another tab owns the OPFS lock', async () => {
   let openAttempted = false;
-  let requestAborted = false;
   const lockManager = {
     request: async (
       _name: string,
       options: LockOptions,
-      _callback: (lock: Lock | null) => Promise<void>,
+      callback: (lock: Lock | null) => Promise<void>,
     ) => {
-      const { signal } = options;
-      assert.ok(signal);
-      return new Promise<void>((_resolve, reject) => {
-        signal.addEventListener('abort', () => {
-          requestAborted = true;
-          reject(signal.reason);
-        }, { once: true });
-      });
+      assert.equal(options.ifAvailable, true);
+      await callback(null);
     },
   } as Pick<LockManager, 'request'>;
 
-  // Node 22 may unref the timer behind AbortSignal.timeout(), so keep the test
-  // process alive until the lock request's 800 ms abort has been observed.
-  const keepAlive = new Promise<void>((resolve) => setTimeout(resolve, 900));
   const opened = await openSqliteDatabaseWithOpfsLock(async () => {
     openAttempted = true;
     throw new Error('The database must not open without the OPFS lock.');
   }, lockManager);
-  await keepAlive;
 
   assert.equal(opened, null);
-  assert.equal(requestAborted, true);
   assert.equal(openAttempted, false);
+});
+
+test('routes OPFS follower worker RPC requests and stream responses through the leader channel', async () => {
+  const worker = await readFile(
+    new URL('./infrastructure/workers/knowledgeSearch.worker.ts', import.meta.url),
+    'utf8',
+  );
+  const store = await readFile(
+    new URL('./infrastructure/knowledgeStore.ts', import.meta.url),
+    'utf8',
+  );
+
+  assert.match(worker, /new BroadcastChannel\(OPFS_RPC_CHANNEL_NAME\)/);
+  assert.match(worker, /kind: 'rpc-request'/);
+  assert.match(worker, /kind: 'rpc-response'/);
+  assert.match(worker, /remoteRequestRoutes/);
+  assert.match(worker, /remoteStreamRoutes/);
+  assert.match(worker, /role === 'follower'[\s\S]*?sendRemoteRequest\(incoming\)/);
+  assert.match(worker, /resetUnavailableSqliteKnowledgeDb/);
+  assert.match(worker, /OPFS_LEADER_CHANGED/);
+  assert.doesNotMatch(worker + store, /release-opfs|sqliteOpfsRelinquished/);
+});
+
+test('exchanges correlated follower RPC messages over BroadcastChannel', async () => {
+  const channelName = `demi-opfs-rpc-test-${Date.now()}-${Math.random()}`;
+  const leader = new BroadcastChannel(channelName);
+  const follower = new BroadcastChannel(channelName);
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value);
+
+  const response = new Promise<Record<string, unknown>>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('BroadcastChannel RPC timed out.')), 1_000);
+    follower.onmessage = (event: MessageEvent<unknown>) => {
+      if (!isRecord(event.data)) return;
+      clearTimeout(timeout);
+      resolve(event.data);
+    };
+    leader.onmessage = (event: MessageEvent<unknown>) => {
+      if (!isRecord(event.data) || typeof event.data.from !== 'string' ||
+        typeof event.data.rpcId !== 'number') return;
+      leader.postMessage(createOpfsRpcResponseEnvelope(
+        'leader',
+        event.data.from,
+        event.data.rpcId,
+        { requestId: 12, result: { ready: true } },
+      ));
+    };
+  });
+
+  try {
+    follower.postMessage(createOpfsRpcRequestEnvelope(
+      'follower',
+      1,
+      { type: 'db-invoke', requestId: 12, fn: 'getKnowledgeRecords' },
+    ));
+    assert.deepEqual(await response, {
+      kind: 'rpc-response',
+      from: 'leader',
+      to: 'follower',
+      rpcId: 1,
+      message: { requestId: 12, result: { ready: true } },
+    });
+  } finally {
+    leader.close();
+    follower.close();
+  }
 });
 
 function createStubSearchClient() {
@@ -2976,7 +3015,7 @@ test('rejects worker errors and terminates the worker after a request timeout', 
   const timeoutWorker = getLastWorker();
   await assert.rejects(timeoutRequest, /vượt quá thời gian chờ 5 ms/);
   assert.equal(timeoutWorker.messages.at(-1)?.type, 'terminate');
-  await new Promise<void>((resolve) => setTimeout(resolve, 120));
+  await new Promise<void>((resolve) => setTimeout(resolve, 170));
   assert.equal(timeoutWorker.terminated, true);
 });
 
@@ -2995,7 +3034,7 @@ test('aborting one operation terminates the worker and rejects all pending reque
   await assert.rejects(cancelledRequest, { name: 'AbortError' });
   await assert.rejects(concurrentRequest, /đã dừng do một yêu cầu bị hủy/);
   assert.equal(worker.messages.at(-1)?.type, 'terminate');
-  await new Promise<void>((resolve) => setTimeout(resolve, 120));
+  await new Promise<void>((resolve) => setTimeout(resolve, 170));
   assert.equal(worker.terminated, true);
 });
 });

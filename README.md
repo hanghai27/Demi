@@ -32,7 +32,7 @@ Các tệp JSON kiến thức, Knowledge Pack (manifest + JSONL tổng cộng) v
 ## Mô hình AI & Tìm kiếm lai (Rust/WASM)
 
 1. **Embedding Model:** `onnx-community/granite-embedding-97m-multilingual-r2-ONNX` (**Granite Multilingual R2**, `q8`, 384 chiều) kết hợp embedding ngoại tuyến 128 chiều tính trực tiếp trong Rust (`embed_text_offline`).
-2. **Chat LLM:** `onnx-community/gemma-3-270m-it-ONNX` (**Gemma 3 270M Instruct**), chạy độc lập trong `llm.worker.ts`, tự chọn `q4` (WebGPU) hoặc `q4`/`int8` (WASM); mọi lỗi suy luận WebGPU, trừ `AbortError`, giải phóng pipeline và tự chuyển/rerun trên WASM đa luồng (tối đa 2 luồng). Ép luân phiên chặt chẽ `user`/`assistant`, streaming an toàn UTF-16 và tự giải phóng sau 5 phút rảnh (`LLM_IDLE_UNLOAD_MS`).
+2. **Chat LLM:** `onnx-community/gemma-3-270m-it-ONNX` (**Gemma 3 270M Instruct**), chạy độc lập trong `llm.worker.ts`, ưu tiên `q4` rồi `int8` trên WASM (không dùng `fp32`). Mọi lỗi suy luận WebGPU, trừ `AbortError`, giải phóng pipeline và tự chuyển/rerun trên WASM đa luồng (tối đa 2 luồng); nếu WASM gặp `std::bad_alloc`, giải phóng pipeline và thử lại một lần với 1 luồng. WASM tắt CPU memory arena và memory pattern để giảm đỉnh RAM. Ép luân phiên chặt chẽ `user`/`assistant`, streaming an toàn UTF-16 và tự giải phóng sau 5 phút rảnh (`LLM_IDLE_UNLOAD_MS`).
 3. **Hybrid Search 2 giai đoạn trong Rust (`DemiFlatIndex::search_top_k_text`):**
    - **Giai đoạn 1 (Recall pool):** HNSW cosine ANN tìm ứng viên trên vector L2-normalized và exact cosine rescoring trên ma trận DEMF; kết hợp chỉ mục mã hiệu `identifier_index` (như `Điều 15`, `12/2024/NĐ-CP`) và chỉ mục từ khóa bỏ dấu tiếng Việt `folded_token_index` (Top-40 theo trọng số IDF). Cập nhật dùng tombstone/revision để loại kết quả cũ; `compact()` dựng lại đồ thị HNSW chỉ từ slot còn sống.
    - **Giai đoạn 2 (Global BM25 Rerank + Trọng số động):** Giải mã UTF-8 duy nhất cho tập ứng viên giai đoạn 1, chấm **Global BM25** (`k1 = 1.2`, `b = 0.75`, bão hòa `k = 1.5`), thưởng cụm từ chính xác / mã hiệu, hỗ trợ chấm điểm thuần từ khóa khi chưa có vector và tự động đổi trọng số:
@@ -43,7 +43,7 @@ Các tệp JSON kiến thức, Knowledge Pack (manifest + JSONL tổng cộng) v
 
 ## Cơ sở dữ liệu SQLite & DEMF v2
 
-- **Lưu trữ bền vững (Schema v14):** Một tệp `demi-knowledge.sqlite3` trên **OPFS (`opfs-sahpool` VFS)**, có Web Lock chờ tối đa **800 ms** trước khi fallback sang **`:memory:`**. Mọi tác vụ ghi chạy trong `BEGIN IMMEDIATE` với hàng rào ghi liên tab qua `BroadcastChannel('demi-generation')`.
+- **Lưu trữ bền vững (Schema v14):** Một tệp `demi-knowledge.sqlite3` trên **OPFS (`opfs-sahpool` VFS)**. Web Lock `ifAvailable` bầu một worker làm Leader; các worker Follower không cài VFS mà chuyển tiếp lệnh đọc/ghi/tìm kiếm và stream qua `BroadcastChannel('demi-opfs-rpc')`. Khi Leader đóng hoặc tải lại, worker Follower tự tranh quyền sau khi khóa được nhả; Leader giữ khóa thêm 100 ms sau khi đóng DB để Windows giải phóng tay cầm tệp. Chỉ dùng `:memory:` khi OPFS hoặc Web Locks không khả dụng, không phải khi khóa đang bận. Mọi tác vụ ghi chạy trong `BEGIN IMMEDIATE` và đồng bộ generation qua `BroadcastChannel('demi-generation')`.
 - **Chỉ mục phẳng DEMF v2 (`DemiFlatIndex` trong Rust linear memory):**
   - Chứa `meta_table` (`u32`, stride 12), `vector_matrix` (`f32`), `utf8_blob` (`u8`), `df_map`, `folded_df_map`, `folded_token_index` và `identifier_index`.
   - Cung cấp con trỏ truy cập **zero-copy** (`meta_table_ptr/len`, `utf8_blob_ptr/len`, `vector_matrix_ptr/len`) để phía TypeScript dựng TypedArray view trực tiếp trên `WebAssembly.Memory.buffer`.
@@ -85,8 +85,8 @@ Các tệp JSON kiến thức, Knowledge Pack (manifest + JSONL tổng cộng) v
 │   ├── infrastructure/           # knowledgeStore.ts (SQLite OPFS, backup/restore gọi WASM) & workers (Search + LLM)
 │   ├── utils/                    # coreUtils.ts (chuẩn hóa tiếng Việt, tokenize, đối soát 0.78 + adapter WASM)
 │   ├── coi-serviceworker.ts      # Service Worker COOP/COEP viết bằng TypeScript strict (xuất dist/coi-serviceworker.js)
-│   ├── core.test.ts              # 211 Node/core test và WASM parity
-│   └── ui.test.tsx               # 85 UI test (Vitest + Testing Library)
+│   ├── core.test.ts              # 213 Node/core test, RPC OPFS và WASM parity
+│   └── ui.test.tsx               # 86 UI test (Vitest + Testing Library)
 ├── benchmark.html                # Trang đo hiệu năng 1M bản ghi trên trình duyệt thật
 ├── tsconfig.json                 # TypeScript strict mode
 └── vite.config.ts                # Vite + biên dịch src/coi-serviceworker.ts -> dist/coi-serviceworker.js

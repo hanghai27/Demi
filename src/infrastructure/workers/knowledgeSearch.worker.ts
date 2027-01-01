@@ -6,6 +6,7 @@ import {
   extractDocumentIdentifiers,
   foldVietnameseText,
   formatErrorMessage,
+  type KnowledgeExportReport,
   mergeHybridRankedCandidates,
   sliceTextHeadSafe,
   tokenizeDemfText,
@@ -2208,7 +2209,7 @@ type RpcCallbackFactory = (index: number) => (...callbackArgs: unknown[]) => voi
 
 function makeRpcCallbackFactory(channelId: number, useStreamId: boolean, channel: unknown): RpcCallbackFactory {
   return (index: number) => (...callbackArgs: unknown[]) => {
-    self.postMessage(
+    postWorkerMessage(
       useStreamId
         ? { streamId: channelId, cb: index, data: callbackArgs[0], channel }
         : { requestId: channelId, cb: index, data: callbackArgs[0], channel },
@@ -2271,9 +2272,9 @@ async function handleDbInvoke(message: UnknownRecord) {
       result = await callable(...preparedArgs);
       await syncWorkerFlatIndexAfterMutation(fn, preparedArgs, result);
     }
-    self.postMessage({ requestId, channel: message.channel, result });
+    postWorkerMessage({ requestId, channel: message.channel, result });
   } catch (error) {
-    self.postMessage({ requestId, channel: message.channel, error: serializeRpcError(error) });
+    postWorkerMessage({ requestId, channel: message.channel, error: serializeRpcError(error) });
   }
 }
 
@@ -2293,9 +2294,9 @@ async function handleDbStreamOpen(message: UnknownRecord) {
       throw new TypeError(`Thao tác ${fn} không trả về ReadableStream.`);
     }
     rpcStreamReaders.set(streamId, result.getReader());
-    self.postMessage({ streamId, channel: message.channel, ready: true });
+    postWorkerMessage({ streamId, channel: message.channel, ready: true });
   } catch (error) {
-    self.postMessage({ streamId, channel: message.channel, error: serializeRpcError(error) });
+    postWorkerMessage({ streamId, channel: message.channel, error: serializeRpcError(error) });
   }
 }
 
@@ -2303,20 +2304,20 @@ async function handleDbStreamNext(message: UnknownRecord) {
   const streamId = message.streamId as number;
   const reader = rpcStreamReaders.get(streamId);
   if (!reader) {
-    self.postMessage({ streamId, channel: message.channel, error: { name: 'Error', message: `Luồng ${streamId} không tồn tại.` } });
+    postWorkerMessage({ streamId, channel: message.channel, error: { name: 'Error', message: `Luồng ${streamId} không tồn tại.` } });
     return;
   }
   try {
     const { done, value } = await reader.read();
     if (done) {
       rpcStreamReaders.delete(streamId);
-      self.postMessage({ streamId, channel: message.channel, done: true });
+      postWorkerMessage({ streamId, channel: message.channel, done: true });
     } else {
-      self.postMessage({ streamId, channel: message.channel, chunk: value });
+      postWorkerMessage({ streamId, channel: message.channel, chunk: value });
     }
   } catch (error) {
     rpcStreamReaders.delete(streamId);
-    self.postMessage({ streamId, channel: message.channel, error: serializeRpcError(error) });
+    postWorkerMessage({ streamId, channel: message.channel, error: serializeRpcError(error) });
   }
 }
 
@@ -2348,6 +2349,356 @@ async function handleDbRequest(message: UnknownRecord) {
   }
 }
 
+type WorkerRpcRole = 'unknown' | 'leader' | 'follower' | 'standalone';
+
+interface RemoteRpcRoute {
+  clientId: string;
+  rpcId: number | null;
+  sourceId: number;
+  sourceType: 'request' | 'stream';
+  channel: unknown;
+}
+
+interface PendingRemoteRpc {
+  message: UnknownRecord;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const OPFS_RPC_CHANNEL_NAME = 'demi-opfs-rpc';
+const OPFS_RPC_TIMEOUT_MS = 30_000;
+const OPFS_PROMOTION_INTERVAL_MS = 1_000;
+const OPFS_WORKER_ID = `${Date.now()}-${Math.random()}`;
+let opfsRpcChannel: BroadcastChannel | null = null;
+let opfsRpcRole: WorkerRpcRole = 'unknown';
+let opfsRpcRolePromise: Promise<WorkerRpcRole> | null = null;
+let opfsPromotionTimer: ReturnType<typeof setInterval> | null = null;
+let opfsPromotionPromise: Promise<void> | null = null;
+let nextRemoteRpcId = 0;
+let nextInternalRequestId = Number.MAX_SAFE_INTEGER - 1;
+const remoteRequestRoutes = new Map<number, RemoteRpcRoute>();
+const remoteStreamRoutes = new Map<number, RemoteRpcRoute>();
+const remoteStreamIds = new Map<string, number>();
+const pendingRemoteRpcs = new Map<number, PendingRemoteRpc>();
+
+function isRecord(value: unknown): value is UnknownRecord {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function createRemoteStreamKey(clientId: string, streamId: number): string {
+  return `${clientId}:${streamId}`;
+}
+
+export function createOpfsRpcRequestEnvelope(
+  from: string,
+  rpcId: number,
+  message: UnknownRecord,
+): UnknownRecord {
+  return { kind: 'rpc-request', from, rpcId, message };
+}
+
+export function createOpfsRpcResponseEnvelope(
+  from: string,
+  to: string,
+  rpcId: number,
+  message: UnknownRecord,
+): UnknownRecord {
+  return { kind: 'rpc-response', from, to, rpcId, message };
+}
+
+function postRpcResponse(route: RemoteRpcRoute, message: UnknownRecord): void {
+  if (route.rpcId === null) return;
+  const forwardedMessage = {
+    ...message,
+    channel: route.channel,
+    ...(route.sourceType === 'request'
+      ? { requestId: route.sourceId }
+      : { streamId: route.sourceId }),
+  };
+  try {
+    opfsRpcChannel?.postMessage(
+      createOpfsRpcResponseEnvelope(OPFS_WORKER_ID, route.clientId, route.rpcId, forwardedMessage),
+    );
+  } catch (error) {
+    console.error('Demi: không thể gửi phản hồi RPC OPFS.', error);
+  }
+}
+
+function isFinalWorkerResponse(message: UnknownRecord): boolean {
+  if (typeof message.cb === 'number' || 'progress' in message) return false;
+  return 'result' in message || 'error' in message ||
+    message.ready === true || message.done === true || 'chunk' in message;
+}
+
+function postWorkerMessage(message: UnknownRecord): void {
+  const requestId = typeof message.requestId === 'number' ? message.requestId : null;
+  const streamId = typeof message.streamId === 'number' ? message.streamId : null;
+  const requestRoute = requestId === null ? undefined : remoteRequestRoutes.get(requestId);
+  const streamRoute = requestRoute || streamId === null
+    ? undefined
+    : remoteStreamRoutes.get(streamId);
+  const route = requestRoute ?? streamRoute;
+  if (!route) {
+    self.postMessage(message);
+    return;
+  }
+  if (!opfsRpcChannel) {
+    console.info('Demi: không thể gửi phản hồi RPC vì BroadcastChannel đã đóng.');
+    return;
+  }
+
+  postRpcResponse(route, message);
+  if (requestRoute && requestId !== null && isFinalWorkerResponse(message)) {
+    remoteRequestRoutes.delete(requestId);
+  } else if (streamRoute && message.ready === true) {
+    streamRoute.rpcId = null;
+  } else if (streamRoute && (message.done === true || message.error !== undefined)) {
+    if (streamId !== null) remoteStreamRoutes.delete(streamId);
+    remoteStreamIds.delete(createRemoteStreamKey(route.clientId, route.sourceId));
+  } else if (streamRoute && 'chunk' in message) {
+    streamRoute.rpcId = null;
+  }
+}
+
+function sendFollowerError(message: UnknownRecord, error: unknown): void {
+  const requestId = typeof message.requestId === 'number' ? message.requestId : null;
+  const streamId = typeof message.streamId === 'number' ? message.streamId : null;
+  const serialized = typeof message.type === 'string' && message.type.startsWith('db-')
+    ? serializeRpcError(error)
+    : formatErrorMessage(error, 'Không thể xử lý yêu cầu kho kiến thức.');
+  if (requestId !== null) {
+    self.postMessage({ requestId, channel: message.channel, error: serialized });
+  } else if (streamId !== null) {
+    self.postMessage({ streamId, channel: message.channel, error: serialized });
+  }
+}
+
+function rejectPendingRemoteRpcs(error: Error): void {
+  for (const [rpcId, pending] of pendingRemoteRpcs) {
+    clearTimeout(pending.timer);
+    pendingRemoteRpcs.delete(rpcId);
+    sendFollowerError(pending.message, error);
+  }
+}
+
+function clearOpfsPromotionTimer(): void {
+  if (opfsPromotionTimer !== null) {
+    clearInterval(opfsPromotionTimer);
+    opfsPromotionTimer = null;
+  }
+}
+
+function becomeOpfsLeader(): void {
+  opfsRpcRole = 'leader';
+  opfsRpcRolePromise = Promise.resolve('leader');
+  clearOpfsPromotionTimer();
+  rejectPendingRemoteRpcs(
+    Object.assign(new Error('Leader OPFS trước đó đã đóng; lệnh đang thực hiện không được gửi lại để tránh ghi trùng.'), {
+      code: 'OPFS_LEADER_CHANGED',
+    }),
+  );
+}
+
+async function attemptOpfsPromotion(): Promise<void> {
+  if (opfsRpcRole !== 'follower' || opfsPromotionPromise) return;
+  opfsPromotionPromise = (async () => {
+    knowledgeStoreModule.resetUnavailableSqliteKnowledgeDb();
+    await knowledgeStoreModule.initSqliteKnowledgeDb();
+    const mode = knowledgeStoreModule.getSqliteKnowledgeStorageMode();
+    if (mode === 'opfs') {
+      becomeOpfsLeader();
+    } else if (mode !== 'follower') {
+      opfsRpcRole = 'standalone';
+      opfsRpcRolePromise = Promise.resolve('standalone');
+      clearOpfsPromotionTimer();
+      rejectPendingRemoteRpcs(
+        new Error('Không thể khôi phục Leader OPFS; kết nối đang thực hiện đã bị gián đoạn.'),
+      );
+    }
+  })().finally(() => {
+    opfsPromotionPromise = null;
+  });
+  await opfsPromotionPromise;
+}
+
+function handleFollowerRpcResponse(message: UnknownRecord): void {
+  const rpcId = typeof message.rpcId === 'number' ? message.rpcId : null;
+  const payload = isRecord(message.message) ? message.message : null;
+  if (rpcId === null || !payload) return;
+  const pending = pendingRemoteRpcs.get(rpcId);
+  if (!pending) return;
+  self.postMessage(payload);
+  if (isFinalWorkerResponse(payload)) {
+    clearTimeout(pending.timer);
+    pendingRemoteRpcs.delete(rpcId);
+  }
+}
+
+function sendRemoteRequest(message: UnknownRecord): void {
+  const channel = opfsRpcChannel;
+  if (!channel) {
+    sendFollowerError(message, new Error('BroadcastChannel không khả dụng cho RPC kho OPFS.'));
+    return;
+  }
+  const rpcId = ++nextRemoteRpcId;
+  if (message.type !== 'db-stream-cancel') {
+    const timer = setTimeout(() => {
+      const pending = pendingRemoteRpcs.get(rpcId);
+      if (!pending) return;
+      pendingRemoteRpcs.delete(rpcId);
+      sendFollowerError(
+        pending.message,
+        Object.assign(new Error('Leader OPFS không phản hồi; trạng thái lệnh có thể chưa được xác nhận.'), {
+          code: 'OPFS_RPC_TIMEOUT',
+        }),
+      );
+      void attemptOpfsPromotion();
+    }, OPFS_RPC_TIMEOUT_MS);
+    pendingRemoteRpcs.set(rpcId, { message, timer });
+  }
+  try {
+    channel.postMessage(createOpfsRpcRequestEnvelope(OPFS_WORKER_ID, rpcId, message));
+  } catch (error) {
+    const pending = pendingRemoteRpcs.get(rpcId);
+    if (pending) clearTimeout(pending.timer);
+    pendingRemoteRpcs.delete(rpcId);
+    sendFollowerError(message, error);
+  }
+}
+
+async function handleRemoteRpcRequest(envelope: UnknownRecord): Promise<void> {
+  const clientId = typeof envelope.from === 'string' ? envelope.from : '';
+  const rpcId = typeof envelope.rpcId === 'number' ? envelope.rpcId : null;
+  const rawMessage = isRecord(envelope.message) ? envelope.message : null;
+  if (!clientId || rpcId === null || !rawMessage || opfsRpcRole !== 'leader') return;
+
+  const forwardedMessage = { ...rawMessage };
+  const requestId = typeof rawMessage.requestId === 'number' ? rawMessage.requestId : null;
+  let route: RemoteRpcRoute | null = null;
+  if (requestId !== null) {
+    const internalRequestId = nextInternalRequestId--;
+    route = {
+      clientId,
+      rpcId,
+      sourceId: requestId,
+      sourceType: 'request',
+      channel: rawMessage.channel,
+    };
+    remoteRequestRoutes.set(internalRequestId, route);
+    forwardedMessage.requestId = internalRequestId;
+  }
+
+  const streamId = typeof rawMessage.streamId === 'number' ? rawMessage.streamId : null;
+  if (streamId !== null) {
+    const key = createRemoteStreamKey(clientId, streamId);
+    let internalStreamId = remoteStreamIds.get(key);
+    if (rawMessage.type === 'db-stream-open') {
+      internalStreamId = nextInternalRequestId--;
+      route = {
+        clientId,
+        rpcId,
+        sourceId: streamId,
+        sourceType: 'stream',
+        channel: rawMessage.channel,
+      };
+      remoteStreamIds.set(key, internalStreamId);
+      remoteStreamRoutes.set(internalStreamId, route);
+    } else if (internalStreamId !== undefined) {
+      route = remoteStreamRoutes.get(internalStreamId) ?? null;
+      if (route) route.rpcId = rpcId;
+    } else if (rawMessage.type !== 'db-stream-cancel') {
+      postRpcResponse(
+        {
+          clientId,
+          rpcId,
+          sourceId: streamId,
+          sourceType: 'stream',
+          channel: rawMessage.channel,
+        },
+        {
+          streamId,
+          channel: rawMessage.channel,
+          error: serializeRpcError(new Error(`Luồng ${streamId} không còn tồn tại trên Leader OPFS.`)),
+        },
+      );
+      return;
+    }
+    if (internalStreamId !== undefined) forwardedMessage.streamId = internalStreamId;
+  }
+
+  if (requestId === null && streamId === null) return;
+  await dispatchKnowledgeWorkerMessage(forwardedMessage);
+  if (rawMessage.type === 'db-stream-cancel' && streamId !== null) {
+    const key = createRemoteStreamKey(clientId, streamId);
+    const internalStreamId = remoteStreamIds.get(key);
+    if (internalStreamId !== undefined) {
+      remoteStreamIds.delete(key);
+      remoteStreamRoutes.delete(internalStreamId);
+    }
+  }
+}
+
+function ensureOpfsRpcChannel(): BroadcastChannel | null {
+  if (opfsRpcChannel) return opfsRpcChannel;
+  if (typeof BroadcastChannel === 'undefined') return null;
+  try {
+    const channel = new BroadcastChannel(OPFS_RPC_CHANNEL_NAME);
+    channel.onmessage = (event: MessageEvent<unknown>) => {
+      if (!isRecord(event.data) || typeof event.data.kind !== 'string') return;
+      const message = event.data;
+      if (message.kind === 'rpc-request') {
+        void ensureOpfsRpcRole()
+          .then((role) => role === 'leader' ? handleRemoteRpcRequest(message) : undefined)
+          .catch((error: unknown) => {
+            console.error('Demi: RPC từ Follower không xử lý được.', error);
+          });
+      } else if (message.kind === 'rpc-response' && message.to === OPFS_WORKER_ID) {
+        handleFollowerRpcResponse(message);
+      }
+    };
+    (channel as BroadcastChannel & { unref?: () => void }).unref?.();
+    opfsRpcChannel = channel;
+    return channel;
+  } catch (error) {
+    console.info('Demi: không thể mở BroadcastChannel RPC OPFS.', error);
+    return null;
+  }
+}
+
+async function initializeOpfsRpcRole(): Promise<WorkerRpcRole> {
+  const channel = ensureOpfsRpcChannel();
+  await knowledgeStoreModule.initSqliteKnowledgeDb();
+  const mode = knowledgeStoreModule.getSqliteKnowledgeStorageMode();
+  if (mode === 'follower') {
+    if (!channel) {
+      throw new Error('OPFS đang được tab khác sử dụng nhưng BroadcastChannel không khả dụng.');
+    }
+    opfsRpcRole = 'follower';
+    opfsPromotionTimer = setInterval(() => {
+      void attemptOpfsPromotion().catch((error: unknown) => {
+        console.info('Demi: thử lên Leader OPFS thất bại.', error);
+      });
+    }, OPFS_PROMOTION_INTERVAL_MS);
+  } else if (mode === 'opfs' && channel) {
+    becomeOpfsLeader();
+  } else {
+    opfsRpcRole = 'standalone';
+  }
+  return opfsRpcRole;
+}
+
+function ensureOpfsRpcRole(): Promise<WorkerRpcRole> {
+  opfsRpcRolePromise ??= initializeOpfsRpcRole();
+  return opfsRpcRolePromise;
+}
+
+function shutdownOpfsRpc(): void {
+  clearOpfsPromotionTimer();
+  for (const pending of pendingRemoteRpcs.values()) clearTimeout(pending.timer);
+  pendingRemoteRpcs.clear();
+  opfsRpcChannel?.close();
+  opfsRpcChannel = null;
+}
+
 const SUPPORTED_WORKER_TYPES = new Set([
   'search',
   'install-pack',
@@ -2360,52 +2711,59 @@ const SUPPORTED_WORKER_TYPES = new Set([
   'compact-flat-index',
 ]);
 
-if (isDedicatedWorkerEnv) {
-  self.addEventListener('beforeunload', () => {
-    void closeSqliteKnowledgeDb().catch((error: unknown) => {
-      console.info('Demi: không thể đóng SQLite trước khi worker thoát.', error);
-    });
-  });
-  self.addEventListener('message', async (event) => {
-    const incoming = event.data || {};
-    if (incoming.type === 'terminate') {
-      try {
-        for (const reader of rpcStreamReaders.values()) {
-          await reader.cancel();
-        }
-        rpcStreamReaders.clear();
-        workerFlatIndex.clear();
-        await closeSqliteKnowledgeDb();
-      } catch (error) {
-        console.info('Demi: lỗi khi đóng kho SQLite của worker.', error);
-      } finally {
-        self.close();
-      }
-      return;
-    }
+function isUnknownRecordArray(value: unknown): value is UnknownRecord[] {
+  return Array.isArray(value) && value.every(isRecord);
+}
 
+function isKnowledgeExportReport(value: unknown): value is KnowledgeExportReport {
+  if (!isRecord(value) || !isRecord(value.data) || !isUnknownRecordArray(value.data.qaData) ||
+    !isUnknownRecordArray(value.conflicts) || !isUnknownRecordArray(value.duplicates) ||
+    !isUnknownRecordArray(value.resolutions) || !isRecord(value.stats)) {
+    return false;
+  }
+  const stats = value.stats;
+  return value.data.qaData.every((record) =>
+    typeof record.id === 'string' &&
+    typeof record.answer === 'string' &&
+    Array.isArray(record.keywords) &&
+    record.keywords.every((keyword) => typeof keyword === 'string'),
+  ) && value.resolutions.every((resolution) =>
+    typeof resolution.action === 'string' &&
+    typeof resolution.recordId === 'string' &&
+    typeof resolution.question === 'string',
+  ) && [
+    'original',
+    'learned',
+    'added',
+    'duplicates',
+    'conflicts',
+    'skipped',
+    'total',
+  ].every((key) => typeof stats[key] === 'number' && Number.isFinite(stats[key]));
+}
+
+async function dispatchKnowledgeWorkerMessage(incoming: UnknownRecord): Promise<void> {
     await wasmRuntimeReady;
-    const {
-      requestId,
-      channel,
-      type,
-      query,
-      manifest,
-      buffer,
-      includeCandidates,
-      baseData,
-      entries,
-      choices,
-      precomputedReport,
-      force,
-    } = incoming;
+    const requestId = incoming.requestId;
+    const channel = incoming.channel;
+    const type = incoming.type;
+    const query = incoming.query;
+    const manifest = incoming.manifest;
+    const buffer = incoming.buffer;
+    const includeCandidates = incoming.includeCandidates;
+    const baseData = incoming.baseData;
+    const entries = incoming.entries;
+    const choices = incoming.choices;
+    const precomputedReport = incoming.precomputedReport;
+    const force = incoming.force;
     if (typeof type === 'string' && type.startsWith('db-')) {
       await handleDbRequest(incoming);
       return;
     }
-    if (!Number.isSafeInteger(requestId) || requestId < 1) return;
+    if (typeof requestId !== 'number' || !Number.isSafeInteger(requestId) || requestId < 1) return;
+    if (typeof type !== 'string') return;
     if (!SUPPORTED_WORKER_TYPES.has(type)) {
-      self.postMessage({ requestId, channel, error: 'Loại yêu cầu worker không hợp lệ.' });
+      postWorkerMessage({ requestId, channel, error: 'Loại yêu cầu worker không hợp lệ.' });
       return;
     }
 
@@ -2416,7 +2774,7 @@ if (isDedicatedWorkerEnv) {
         const start = performance.now();
         ensureWorkerFlatIndexSynced(db, generationId, force === true);
         const buildMs = Number((performance.now() - start).toFixed(2));
-        self.postMessage({
+        postWorkerMessage({
           requestId,
           channel,
           result: {
@@ -2431,7 +2789,7 @@ if (isDedicatedWorkerEnv) {
       if (type === 'compact-flat-index') {
         const start = performance.now();
         workerFlatIndex.compact();
-        self.postMessage({
+        postWorkerMessage({
           requestId,
           channel,
           result: {
@@ -2444,7 +2802,7 @@ if (isDedicatedWorkerEnv) {
       }
 
       if (type === 'flat-index-stats') {
-        self.postMessage({
+        postWorkerMessage({
           requestId,
           channel,
           result: {
@@ -2456,30 +2814,36 @@ if (isDedicatedWorkerEnv) {
       }
 
       if (type === 'prepare-export-report') {
+        if (!isUnknownRecordArray(entries)) {
+          throw new TypeError('Danh sách dữ liệu xuất kiến thức không hợp lệ.');
+        }
         const result = await prepareVerifiedExportReport(baseData, entries, {
           chunkSize: 25,
           yieldBetweenChunks: false,
-          onProgress: (progress: { stage: string; processed: number; total: number }) => self.postMessage({ requestId, channel, progress }),
+          onProgress: (progress: { stage: string; processed: number; total: number }) => postWorkerMessage({ requestId, channel, progress }),
         });
-        self.postMessage({ requestId, channel, result });
+        postWorkerMessage({ requestId, channel, result });
         return;
       }
 
       if (type === 'resolve-export-report') {
+        if (!isUnknownRecordArray(entries)) {
+          throw new TypeError('Danh sách dữ liệu xuất kiến thức không hợp lệ.');
+        }
         const result = await resolveVerifiedExportReport(
           baseData,
           entries,
           choices,
-          precomputedReport,
-          (progress: ExportProgressInfo) => self.postMessage({ requestId, channel, progress }),
+          isKnowledgeExportReport(precomputedReport) ? precomputedReport : null,
+          (progress: ExportProgressInfo) => postWorkerMessage({ requestId, channel, progress }),
         );
-        self.postMessage({ requestId, channel, result });
+        postWorkerMessage({ requestId, channel, result });
         return;
       }
 
       if (type === 'remove-embedding-model') {
         const index = await clearPretrainedEmbeddingIndex({
-          onProgress: (progress: KnowledgeProgress) => self.postMessage({
+          onProgress: (progress: KnowledgeProgress) => postWorkerMessage({
             requestId,
             channel,
             progress: { stage: 'remove-index', ...progress },
@@ -2487,19 +2851,19 @@ if (isDedicatedWorkerEnv) {
         });
         const cache = await removePretrainedEmbeddingModel();
         workerFlatIndex.clear();
-        self.postMessage({ requestId, channel, result: { index, cache } });
+        postWorkerMessage({ requestId, channel, result: { index, cache } });
         return;
       }
 
       if (type === 'install-embedding-model') {
         const model = await installPretrainedEmbeddingModel((progress: unknown) => {
-          self.postMessage({ requestId, channel, progress: { stage: 'download', ...(progress as Record<string, unknown>) } });
+          postWorkerMessage({ requestId, channel, progress: { stage: 'download', ...(progress as Record<string, unknown>) } });
         });
         // Do not advertise an old or partially rebuilt index as ready.
         await setKnowledgeMetadata('pretrained-embedding-v1', { ready: false, indexed: 0 });
         const index = await rebuildPretrainedEmbeddingIndex({
           batchSize: 16,
-          onProgress: (progress: KnowledgeProgress) => self.postMessage({
+          onProgress: (progress: KnowledgeProgress) => postWorkerMessage({
             requestId,
             channel,
             progress: { stage: 'index', ...progress },
@@ -2519,7 +2883,7 @@ if (isDedicatedWorkerEnv) {
           installedAt: new Date().toISOString(),
         });
         workerFlatIndex.clear();
-        self.postMessage({ requestId, channel, result: { model, index } });
+        postWorkerMessage({ requestId, channel, result: { model, index } });
         return;
       }
 
@@ -2530,12 +2894,12 @@ if (isDedicatedWorkerEnv) {
         const file = new Blob([buffer as BlobPart]);
         const result = await installKnowledgePack({ manifest, file });
         workerFlatIndex.clear();
-        self.postMessage({ requestId, channel, result });
+        postWorkerMessage({ requestId, channel, result });
         return;
       }
 
       if (typeof query !== 'string' || !query.trim()) {
-        self.postMessage({ requestId, channel, error: 'Câu hỏi tìm kiếm không hợp lệ.' });
+        postWorkerMessage({ requestId, channel, error: 'Câu hỏi tìm kiếm không hợp lệ.' });
         return;
       }
       const { candidates, vectorResults } = await searchHybridDetailedAccelerated(query);
@@ -2624,7 +2988,7 @@ if (isDedicatedWorkerEnv) {
             };
           })
         : undefined;
-      self.postMessage({
+      postWorkerMessage({
         requestId,
         channel,
         result,
@@ -2632,11 +2996,49 @@ if (isDedicatedWorkerEnv) {
         ...(context ? { candidates: context } : {}),
       });
     } catch (error) {
-      self.postMessage({
+      postWorkerMessage({
         requestId,
         channel,
         error: formatErrorMessage(error, 'Không thể tìm kiếm kho kiến thức.'),
       });
+    }
+}
+
+if (isDedicatedWorkerEnv) {
+  self.addEventListener('beforeunload', () => {
+    shutdownOpfsRpc();
+    void closeSqliteKnowledgeDb().catch((error: unknown) => {
+      console.info('Demi: không thể đóng SQLite trước khi worker thoát.', error);
+    });
+  });
+  self.addEventListener('message', async (event) => {
+    const incoming = isRecord(event.data) ? event.data : {};
+    if (incoming.type === 'terminate') {
+      shutdownOpfsRpc();
+      try {
+        for (const reader of rpcStreamReaders.values()) {
+          await reader.cancel();
+        }
+        rpcStreamReaders.clear();
+        workerFlatIndex.clear();
+        await closeSqliteKnowledgeDb();
+      } catch (error) {
+        console.info('Demi: lỗi khi đóng kho SQLite của worker.', error);
+      } finally {
+        self.close();
+      }
+      return;
+    }
+
+    try {
+      const role = await ensureOpfsRpcRole();
+      if (role === 'follower') {
+        sendRemoteRequest(incoming);
+      } else {
+        await dispatchKnowledgeWorkerMessage(incoming);
+      }
+    } catch (error) {
+      sendFollowerError(incoming, error);
     }
   });
 }

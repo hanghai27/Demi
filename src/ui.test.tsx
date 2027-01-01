@@ -885,13 +885,10 @@ describe('LLM worker generation protocol', () => {
     expect(transformerMocks.pipeline).toHaveBeenCalledWith(
       'text-generation',
       DEFAULT_LLM_MODEL.id,
-      expect.objectContaining({ device: 'wasm', dtype: 'q4' })
-    );
-    expect(transformerMocks.pipeline).toHaveBeenCalledWith(
-      'text-generation',
-      DEFAULT_LLM_MODEL.id,
       expect.objectContaining({
-        session_options: { enableMemPattern: false },
+        device: 'wasm',
+        dtype: 'q4',
+        session_options: { enableCpuMemArena: false, enableMemPattern: false },
       })
     );
     expect(scope.messages).toContainEqual(expect.objectContaining({
@@ -1109,7 +1106,7 @@ describe('LLM worker generation protocol', () => {
     );
   });
 
-  it('disposes a WASM bad_alloc without retrying with fewer threads', async () => {
+  it('retries WASM bad_alloc once with one thread and memory arenas disabled', async () => {
     vi.stubGlobal('navigator', {
       hardwareConcurrency: 8,
       gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
@@ -1123,7 +1120,14 @@ describe('LLM worker generation protocol', () => {
         .mockRejectedValue(new Error('OrtRun ERROR_CODE: 6 std::bad_alloc')),
       { tokenizer: {}, dispose: failedDispose },
     );
-    transformerMocks.pipeline.mockResolvedValueOnce(failedGenerator);
+    const retryDispose = vi.fn().mockResolvedValue(undefined);
+    const retryGenerator = Object.assign(
+      vi.fn().mockResolvedValue(undefined),
+      { tokenizer: {}, dispose: retryDispose },
+    );
+    transformerMocks.pipeline
+      .mockResolvedValueOnce(failedGenerator)
+      .mockResolvedValueOnce(retryGenerator);
 
     await loadModel();
     expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
@@ -1135,15 +1139,57 @@ describe('LLM worker generation protocol', () => {
     await running;
 
     expect(failedDispose).toHaveBeenCalledOnce();
-    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(1);
-    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
-    expect(terminals(25)).toEqual([
+    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(2);
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(1);
+    expect(transformerMocks.pipeline).toHaveBeenLastCalledWith(
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
       expect.objectContaining({
-        requestId: 25,
-        type: 'error',
-        code: LLM_MEMORY_EXHAUSTED_CODE,
+        device: 'wasm',
+        dtype: 'q4',
+        session_options: { enableCpuMemArena: false, enableMemPattern: false },
       }),
-    ]);
+    );
+    expect(terminals(25)).toContainEqual(expect.objectContaining({
+      requestId: 25,
+      type: 'complete',
+      device: 'wasm',
+    }));
+  });
+
+  it('resets a WASM session and reports memory exhaustion if the one-thread retry also fails', async () => {
+    vi.stubGlobal('navigator', {
+      hardwareConcurrency: 8,
+      gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
+    });
+    vi.stubGlobal('SharedArrayBuffer', globalThis.SharedArrayBuffer || ArrayBuffer);
+    scope.crossOriginIsolated = true;
+
+    const dispose = vi.fn().mockResolvedValue(undefined);
+    const failedGenerator = Object.assign(
+      vi.fn().mockRejectedValue(new Error('OrtRun ERROR_CODE: 6 std::bad_alloc')),
+      { tokenizer: {}, dispose },
+    );
+    transformerMocks.pipeline
+      .mockResolvedValueOnce(failedGenerator)
+      .mockResolvedValueOnce(failedGenerator);
+
+    await loadModel();
+    const running = scope.dispatch({
+      requestId: 26,
+      type: 'generate',
+      prompt: 'Câu hỏi quá nặng',
+    });
+    await running;
+
+    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(2);
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(1);
+    expect(dispose).toHaveBeenCalledTimes(2);
+    expect(terminals(26)).toContainEqual(expect.objectContaining({
+      requestId: 26,
+      type: 'error',
+      code: LLM_MEMORY_EXHAUSTED_CODE,
+    }));
   });
 
   it.each([

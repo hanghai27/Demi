@@ -41,11 +41,10 @@ interface WorkerBridgeOptions<TEntry extends WorkerPendingEntry> {
  * Shared pool for the knowledge-runtime worker.
  *
  * knowledgeSearch.worker.ts serves BOTH the search protocol and the db RPC
- * protocol, and it is the only OPFS SQLite owner (opfs-sahpool allows a single
- * sync access handle per file). Every client must share ONE Worker instance —
- * a second instance would fail to open the database. Clients are namespaced
- * by `channel` so responses route to the right pending map even though each
- * bridge keeps an independent requestId counter.
+ * protocol. One worker per tab participates in cross-tab OPFS leader election;
+ * followers proxy requests to the worker holding the OPFS access handle.
+ * Clients within a tab share ONE Worker instance and are namespaced by `channel`
+ * so independent request counters remain isolated.
  */
 interface SharedKnowledgeWorkerPool {
   acquire(): Worker;
@@ -73,7 +72,8 @@ const knowledgeWorkerPool: SharedKnowledgeWorkerPool = (() => {
       } catch {
         doomed.terminate();
       }
-      setTimeout(() => doomed.terminate(), 100);
+      // Let the worker close SQLite and finish the 100 ms OPFS handle-release delay.
+      setTimeout(() => doomed.terminate(), 150);
     }
     for (const handler of [...lostHandlers]) handler(error);
   }

@@ -815,26 +815,30 @@ CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
 `;
 
 let sqliteKnowledgePromise: Promise<SqliteDatabase | null> | null = null;
-let sqliteOpfsCoordinationChannel: BroadcastChannel | null = null;
-const sqliteRealmId = `${Date.now()}-${Math.random()}`;
-let sqliteOpfsRelinquished = false;
+export type SqliteKnowledgeStorageMode = 'uninitialized' | 'opfs' | 'follower' | 'memory' | 'unavailable';
+let sqliteKnowledgeStorageMode: SqliteKnowledgeStorageMode = 'uninitialized';
 const SQLITE_MEMORY_FILE_NAME = ':memory:';
 const SQLITE_OPFS_LOCK_NAME = 'demi-opfs-sqlite-lock';
-const SQLITE_OPFS_LOCK_TIMEOUT_MS = 800;
 
 type OpfsLockResult = { db: SqliteDatabase } | { busy: true } | { error: unknown };
 
-function createSqliteOpfsLockTimeout(timeoutMs: number): { signal: AbortSignal; dispose: () => void } {
-  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-    return { signal: AbortSignal.timeout(timeoutMs), dispose: () => undefined };
-  }
+function isOpfsAccessHandleConflict(error: unknown): boolean {
+  const name = error !== null && typeof error === 'object' && 'name' in error
+    ? error.name
+    : null;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return name === 'NoModificationAllowedError' ||
+    /createSyncAccessHandle|another open Access Handle/i.test(message);
+}
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  return {
-    signal: controller.signal,
-    dispose: () => clearTimeout(timer),
-  };
+function isOpfsUnavailableError(error: unknown): boolean {
+  const name = error !== null && typeof error === 'object' && 'name' in error
+    ? error.name
+    : null;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return name === 'NotSupportedError' ||
+    name === 'SecurityError' ||
+    /OPFS SQLite (?:SAH pool VFS|database constructor) is unavailable/i.test(message);
 }
 
 export async function openSqliteDatabaseWithOpfsLock(
@@ -844,9 +848,7 @@ export async function openSqliteDatabaseWithOpfsLock(
 ): Promise<SqliteDatabase | null> {
   if (!lockManager) return null;
 
-  const timeout = createSqliteOpfsLockTimeout(SQLITE_OPFS_LOCK_TIMEOUT_MS);
   let settled = false;
-  let lockAcquired = false;
   let resolveResult!: (result: OpfsLockResult) => void;
   const resultPromise = new Promise<OpfsLockResult>((resolve) => {
     resolveResult = resolve;
@@ -854,20 +856,14 @@ export async function openSqliteDatabaseWithOpfsLock(
   const settle = (result: OpfsLockResult) => {
     if (settled) return;
     settled = true;
-    timeout.signal.removeEventListener('abort', onTimeout);
-    timeout.dispose();
     resolveResult(result);
   };
-  const onTimeout = () => {
-    if (!lockAcquired) settle({ busy: true });
-  };
-  timeout.signal.addEventListener('abort', onTimeout, { once: true });
 
   const requestPromise = Promise.resolve().then(() => lockManager.request(
     SQLITE_OPFS_LOCK_NAME,
-    { mode: 'exclusive', signal: timeout.signal },
+    { mode: 'exclusive', ifAvailable: true },
     async (lock) => {
-      if (settled || timeout.signal.aborted) {
+      if (settled) {
         settle({ busy: true });
         return;
       }
@@ -875,9 +871,6 @@ export async function openSqliteDatabaseWithOpfsLock(
         settle({ busy: true });
         return;
       }
-      lockAcquired = true;
-      timeout.signal.removeEventListener('abort', onTimeout);
-      timeout.dispose();
       let releaseLock!: () => void;
       const holdLock = new Promise<void>((resolve) => {
         releaseLock = resolve;
@@ -892,7 +885,7 @@ export async function openSqliteDatabaseWithOpfsLock(
           try {
             close();
           } finally {
-            releaseLock();
+            setTimeout(releaseLock, 100);
           }
         };
         settle({ db });
@@ -903,7 +896,7 @@ export async function openSqliteDatabaseWithOpfsLock(
     },
   ));
   void requestPromise.catch((error: unknown) => {
-    settle(timeout.signal.aborted ? { busy: true } : { error });
+    settle({ error });
   });
 
   const result = await resultPromise;
@@ -912,16 +905,25 @@ export async function openSqliteDatabaseWithOpfsLock(
   return null;
 }
 
+export function getSqliteKnowledgeStorageMode(): SqliteKnowledgeStorageMode {
+  return sqliteKnowledgeStorageMode;
+}
+
+export function resetUnavailableSqliteKnowledgeDb(): void {
+  if (sqliteKnowledgeStorageMode !== 'follower' || sqliteKnowledgePromise === null) return;
+  sqliteKnowledgeStorageMode = 'uninitialized';
+  sqliteKnowledgePromise = null;
+}
+
 /**
  * [SQLITE] Lazily boots the SQLite WASM engine.
  * - Browser (Dedicated Worker / top-level): `poolUtil.OpfsSAHPoolDb` (or `oo1.OpfsDb`)
- *   for persistent storage, falling back cleanly to `:memory:` when OPFS is
- *   unavailable or blocked (e.g., sandboxed/iframe preview or private browsing).
+ *   for persistent storage. A busy Web Lock returns null so the worker can proxy
+ *   requests to the current Leader; unsupported OPFS uses `:memory:`.
  * - Node.js / jsdom tests: `sqlite3.oo1.DB(':memory:')` on WASM linear memory.
- * Returns null only when the WASM module itself cannot be instantiated.
+ * Returns null when another tab owns OPFS or when SQLite cannot be instantiated.
  */
 export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
-  if (sqliteOpfsRelinquished) return Promise.resolve(null);
   if (!sqliteKnowledgePromise) {
     const preferOpfs = isDedicatedWorkerScope() ||
       (typeof window !== 'undefined' && typeof window.Worker === 'function');
@@ -972,17 +974,23 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
           return db;
         };
         const openMemoryDb = async (): Promise<SqliteDatabase | null> => {
-          if (sqliteOpfsRelinquished) return null;
           const MemoryDb = oo1.DB;
-          if (typeof MemoryDb !== 'function') return null;
-          return openSchema(new MemoryDb(SQLITE_MEMORY_FILE_NAME, 'c'));
+          if (typeof MemoryDb !== 'function') {
+            sqliteKnowledgeStorageMode = 'unavailable';
+            return null;
+          }
+          const db = openSchema(new MemoryDb(SQLITE_MEMORY_FILE_NAME, 'c'));
+          sqliteKnowledgeStorageMode = 'memory';
+          return db;
         };
         if (!preferOpfs) {
           return openMemoryDb();
         }
         try {
           const lockManager = typeof navigator === 'undefined' ? null : navigator.locks;
-          if (lockManager) requestExistingSqliteOwnerRelease();
+          const supportsOpfs = typeof navigator !== 'undefined' &&
+            typeof navigator.storage?.getDirectory === 'function';
+          if (!lockManager || !supportsOpfs) return openMemoryDb();
           const db = await openSqliteDatabaseWithOpfsLock(async () => {
             const poolInstall = sqlite3.installOpfsSAHPoolVfs;
             if (typeof poolInstall !== 'function') {
@@ -1000,25 +1008,31 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
             return opened;
           }, lockManager);
           if (db) {
-            if (sqliteOpfsRelinquished) {
-              db.close();
-              return null;
-            }
+            sqliteKnowledgeStorageMode = 'opfs';
             return db;
           }
-          console.info(
-            'Demi: không lấy được Web Lock OPFS trong 800 ms; chuyển sang :memory:.',
-          );
-          return openMemoryDb();
+          sqliteKnowledgeStorageMode = 'follower';
+          return null;
         } catch (error) {
-          console.info(
-            'Demi: OPFS SQLite không khả dụng; chuyển sang lưu trữ tạm thời (:memory:).',
-            error,
-          );
-          return openMemoryDb();
+          if (isOpfsUnavailableError(error)) {
+            console.info(
+              'Demi: OPFS SQLite không được hỗ trợ; chuyển sang lưu trữ tạm thời (:memory:).',
+              error,
+            );
+            return openMemoryDb();
+          }
+          throw error;
         }
       } catch (error) {
         sqliteKnowledgePromise = null;
+        sqliteKnowledgeStorageMode = 'unavailable';
+        if (isOpfsAccessHandleConflict(error)) {
+          console.info(
+            'Demi: OPFS access handle đang được tiến trình ngoài Web Lock sử dụng; không mở :memory: để tránh phân kỳ dữ liệu.',
+            error,
+          );
+          throw error;
+        }
         console.warn('Demi: SQLite WASM không khả dụng.', error);
         return null;
       }
@@ -1033,9 +1047,13 @@ export async function closeSqliteKnowledgeDb(): Promise<void> {
   databasePromise = undefined;
   try {
     const db = pending ? await pending : null;
+    const releaseDelayRequired = sqliteKnowledgeStorageMode === 'opfs' && db !== null;
     if (db?.isOpen()) db.close();
+    if (releaseDelayRequired) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 110));
+    }
   } finally {
-    closeSqliteOpfsCoordinationChannel();
+    sqliteKnowledgeStorageMode = 'uninitialized';
     closeGenerationBroadcastListener();
   }
 }
@@ -2235,52 +2253,6 @@ function sqliteQueryRows(
     return rows;
   } finally {
     statement.finalize();
-  }
-}
-
-function ensureSqliteOpfsCoordinationChannel(): BroadcastChannel | null {
-  if (typeof BroadcastChannel === 'undefined') return null;
-  if (sqliteOpfsCoordinationChannel) return sqliteOpfsCoordinationChannel;
-  try {
-    const channel = new BroadcastChannel('demi-generation');
-    channel.onmessage = (event: MessageEvent<unknown>) => {
-      const message = event.data !== null && typeof event.data === 'object' && !Array.isArray(event.data)
-        ? event.data as Record<string, unknown>
-        : null;
-      if (
-        !message ||
-        message.type !== 'release-opfs' ||
-        message.requesterId === sqliteRealmId
-      ) return;
-      sqliteOpfsRelinquished = true;
-      void closeSqliteKnowledgeDb().catch((error: unknown) => {
-        console.info('Demi: không thể nhả kết nối OPFS theo yêu cầu phiên mới.', error);
-      });
-    };
-    (channel as BroadcastChannel & { unref?: () => void }).unref?.();
-    sqliteOpfsCoordinationChannel = channel;
-    return channel;
-  } catch (error) {
-    console.info('Demi: BroadcastChannel không khả dụng để bàn giao OPFS.', error);
-    return null;
-  }
-}
-
-function requestExistingSqliteOwnerRelease(): void {
-  const channel = ensureSqliteOpfsCoordinationChannel();
-  if (!channel) return;
-  try {
-    channel.postMessage({ type: 'release-opfs', requesterId: sqliteRealmId });
-  } catch (error) {
-    console.info('Demi: không gửi được tín hiệu bàn giao OPFS.', error);
-  }
-}
-
-function closeSqliteOpfsCoordinationChannel(): void {
-  try {
-    sqliteOpfsCoordinationChannel?.close();
-  } finally {
-    sqliteOpfsCoordinationChannel = null;
   }
 }
 

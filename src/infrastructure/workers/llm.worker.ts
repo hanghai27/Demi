@@ -11,6 +11,7 @@ import {
   formatErrorMessage,
   isAbortError,
   isWasmMultiThreadingSupported,
+  resolveOptimalWasmThreads,
   type TransformersModule,
   type UnknownRecord,
 } from '../../utils/coreUtils.ts';
@@ -484,22 +485,23 @@ async function createPipeline(
   model: CatalogModel,
   options: RuntimeChoice,
   requestId: number,
+  threadLimit?: number,
 ): Promise<TextGenerationGenerator> {
   const transformers = await getTransformers();
   const { pipeline } = transformers;
   const { adapter, reason: _reason, ...pipelineOptions } = options;
   setOnnxWebGpuAdapter(transformers, pipelineOptions.device === 'webgpu' ? adapter : null);
-  if (initializedWasmDevice !== pipelineOptions.device) {
-    configureOnnxWasmPaths(transformers, pipelineOptions.device);
-    initializedWasmDevice = pipelineOptions.device;
-  }
+  configureOnnxWasmPaths(transformers, pipelineOptions.device, threadLimit);
+  initializedWasmDevice = pipelineOptions.device;
 
   const createOptions: TextGenPipelineOptions = {
     device: pipelineOptions.device as TextGenPipelineOptions['device'],
     dtype: pipelineOptions.dtype as TextGenPipelineOptions['dtype'],
     revision: model.revision,
     progress_callback: progressCallback(requestId) as TextGenPipelineOptions['progress_callback'],
-    session_options: { enableMemPattern: false },
+    session_options: pipelineOptions.device === 'wasm'
+      ? { enableCpuMemArena: false, enableMemPattern: false }
+      : { enableMemPattern: false },
   };
 
   if (pipelineOptions.device !== 'webgpu') {
@@ -752,6 +754,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
   activeGenerationId = requestId;
   stopRequested = false;
   let webgpuFallbackAttempted = false;
+  let wasmOutOfMemoryRetryAttempted = false;
 
   try {
     // A model can only be generated after load(), which initializes this module.
@@ -842,13 +845,67 @@ async function generate(requestId: number, payload: UnknownRecord) {
       }
       return generatedText;
     };
+    const runWithWasmMemoryRecovery = async (
+      runtimeProfile: RuntimeProfile,
+      firstTokenTimeoutMs: number | null = null,
+    ) => {
+      try {
+        return await run({ runtimeProfile, firstTokenTimeoutMs });
+      } catch (error) {
+        if (
+          !isWasmOutOfMemory(error) ||
+          activeDevice !== 'wasm' ||
+          wasmOutOfMemoryRetryAttempted ||
+          stopRequested ||
+          resolveOptimalWasmThreads() <= 1
+        ) {
+          throw error;
+        }
+
+        wasmOutOfMemoryRetryAttempted = true;
+        if (emittedAnyToken) {
+          emittedAnyToken = false;
+          send(requestId, { type: 'reset' });
+        }
+
+        const failedGenerator = generator;
+        generator = null;
+        if (failedGenerator?.dispose) {
+          try {
+            await failedGenerator.dispose();
+          } catch (disposeError) {
+            console.info('Demi: không thể giải phóng pipeline WASM trước khi giảm số luồng.', disposeError);
+          }
+        }
+
+        const model = resolveModelDescriptor(activeModelId);
+        const dtype = activeDtype;
+        if (!dtype) throw error;
+        generator = await createPipeline(
+          model,
+          { device: 'wasm', dtype, reason: 'wasm-out-of-memory-retry' },
+          requestId,
+          1,
+        );
+        activeDevice = 'wasm';
+        activeDtype = dtype;
+        interruptCriteria = new InterruptableStoppingCriteria();
+        send(requestId, {
+          type: 'runtime-changed',
+          device: 'wasm',
+          dtype,
+          reason: 'wasm-out-of-memory-retry',
+        });
+        return run({ runtimeProfile });
+      }
+    };
 
     let text: string;
     try {
-      text = await run({
-        runtimeProfile: initialProfile,
-        firstTokenTimeoutMs: activeDevice === 'webgpu' ? WEBGPU_FIRST_TOKEN_TIMEOUT_MS : null,
-      });
+      text = await runWithWasmMemoryRecovery(
+        initialProfile,
+        activeDevice === 'webgpu' ? WEBGPU_FIRST_TOKEN_TIMEOUT_MS : null,
+      );
     } catch (gpuError) {
       if (stopRequested) {
         emitCancelled(requestId, activeDevice, activeDtype);
@@ -932,7 +989,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
       });
       const fallbackProfile = getInferenceRuntimeProfile(activeDevice);
       messages = buildAlternatingChatMessages(payload, fallbackProfile);
-      text = await run({ runtimeProfile: fallbackProfile });
+      text = await runWithWasmMemoryRecovery(fallbackProfile);
     }
 
     send(requestId, {
@@ -978,7 +1035,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
       runtimeError.code = 'WASM_UNALIGNED_ACCESS';
       throw runtimeError;
     }
-    if (webgpuFallbackAttempted) {
+    if (webgpuFallbackAttempted || wasmOutOfMemoryRetryAttempted) {
       const failedGenerator = generator;
       generator = null;
       if (failedGenerator?.dispose) {
