@@ -34,85 +34,6 @@ interface RuntimeChoice {
 }
 
 const DISALLOWED_DTYPES = new Set(['fp32']);
-const LEGACY_MODEL_CACHE_TOKENS = ['qwen2.5-0.5b', 'qwen3-0.6b'];
-let legacyCachePurged = false;
-
-interface OpfsDirEntry {
-  kind?: string;
-  entries?: () => AsyncIterable<[string, OpfsDirEntry]>;
-  removeEntry?: (name: string, options?: { recursive?: boolean }) => Promise<void>;
-}
-
-function matchesLegacyModelToken(value: string): boolean {
-  const lower = value.toLowerCase();
-  return LEGACY_MODEL_CACHE_TOKENS.some((token) => lower.includes(token));
-}
-
-async function purgeLegacyOpfsDirectory(dir: OpfsDirEntry, depth = 0): Promise<number> {
-  if (typeof dir.entries !== 'function' || typeof dir.removeEntry !== 'function' || depth > 4) {
-    return 0;
-  }
-  let removed = 0;
-  for await (const [name, entry] of dir.entries()) {
-    if (matchesLegacyModelToken(name)) {
-      await dir.removeEntry(name, { recursive: entry?.kind === 'directory' }).catch(() => {});
-      removed += 1;
-      continue;
-    }
-    if (entry?.kind === 'directory') {
-      removed += await purgeLegacyOpfsDirectory(entry, depth + 1);
-    }
-  }
-  return removed;
-}
-
-export async function purgeLegacyModelCaches(): Promise<{ cacheEntriesDeleted: number; opfsEntriesDeleted: number }> {
-  let cacheEntriesDeleted = 0;
-  let opfsEntriesDeleted = 0;
-
-  if (typeof caches !== 'undefined') {
-    try {
-      const cacheNames = await caches.keys();
-      for (const cacheName of cacheNames) {
-        if (matchesLegacyModelToken(cacheName)) {
-          if (await caches.delete(cacheName)) {
-            cacheEntriesDeleted += 1;
-          }
-          continue;
-        }
-        try {
-          const cache = await caches.open(cacheName);
-          const requests = await cache.keys();
-          for (const request of requests) {
-            if (matchesLegacyModelToken(request.url)) {
-              if (await cache.delete(request)) {
-                cacheEntriesDeleted += 1;
-              }
-            }
-          }
-        } catch {
-          // Ignore individual CacheStorage access failures.
-        }
-      }
-    } catch {
-      // CacheStorage may be blocked in restricted contexts.
-    }
-  }
-
-  const getDirectory = (typeof navigator !== 'undefined'
-    ? (navigator as { storage?: { getDirectory?: () => Promise<OpfsDirEntry> } }).storage?.getDirectory
-    : undefined);
-  if (typeof getDirectory === 'function') {
-    try {
-      const root = await getDirectory.call((navigator as { storage: { getDirectory: () => Promise<OpfsDirEntry> } }).storage);
-      opfsEntriesDeleted = await purgeLegacyOpfsDirectory(root);
-    } catch {
-      // OPFS directory inspection is best-effort.
-    }
-  }
-
-  return { cacheEntriesDeleted, opfsEntriesDeleted };
-}
 
 type RuntimeProfile = ReturnType<typeof getInferenceRuntimeProfile>;
 
@@ -721,10 +642,6 @@ async function load(
 
   await getTransformers();
   await unload();
-  if (!legacyCachePurged) {
-    legacyCachePurged = true;
-    await purgeLegacyModelCaches();
-  }
   emitStatusProgress(requestId, 'checking', 0);
 
   let options = forceWasm || webgpuFailed || initializedWasmDevice === 'wasm'
@@ -1264,8 +1181,6 @@ self.addEventListener('message', async (event) => {
             )) as { filesDeleted?: number },
           });
         }
-        const legacyPurged = await purgeLegacyModelCaches();
-
         send(requestId, {
           type: 'cache-removed',
           result: {
@@ -1275,8 +1190,6 @@ self.addEventListener('message', async (event) => {
               (sum, item) => sum + (item.result.filesDeleted || 0),
               0
             ),
-            legacyCacheEntriesDeleted: legacyPurged.cacheEntriesDeleted,
-            legacyOpfsEntriesDeleted: legacyPurged.opfsEntriesDeleted,
             details: results,
           },
         });
