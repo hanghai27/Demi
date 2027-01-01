@@ -1155,6 +1155,90 @@ describe('LLM worker generation protocol', () => {
     }));
   });
 
+  it('retries an unaligned WASM access with a fresh single-thread pipeline', async () => {
+    vi.stubGlobal('navigator', {
+      hardwareConcurrency: 8,
+      gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
+    });
+    vi.stubGlobal('SharedArrayBuffer', globalThis.SharedArrayBuffer || ArrayBuffer);
+    scope.crossOriginIsolated = true;
+
+    const failedDispose = vi.fn().mockResolvedValue(undefined);
+    const failedGenerator = Object.assign(
+      vi.fn().mockRejectedValue(new Error('RuntimeError: operation does not support unaligned accesses')),
+      { tokenizer: {}, dispose: failedDispose },
+    );
+    const retryGenerator = Object.assign(
+      vi.fn().mockResolvedValue(undefined),
+      { tokenizer: {}, dispose: vi.fn().mockResolvedValue(undefined) },
+    );
+    transformerMocks.pipeline
+      .mockResolvedValueOnce(failedGenerator)
+      .mockResolvedValueOnce(retryGenerator);
+
+    await loadModel();
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
+    await scope.dispatch({
+      requestId: 27,
+      type: 'generate',
+      prompt: 'Kiểm tra phục hồi lỗi alignment',
+    });
+
+    expect(failedDispose).toHaveBeenCalledOnce();
+    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(2);
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(1);
+    expect(scope.messages).toContainEqual(expect.objectContaining({
+      requestId: 27,
+      type: 'runtime-changed',
+      reason: 'wasm-unaligned-retry',
+    }));
+    expect(terminals(27)).toContainEqual(expect.objectContaining({
+      requestId: 27,
+      type: 'complete',
+    }));
+  });
+
+  it('disposes the WASM pipeline and reports an explicit error if alignment retry fails', async () => {
+    vi.stubGlobal('navigator', {
+      hardwareConcurrency: 8,
+      gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
+    });
+    vi.stubGlobal('SharedArrayBuffer', globalThis.SharedArrayBuffer || ArrayBuffer);
+    scope.crossOriginIsolated = true;
+
+    const failedDispose = vi.fn().mockResolvedValue(undefined);
+    const retryDispose = vi.fn().mockResolvedValue(undefined);
+    const failedGenerator = Object.assign(
+      vi.fn().mockRejectedValue(new Error('RuntimeError: operation does not support unaligned accesses')),
+      { tokenizer: {}, dispose: failedDispose },
+    );
+    const retryGenerator = Object.assign(
+      vi.fn().mockRejectedValue(new Error('RuntimeError: operation does not support unaligned accesses')),
+      { tokenizer: {}, dispose: retryDispose },
+    );
+    transformerMocks.pipeline
+      .mockResolvedValueOnce(failedGenerator)
+      .mockResolvedValueOnce(retryGenerator);
+
+    await loadModel();
+    await scope.dispatch({
+      requestId: 28,
+      type: 'generate',
+      prompt: 'Kiểm tra lỗi alignment dai dẳng',
+    });
+
+    expect(failedDispose).toHaveBeenCalledOnce();
+    expect(retryDispose).toHaveBeenCalledOnce();
+    expect(terminals(28)).toEqual([
+      expect.objectContaining({
+        requestId: 28,
+        type: 'error',
+        code: 'WASM_UNALIGNED_ACCESS',
+        error: expect.stringContaining('bộ nhớ không căn chỉnh'),
+      }),
+    ]);
+  });
+
   it('returns a clear memory error when a one-thread WASM retry still exhausts memory', async () => {
     vi.stubGlobal('navigator', {
       hardwareConcurrency: 8,

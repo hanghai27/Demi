@@ -191,6 +191,12 @@ function isWebGpuRuntimeError(error: unknown): boolean {
   return /unaligned accesses|RuntimeError/i.test(message);
 }
 
+function isWasmUnalignedAccessError(error: unknown): boolean {
+  return /operation does not support unaligned accesses/i.test(
+    formatErrorMessage(error, String(error ?? '')),
+  );
+}
+
 function isWasmOutOfMemory(error: unknown): boolean {
   const record = error !== null && typeof error === 'object'
     ? error as Record<string, unknown>
@@ -843,30 +849,36 @@ async function generate(requestId: number, payload: UnknownRecord) {
       return generatedText;
     };
 
-    let wasmMemoryRetryUsed = false;
-    const runWithMemoryRecovery = async (
+    let wasmThreadRetryUsed = false;
+    const runWithWasmRecovery = async (
       runtimeProfile: RuntimeProfile,
       firstTokenTimeoutMs: number | null = null,
     ) => {
       try {
         return await run({ runtimeProfile, firstTokenTimeoutMs });
       } catch (error) {
+        const memoryError = isWasmOutOfMemory(error);
+        const alignmentError = isWasmUnalignedAccessError(error);
         if (
-          !isWasmOutOfMemory(error) ||
+          (!memoryError && !alignmentError) ||
           activeDevice !== 'wasm' ||
-          wasmMemoryRetryUsed ||
+          wasmThreadRetryUsed ||
           resolveOptimalWasmThreads() <= 1
         ) {
           throw error;
         }
         if (stopRequested) throw error;
 
-        wasmMemoryRetryUsed = true;
+        wasmThreadRetryUsed = true;
         if (emittedAnyToken) {
           emittedAnyToken = false;
           send(requestId, { type: 'reset' });
         }
-        emitStatusProgress(requestId, 'wasm-memory-retry', null);
+        emitStatusProgress(
+          requestId,
+          alignmentError ? 'wasm-alignment-retry' : 'wasm-memory-retry',
+          null,
+        );
 
         const model = LLM_MODEL_CATALOG.find((item) => item.id === activeModelId);
         if (!model) throw error;
@@ -876,7 +888,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
           try {
             await failedGenerator.dispose();
           } catch (disposeError) {
-            console.info('Demi: không thể giải phóng hoàn toàn pipeline sau lỗi bộ nhớ.', disposeError);
+            console.info('Demi: không thể giải phóng hoàn toàn pipeline sau lỗi WASM.', disposeError);
           }
         }
 
@@ -884,7 +896,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
         const retryOptions: RuntimeChoice = {
           device: 'wasm',
           dtype,
-          reason: 'wasm-memory-retry',
+          reason: alignmentError ? 'wasm-alignment-retry' : 'wasm-memory-retry',
         };
         generator = await createPipeline(model, retryOptions, requestId, 1);
         activeDevice = 'wasm';
@@ -894,7 +906,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
           type: 'runtime-changed',
           device: activeDevice,
           dtype: activeDtype,
-          reason: 'wasm-memory-reduced-threads',
+          reason: alignmentError ? 'wasm-unaligned-retry' : 'wasm-memory-reduced-threads',
         });
         return run({ runtimeProfile: getInferenceRuntimeProfile('wasm') });
       }
@@ -902,7 +914,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
 
     let text: string;
     try {
-      text = await runWithMemoryRecovery(
+      text = await runWithWasmRecovery(
         initialProfile,
         activeDevice === 'webgpu' ? WEBGPU_FIRST_TOKEN_TIMEOUT_MS : null,
       );
@@ -986,7 +998,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
       });
       const fallbackProfile = getInferenceRuntimeProfile(activeDevice);
       messages = buildAlternatingChatMessages(payload, fallbackProfile);
-      text = await runWithMemoryRecovery(fallbackProfile);
+      text = await runWithWasmRecovery(fallbackProfile);
     }
 
     send(requestId, {
@@ -1013,6 +1025,24 @@ async function generate(requestId: number, payload: UnknownRecord) {
       }
       resetLoadedModelState();
       throw createMemoryExhaustedError(error);
+    }
+    if (isWasmUnalignedAccessError(error)) {
+      const failedGenerator = generator;
+      generator = null;
+      if (failedGenerator?.dispose) {
+        try {
+          await failedGenerator.dispose();
+        } catch (disposeError) {
+          console.info('Demi: không thể giải phóng pipeline sau lỗi truy cập WASM không căn chỉnh.', disposeError);
+        }
+      }
+      resetLoadedModelState();
+      const runtimeError = new Error(
+        'ONNX/WASM gặp lỗi truy cập bộ nhớ không căn chỉnh; pipeline đã được giải phóng. Hãy tải lại mô hình rồi thử lại.',
+        { cause: error },
+      ) as Error & { code?: string };
+      runtimeError.code = 'WASM_UNALIGNED_ACCESS';
+      throw runtimeError;
     }
     const generationError = error as Error & { code?: string };
     if (isInputOrTemplateError(generationError)) {
