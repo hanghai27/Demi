@@ -12,11 +12,10 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use demi_core::backup_reconcile::sha256_hex;
+use demi_core::backup_reconcile::{sha256_hex, Sha256Hasher};
 use demi_core::normalize_text;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 const KNOWLEDGE_PACK_SCHEMA_VERSION: u32 = 1;
 const MAX_KNOWLEDGE_PACK_RECORDS: usize = 100_000;
@@ -261,7 +260,7 @@ fn write_knowledge_pack(
         File::create(&jsonl_path)
             .map_err(|e| format!("Không thể tạo tệp JSONL '{}': {e}", jsonl_path.display()))?,
     );
-    let mut jsonl_hasher = Sha256::new();
+    let mut jsonl_hasher = Sha256Hasher::new();
 
     for record in records {
         let mut obj = record
@@ -293,11 +292,7 @@ fn write_knowledge_pack(
     jsonl_writer
         .flush()
         .map_err(|e| format!("Lỗi flush JSONL: {e}"))?;
-    let jsonl_sha256 = jsonl_hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+    let jsonl_sha256 = jsonl_hasher.finalize_hex();
 
     let flat_file_name = format!("{pack_id}.flatbin");
     let flat_sha256 = sha256_hex(&flat_buffer);

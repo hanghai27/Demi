@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, type Browser } from 'playwright';
 
@@ -43,16 +44,29 @@ interface WasmDemfResult {
 }
 
 function resolveChromiumExecutablePath(): string | undefined {
+  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
+    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  }
   const defaultExecutable = chromium.executablePath();
+  if (existsSync(defaultExecutable)) return defaultExecutable;
   const fallbackExecutable = '/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell';
-  return (
-    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
-    (existsSync(defaultExecutable)
-      ? defaultExecutable
-      : existsSync(fallbackExecutable)
-        ? fallbackExecutable
-        : undefined)
-  );
+  if (existsSync(fallbackExecutable)) return fallbackExecutable;
+  if (existsSync('/ms-playwright')) {
+    const entries = readdirSync('/ms-playwright')
+      .filter((name) => name.startsWith('chromium_headless_shell-'))
+      .sort()
+      .reverse();
+    for (const entry of entries) {
+      const candidate = join(
+        '/ms-playwright',
+        entry,
+        'chrome-headless-shell-linux64',
+        'chrome-headless-shell',
+      );
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return undefined;
 }
 
 async function waitForHttpReady(

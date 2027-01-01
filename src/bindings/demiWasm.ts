@@ -10,9 +10,11 @@ import {
   installWasmStorageOpsEngine,
   installWasmTextNormalizer,
 } from '../utils/coreUtils.ts';
-import { installWasmSimilarityEngine } from '../engines/engines.ts';
-import { installWasmEmbeddingEngine } from '../engines/engines.ts';
-import { installWasmLearningEngine } from '../engines/engines.ts';
+import {
+  installWasmEmbeddingEngine,
+  installWasmLearningEngine,
+  installWasmSimilarityEngine,
+} from '../engines/engines.ts';
 
 export interface DemiWasmModule {
   wasm_api_version(): string;

@@ -896,6 +896,37 @@ async function generate(requestId: number, payload: UnknownRecord) {
       return generatedText;
     };
 
+    const recreateSingleThreadWasmPipeline = async (
+      model: CatalogModel,
+      dtype: string,
+      reason: string,
+      disposeMessage: string,
+    ): Promise<RuntimeProfile> => {
+      if (emittedAnyToken) {
+        emittedAnyToken = false;
+        send(requestId, { type: 'reset' });
+      }
+      await disposeCurrentGenerator(disposeMessage);
+      generator = await createPipeline(
+        model,
+        { device: 'wasm', dtype, reason },
+        requestId,
+        1,
+      );
+      activeDevice = 'wasm';
+      activeDtype = dtype;
+      interruptCriteria = new InterruptableStoppingCriteria();
+      const compactProfile = getInferenceRuntimeProfile('wasm', 1);
+      messages = buildAlternatingChatMessages(payload, compactProfile);
+      send(requestId, {
+        type: 'runtime-changed',
+        device: 'wasm',
+        dtype,
+        reason,
+      });
+      return compactProfile;
+    };
+
     const runWithWasmRecovery = async (
       runtimeProfile: RuntimeProfile,
       firstTokenTimeoutMs: number | null = null,
@@ -924,30 +955,12 @@ async function generate(requestId: number, payload: UnknownRecord) {
         // to eliminate shared-heap/KV-cache races during dynamic decode.
         if (!wasmRecoveryAttempted && activeWasmThreads > 1) {
           wasmRecoveryAttempted = true;
-          if (emittedAnyToken) {
-            emittedAnyToken = false;
-            send(requestId, { type: 'reset' });
-          }
-
-          await disposeCurrentGenerator('không thể giải phóng pipeline WASM trước khi giảm số luồng.');
-
-          generator = await createPipeline(
+          const compactProfile = await recreateSingleThreadWasmPipeline(
             model,
-            { device: 'wasm', dtype: currentDtype, reason: 'wasm-out-of-memory-retry' },
-            requestId,
-            1,
+            currentDtype,
+            errorKind === 'memory-bounds' ? 'wasm-memory-recovery' : 'wasm-out-of-memory-retry',
+            'không thể giải phóng pipeline WASM trước khi giảm số luồng.',
           );
-          activeDevice = 'wasm';
-          activeDtype = currentDtype;
-          interruptCriteria = new InterruptableStoppingCriteria();
-          const compactProfile = getInferenceRuntimeProfile('wasm', 1);
-          messages = buildAlternatingChatMessages(payload, compactProfile);
-          send(requestId, {
-            type: 'runtime-changed',
-            device: 'wasm',
-            dtype: currentDtype,
-            reason: errorKind === 'memory-bounds' ? 'wasm-memory-recovery' : 'wasm-out-of-memory-retry',
-          });
           return runWithWasmRecovery(compactProfile);
         }
 
@@ -963,30 +976,12 @@ async function generate(requestId: number, payload: UnknownRecord) {
           }
           if (fallbackChoice && fallbackChoice.dtype !== currentDtype) {
             wasmDtypeFallbackAttempted = true;
-            if (emittedAnyToken) {
-              emittedAnyToken = false;
-              send(requestId, { type: 'reset' });
-            }
-
-            await disposeCurrentGenerator('không thể giải phóng pipeline WASM trước khi đổi định dạng an toàn.');
-
-            generator = await createPipeline(
+            const compactProfile = await recreateSingleThreadWasmPipeline(
               model,
-              { device: 'wasm', dtype: fallbackChoice.dtype, reason: 'wasm-dtype-fallback' },
-              requestId,
-              1,
+              fallbackChoice.dtype,
+              'wasm-dtype-fallback',
+              'không thể giải phóng pipeline WASM trước khi đổi định dạng an toàn.',
             );
-            activeDevice = 'wasm';
-            activeDtype = fallbackChoice.dtype;
-            interruptCriteria = new InterruptableStoppingCriteria();
-            const compactProfile = getInferenceRuntimeProfile('wasm', 1);
-            messages = buildAlternatingChatMessages(payload, compactProfile);
-            send(requestId, {
-              type: 'runtime-changed',
-              device: 'wasm',
-              dtype: fallbackChoice.dtype,
-              reason: 'wasm-dtype-fallback',
-            });
             return runManagedGeneration({
               runtimeProfile: compactProfile,
               currentMessages: messages,
@@ -1028,7 +1023,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
       activeDevice = null;
       activeDtype = null;
 
-      const model = LLM_MODEL_CATALOG.find((item) => item.id === activeModelId) as CatalogModel;
+      const model = resolveModelDescriptor(activeModelId);
       const { options: fallback } = await prepareWasmFallback(
         model,
         gpuError,

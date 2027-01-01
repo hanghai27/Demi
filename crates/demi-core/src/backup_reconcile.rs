@@ -6,13 +6,13 @@
 //! Designed with zero extra crate dependencies so it compiles identically for
 //! native tests and `wasm32-unknown-unknown`.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::normalize_text;
-use crate::similarity::{build_ngram_set, dice_similarity_sets, levenshtein};
+use crate::similarity::{prepare_comparable_text, score_prepared_pair, PreparedComparable};
 use crate::text::{
     are_questions_equivalent, extract_keywords, normalize_record_keywords, utf16_len,
 };
@@ -102,104 +102,168 @@ const SHA256_K: [u32; 64] = [
     0xc671_78f2,
 ];
 
-/// Computes the raw 32-byte FIPS 180-4 SHA-256 digest.
-pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
-    let mut h: [u32; 8] = [
-        0x6a09_e667,
-        0xbb67_ae85,
-        0x3c6e_f372,
-        0xa54f_f53a,
-        0x510e_527f,
-        0x9b05_688c,
-        0x1f83_d9ab,
-        0x5be0_cd19,
-    ];
+const SHA256_INIT: [u32; 8] = [
+    0x6a09_e667,
+    0xbb67_ae85,
+    0x3c6e_f372,
+    0xa54f_f53a,
+    0x510e_527f,
+    0x9b05_688c,
+    0x1f83_d9ab,
+    0x5be0_cd19,
+];
 
-    let bit_len = (input.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(input.len() + 72);
-    padded.extend_from_slice(input);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0x00);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
+fn sha256_compress(h: &mut [u32; 8], block: &[u8]) {
     let mut w = [0u32; 64];
-    for block in padded.chunks_exact(64) {
-        for (i, word) in w.iter_mut().take(16).enumerate() {
-            let offset = i * 4;
-            *word = u32::from_be_bytes([
-                block[offset],
-                block[offset + 1],
-                block[offset + 2],
-                block[offset + 3],
-            ]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let mut a = h[0];
-        let mut b = h[1];
-        let mut c = h[2];
-        let mut d = h[3];
-        let mut e = h[4];
-        let mut f = h[5];
-        let mut g = h[6];
-        let mut hh = h[7];
-
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(SHA256_K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
+    for (i, word) in w.iter_mut().take(16).enumerate() {
+        let offset = i * 4;
+        *word = u32::from_be_bytes([
+            block[offset],
+            block[offset + 1],
+            block[offset + 2],
+            block[offset + 3],
+        ]);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
     }
 
-    let mut digest = [0u8; 32];
-    for (i, word) in h.iter().enumerate() {
-        digest[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    let mut a = h[0];
+    let mut b = h[1];
+    let mut c = h[2];
+    let mut d = h[3];
+    let mut e = h[4];
+    let mut f = h[5];
+    let mut g = h[6];
+    let mut hh = h[7];
+
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = hh
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(SHA256_K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+
+        hh = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
     }
-    digest
+
+    h[0] = h[0].wrapping_add(a);
+    h[1] = h[1].wrapping_add(b);
+    h[2] = h[2].wrapping_add(c);
+    h[3] = h[3].wrapping_add(d);
+    h[4] = h[4].wrapping_add(e);
+    h[5] = h[5].wrapping_add(f);
+    h[6] = h[6].wrapping_add(g);
+    h[7] = h[7].wrapping_add(hh);
 }
 
-/// Returns the lowercase 64-character hexadecimal SHA-256 digest.
-pub fn sha256_hex(input: &[u8]) -> String {
-    let digest = sha256_bytes(input);
+fn digest_to_hex(digest: [u8; 32]) -> String {
     let mut out = String::with_capacity(64);
     for byte in digest {
         out.push_str(&format!("{byte:02x}"));
     }
     out
+}
+
+/// Zero-dependency streaming FIPS 180-4 SHA-256 hasher.
+#[derive(Debug, Clone)]
+pub struct Sha256Hasher {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    buffer_len: usize,
+    total_len: u64,
+}
+
+impl Default for Sha256Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256Hasher {
+    pub fn new() -> Self {
+        Self {
+            state: SHA256_INIT,
+            buffer: [0u8; 64],
+            buffer_len: 0,
+            total_len: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buffer_len > 0 {
+            let need = (64 - self.buffer_len).min(data.len());
+            self.buffer[self.buffer_len..self.buffer_len + need].copy_from_slice(&data[..need]);
+            self.buffer_len += need;
+            data = &data[need..];
+            if self.buffer_len == 64 {
+                sha256_compress(&mut self.state, &self.buffer);
+                self.buffer_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            sha256_compress(&mut self.state, &data[..64]);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buffer[..data.len()].copy_from_slice(data);
+            self.buffer_len = data.len();
+        }
+    }
+
+    pub fn finalize_bytes(mut self) -> [u8; 32] {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.buffer[self.buffer_len] = 0x80;
+        self.buffer_len += 1;
+        if self.buffer_len > 56 {
+            self.buffer[self.buffer_len..64].fill(0);
+            sha256_compress(&mut self.state, &self.buffer);
+            self.buffer_len = 0;
+        }
+        self.buffer[self.buffer_len..56].fill(0);
+        self.buffer[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        sha256_compress(&mut self.state, &self.buffer);
+
+        let mut digest = [0u8; 32];
+        for (i, word) in self.state.iter().enumerate() {
+            digest[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        digest
+    }
+
+    pub fn finalize_hex(self) -> String {
+        digest_to_hex(self.finalize_bytes())
+    }
+}
+
+/// Computes the raw 32-byte FIPS 180-4 SHA-256 digest.
+pub fn sha256_bytes(input: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(input);
+    hasher.finalize_bytes()
+}
+
+/// Returns the lowercase 64-character hexadecimal SHA-256 digest.
+pub fn sha256_hex(input: &[u8]) -> String {
+    digest_to_hex(sha256_bytes(input))
 }
 
 /// Computes a deterministic SHA-256 fingerprint over normalized question and answer.
@@ -214,101 +278,12 @@ pub fn next_backup_chain_hash(prev_chain: &str, chunk_index: u64, chunk_checksum
     sha256_hex(material.as_bytes())
 }
 
-/// Computes a deterministic SHA-256 hex digest for a serialized record JSON payload.
-pub fn compute_json_checksum(payload: &str) -> String {
-    sha256_hex(payload.as_bytes())
-}
-
 // ---------------------------------------------------------------------------
 // Text preparation & semantic duplicate matching (threshold = 0.78)
 // ---------------------------------------------------------------------------
 
 pub(crate) fn is_valid_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-#[derive(Debug, Clone)]
-pub struct PreparedComparableText {
-    pub normalized: String,
-    pub chars: Vec<char>,
-    pub tokens: BTreeSet<String>,
-    pub ngrams: BTreeSet<String>,
-}
-
-pub fn prepare_comparable_text(value: &str) -> PreparedComparableText {
-    let normalized = normalize_text(value);
-    if normalized.is_empty() {
-        return PreparedComparableText {
-            normalized,
-            chars: Vec::new(),
-            tokens: BTreeSet::new(),
-            ngrams: BTreeSet::new(),
-        };
-    }
-    let chars: Vec<char> = normalized.chars().collect();
-    let tokens: BTreeSet<String> = normalized.split_whitespace().map(str::to_owned).collect();
-    let ngrams = build_ngram_set(&normalized, 3);
-    PreparedComparableText {
-        normalized,
-        chars,
-        tokens,
-        ngrams,
-    }
-}
-
-fn jaccard_similarity(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
-    if a.is_empty() && b.is_empty() {
-        return 1.0;
-    }
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-    let overlap = small.iter().filter(|item| large.contains(*item)).count();
-    let union = a.len() + b.len() - overlap;
-    if union == 0 {
-        0.0
-    } else {
-        overlap as f64 / union as f64
-    }
-}
-
-/// Scores a pair of prepared phrases matching the blended similarity used by
-/// `semanticDuplicate` (early-outs on exact match or hopeless length ratio).
-pub fn score_prepared_pair(
-    left: &PreparedComparableText,
-    right: &PreparedComparableText,
-    min_threshold: f64,
-) -> f64 {
-    if left.normalized.is_empty() || right.normalized.is_empty() {
-        return 0.0;
-    }
-    if left.normalized == right.normalized {
-        return 1.0;
-    }
-    let max_len = left.chars.len().max(right.chars.len());
-    let min_len = left.chars.len().min(right.chars.len());
-    let char_dice = dice_similarity_sets(&left.ngrams, &right.ngrams);
-    let token_jaccard = jaccard_similarity(&left.tokens, &right.tokens);
-
-    // Quick upper-bound guard before running O(m*n) Levenshtein.
-    let optimistic_edit = if max_len == 0 {
-        1.0
-    } else {
-        min_len as f64 / max_len as f64
-    };
-    let optimistic_blend = char_dice * 0.45 + token_jaccard * 0.35 + optimistic_edit * 0.20;
-    if optimistic_blend + 0.02 < min_threshold {
-        return optimistic_blend;
-    }
-
-    let edit_distance = levenshtein(&left.chars, &right.chars) as f64;
-    let edit_similarity = if max_len == 0 {
-        1.0
-    } else {
-        (1.0 - edit_distance / max_len as f64).max(0.0)
-    };
-    (char_dice * 0.45 + token_jaccard * 0.35 + edit_similarity * 0.20).clamp(0.0, 1.0)
 }
 
 fn question_text_from_value(item: &Value) -> String {
@@ -344,7 +319,7 @@ pub fn semantic_duplicate(left: &Value, right: &Value, threshold: f64) -> bool {
 
 struct SemanticPhraseEntry {
     entry_index: usize,
-    prepared: PreparedComparableText,
+    prepared: PreparedComparable,
 }
 
 /// Inverted token + 3-gram index accelerating semantic duplicate checks over large corpora.
@@ -1190,8 +1165,10 @@ pub fn validate_stream_backup_header(item: &Value) -> Result<StreamHeaderInfo, S
     })
 }
 
-fn is_valid_knowledge_source(source: &str) -> bool {
-    KNOWLEDGE_SOURCES.contains(&source)
+fn is_valid_backup_source(source: &str) -> bool {
+    source == source.trim()
+        && source != "user_learning"
+        && crate::nlp::is_valid_knowledge_source(source)
 }
 
 fn is_non_empty_str(obj: &Map<String, Value>, key: &str) -> bool {
@@ -1211,7 +1188,7 @@ pub fn is_valid_version_record(version: &Value) -> bool {
     let Some(source) = record.get("source").and_then(Value::as_str) else {
         return false;
     };
-    if !is_valid_knowledge_source(source) {
+    if !is_valid_backup_source(source) {
         return false;
     }
     let Some(record_id) = record.get("recordId").and_then(Value::as_str) else {
@@ -1243,7 +1220,7 @@ pub fn is_valid_review_proposal(proposal: &Value) -> bool {
     let Some(source) = record.get("source").and_then(Value::as_str) else {
         return false;
     };
-    if !is_valid_knowledge_source(source) {
+    if !is_valid_backup_source(source) {
         return false;
     }
     let Some(record_id) = record.get("recordId").and_then(Value::as_str) else {
@@ -1366,7 +1343,7 @@ pub fn verify_backup_chunk_line(
             let Some(source) = rec_obj.get("source").and_then(Value::as_str) else {
                 return Err("Backup chứa nguồn kiến thức không hợp lệ.".into());
             };
-            if !is_valid_knowledge_source(source) {
+            if !is_valid_backup_source(source) {
                 return Err("Backup chứa nguồn kiến thức không hợp lệ.".into());
             }
             if !allowed_sources.iter().any(|s| s == source) {
