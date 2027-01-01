@@ -67,7 +67,14 @@ const knowledgeWorkerPool: SharedKnowledgeWorkerPool = (() => {
   function broadcast(error: Error) {
     const doomed = worker;
     worker = null;
-    doomed?.terminate();
+    if (doomed) {
+      try {
+        doomed.postMessage({ type: 'terminate' });
+      } catch {
+        doomed.terminate();
+      }
+      setTimeout(() => doomed.terminate(), 100);
+    }
     for (const handler of [...lostHandlers]) handler(error);
   }
 
@@ -104,6 +111,17 @@ const knowledgeWorkerPool: SharedKnowledgeWorkerPool = (() => {
 
 export function recycleKnowledgeWorker(error = new Error('Worker kho kiến thức đã được khởi động lại để giải phóng RPC bị treo.')) {
   knowledgeWorkerPool.recycle(error);
+}
+
+if (typeof window !== 'undefined') {
+  let shutdownRequested = false;
+  const shutdownKnowledgeWorker = () => {
+    if (shutdownRequested) return;
+    shutdownRequested = true;
+    knowledgeWorkerPool.recycle(new Error('Trang đang đóng; giải phóng kết nối SQLite.'));
+  };
+  window.addEventListener('beforeunload', shutdownKnowledgeWorker, { once: true });
+  window.addEventListener('pagehide', shutdownKnowledgeWorker, { once: true });
 }
 
 function validateTimeout(timeoutMs: number) {

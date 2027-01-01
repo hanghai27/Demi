@@ -26,6 +26,8 @@ import App from './app/App.tsx';
 import {
   DEFAULT_LLM_MODEL,
   LLM_ERROR_PREFIX,
+  LLM_MEMORY_EXHAUSTED_CODE,
+  LLM_MEMORY_EXHAUSTED_NOTE,
   LLM_MODEL_CATALOG,
   LLM_SYSTEM_PROMPT,
   normalizeConversationHistory,
@@ -831,8 +833,8 @@ describe('LLM worker generation protocol', () => {
     ]);
   });
 
-  it('prefers q4 and filters out disallowed q4f16/fp32 for WebGPU', async () => {
-    transformerMocks.getAvailableDtypes.mockResolvedValue(['fp32', 'q4f16', 'q4']);
+  it('prefers q4 and never selects fp32 for WebGPU', async () => {
+    transformerMocks.getAvailableDtypes.mockResolvedValue(['fp32', 'q4']);
 
     await loadModel();
 
@@ -840,6 +842,18 @@ describe('LLM worker generation protocol', () => {
       'text-generation',
       DEFAULT_LLM_MODEL.id,
       expect.objectContaining({ device: 'webgpu', dtype: 'q4' })
+    );
+  });
+
+  it('uses q4f16 when q4 is unavailable and never falls back to fp32', async () => {
+    transformerMocks.getAvailableDtypes.mockResolvedValue(['fp32', 'q4f16']);
+
+    await loadModel();
+
+    expect(transformerMocks.pipeline).toHaveBeenCalledWith(
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({ device: 'webgpu', dtype: 'q4f16' })
     );
   });
 
@@ -870,6 +884,13 @@ describe('LLM worker generation protocol', () => {
       DEFAULT_LLM_MODEL.id,
       expect.objectContaining({ device: 'wasm', dtype: 'q4' })
     );
+    expect(transformerMocks.pipeline).toHaveBeenCalledWith(
+      'text-generation',
+      DEFAULT_LLM_MODEL.id,
+      expect.objectContaining({
+        session_options: { enableMemPattern: false },
+      })
+    );
     expect(scope.messages).toContainEqual(expect.objectContaining({
       requestId: 1,
       type: 'loaded',
@@ -897,13 +918,13 @@ describe('LLM worker generation protocol', () => {
       2,
       'text-generation',
       DEFAULT_LLM_MODEL.id,
-      expect.objectContaining({ device: 'wasm', dtype: 'int8' })
+      expect.objectContaining({ device: 'wasm', dtype: 'q4' })
     );
     expect(scope.messages).toContainEqual(expect.objectContaining({
       requestId: 1,
       type: 'loaded',
       device: 'wasm',
-      dtype: 'int8',
+      dtype: 'q4',
     }));
   });
 
@@ -1052,7 +1073,8 @@ describe('LLM worker generation protocol', () => {
       expect.arrayContaining([]),
       expect.objectContaining({
         do_sample: false,
-        max_new_tokens: 160,
+        max_length: 1024,
+        max_new_tokens: 256,
       })
     );
 
@@ -1064,7 +1086,7 @@ describe('LLM worker generation protocol', () => {
     vi.stubGlobal('self', mtScope);
     await import('./infrastructure/workers/llm.worker.ts');
     await mtScope.dispatch({ requestId: 15, type: 'load', model: DEFAULT_LLM_MODEL });
-    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(7);
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
 
     const mtRun = mtScope.dispatch({
       requestId: 16,
@@ -1078,9 +1100,95 @@ describe('LLM worker generation protocol', () => {
       expect.objectContaining({
         do_sample: true,
         top_k: 20,
-        max_new_tokens: 224,
+        max_length: 1024,
+        max_new_tokens: 256,
       })
     );
+  });
+
+  it('retries a WASM bad_alloc with one thread and disposes the failed pipeline', async () => {
+    vi.stubGlobal('navigator', {
+      hardwareConcurrency: 8,
+      gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
+    });
+    vi.stubGlobal('SharedArrayBuffer', globalThis.SharedArrayBuffer || ArrayBuffer);
+    scope.crossOriginIsolated = true;
+
+    const failedDispose = vi.fn().mockResolvedValue(undefined);
+    const retryGenerator = Object.assign(
+      vi.fn().mockResolvedValue(undefined),
+      { tokenizer: {}, dispose: vi.fn().mockResolvedValue(undefined) },
+    );
+    const failedGenerator = Object.assign(
+      vi.fn()
+        .mockRejectedValue(new Error('OrtRun ERROR_CODE: 6 std::bad_alloc')),
+      { tokenizer: {}, dispose: failedDispose },
+    );
+    transformerMocks.pipeline
+      .mockResolvedValueOnce(failedGenerator)
+      .mockResolvedValueOnce(retryGenerator);
+
+    await loadModel();
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(2);
+    const running = scope.dispatch({
+      requestId: 25,
+      type: 'generate',
+      prompt: 'Câu hỏi có ngữ cảnh lớn',
+    });
+    await running;
+
+    expect(failedDispose).toHaveBeenCalledOnce();
+    expect(transformerMocks.pipeline).toHaveBeenCalledTimes(2);
+    expect(transformerMocks.env.backends.onnx.wasm.numThreads).toBe(1);
+    expect(scope.messages).toContainEqual(expect.objectContaining({
+      requestId: 25,
+      type: 'runtime-changed',
+      reason: 'wasm-memory-reduced-threads',
+    }));
+    expect(retryGenerator).toHaveBeenLastCalledWith(
+      expect.any(Array),
+      expect.objectContaining({ max_length: 1024, max_new_tokens: 256 }),
+    );
+    expect(terminals(25)).toContainEqual(expect.objectContaining({
+      requestId: 25,
+      type: 'complete',
+    }));
+  });
+
+  it('returns a clear memory error when a one-thread WASM retry still exhausts memory', async () => {
+    vi.stubGlobal('navigator', {
+      hardwareConcurrency: 8,
+      gpu: { requestAdapter: vi.fn().mockResolvedValue(null) },
+    });
+    vi.stubGlobal('SharedArrayBuffer', globalThis.SharedArrayBuffer || ArrayBuffer);
+    scope.crossOriginIsolated = true;
+    const failedDispose = vi.fn().mockResolvedValue(undefined);
+    const retryDispose = vi.fn().mockResolvedValue(undefined);
+    const failedGenerator = Object.assign(
+      vi.fn().mockRejectedValue(new Error('std::bad_alloc')),
+      { tokenizer: {}, dispose: failedDispose },
+    );
+    const retryGenerator = Object.assign(
+      vi.fn().mockRejectedValue(new Error('std::bad_alloc')),
+      { tokenizer: {}, dispose: retryDispose },
+    );
+    transformerMocks.pipeline
+      .mockResolvedValueOnce(failedGenerator)
+      .mockResolvedValueOnce(retryGenerator);
+
+    await loadModel();
+    await scope.dispatch({ requestId: 26, type: 'generate', prompt: 'Xin chào' });
+
+    expect(failedDispose).toHaveBeenCalledOnce();
+    expect(retryDispose).toHaveBeenCalledOnce();
+    expect(terminals(26)).toEqual([
+      expect.objectContaining({
+        requestId: 26,
+        type: 'error',
+        code: LLM_MEMORY_EXHAUSTED_CODE,
+        error: expect.stringContaining(LLM_MEMORY_EXHAUSTED_NOTE),
+      }),
+    ]);
   });
 
   it('serializes load and remove-cache lifecycle commands and rejects concurrent generate with BUSY', async () => {
@@ -1201,9 +1309,9 @@ describe('WASM thread resolution and chat streaming optimization', () => {
 
     vi.stubGlobal('self', { crossOriginIsolated: true });
     vi.stubGlobal('SharedArrayBuffer', ArrayBuffer);
-    expect(resolveOptimalWasmThreads()).toBe(7);
+    expect(resolveOptimalWasmThreads()).toBe(2);
     configureOnnxWasmPaths(fakeEnv, 'wasm');
-    expect(fakeEnv.env.backends.onnx.wasm.numThreads).toBe(7);
+    expect(fakeEnv.env.backends.onnx.wasm.numThreads).toBe(2);
     expect(fakeEnv.env.backends.onnx.wasm.simd).toBe(true);
     expect(fakeEnv.env.backends.onnx.wasm.proxy).toBe(false);
   });
@@ -1260,8 +1368,10 @@ describe('WASM thread resolution and chat streaming optimization', () => {
       resolve: (value?: unknown) => void;
       callbacks: { onToken: (text: string) => void } & Record<string, unknown>;
     };
-    const generateMock = vi.fn((_payload, callbacks) => new Promise((resolve) => {
+    let rejectGenerate!: (error: unknown) => void;
+    const generateMock = vi.fn((_payload, callbacks) => new Promise((resolve, reject) => {
       resolveGenerate = { resolve: resolve as (value?: unknown) => void, callbacks };
+      rejectGenerate = reject;
     }));
     const startTypewriterReply = vi.fn();
     const kbEntry = {
@@ -1374,6 +1484,23 @@ describe('WASM thread resolution and chat streaming optimization', () => {
       expect(messages[messages.length - 1].isStreaming).toBe(false);
     });
     expect(messages[messages.length - 1].text).toBe('Xin chào bạn!');
+
+    controller.handleSendMessage('bảng chữ cái tiếng anh gồm những chữ');
+    await vi.waitFor(() => {
+      expect(generateMock).toHaveBeenCalledTimes(3);
+    });
+    const memoryError = new Error(LLM_MEMORY_EXHAUSTED_NOTE) as Error & { code: string };
+    memoryError.code = LLM_MEMORY_EXHAUSTED_CODE;
+    rejectGenerate(memoryError);
+    await vi.waitFor(() => {
+      expect(messages[messages.length - 1].isStreaming).toBe(false);
+    });
+    expect(messages[messages.length - 1]).toEqual(expect.objectContaining({
+      text: expect.stringContaining(kbEntry.answer),
+      aiMode: 'knowledge',
+      isError: false,
+    }));
+    expect(messages[messages.length - 1].text).toContain(LLM_MEMORY_EXHAUSTED_NOTE);
   });
 
   it('respects live isTypingRef, isStreamingRef, isDataLoadingRef, and llmStatusRef without recreating createChatController', () => {

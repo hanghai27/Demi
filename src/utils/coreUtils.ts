@@ -1117,10 +1117,9 @@ export function isWasmMultiThreadingSupported() {
 export function resolveOptimalWasmThreads() {
   if (!isWasmMultiThreadingSupported()) return 1;
   const cores = typeof navigator !== 'undefined'
-    ? (Number(navigator.hardwareConcurrency) || 4)
-    : 4;
-  if (cores <= 2) return Math.max(1, cores);
-  return Math.min(8, cores - 1);
+    ? navigator.hardwareConcurrency ?? 2
+    : 2;
+  return Math.min(2, Math.max(1, cores - 1));
 }
 
 interface TransformersOnnxWasmEnv {
@@ -1147,13 +1146,22 @@ interface TransformersModuleLike {
   };
 }
 
-export function configureOnnxWasmPaths(transformers: unknown, device = 'wasm') {
+export function configureOnnxWasmPaths(
+  transformers: unknown,
+  device = 'wasm',
+  threadLimit?: number,
+) {
   const wasmEnv = (transformers as TransformersModuleLike | null | undefined)
     ?.env?.backends?.onnx?.wasm;
   if (!wasmEnv) return;
   wasmEnv.proxy = false;
   wasmEnv.simd = true;
-  wasmEnv.numThreads = device === 'webgpu' ? 1 : resolveOptimalWasmThreads();
+  const optimalThreads = resolveOptimalWasmThreads();
+  wasmEnv.numThreads = device === 'webgpu'
+    ? 1
+    : threadLimit === undefined
+      ? optimalThreads
+      : Math.max(1, Math.min(optimalThreads, Math.floor(threadLimit)));
   // @huggingface/transformers defaults wasmPaths to the WebGPU .asyncify build,
   // which omits CPU GatherBlockQuantized needed by quantized models on WASM.
   const suffix = device === 'webgpu' ? '.asyncify' : '';

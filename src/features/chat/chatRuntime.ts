@@ -45,6 +45,8 @@ import {
   DEFAULT_LLM_MODEL_ID,
   LLM_ERROR_PREFIX,
   LLM_IDLE_UNLOAD_MS,
+  LLM_MEMORY_EXHAUSTED_CODE,
+  LLM_MEMORY_EXHAUSTED_NOTE,
   normalizeConversationHistory,
   type KnowledgeEntry,
 } from '../../engines/engines.ts';
@@ -2788,6 +2790,44 @@ export function createChatController({
         const remainingTokens = takePendingTokens();
         if (!isCurrentLLMGeneration(generationId) || !isCurrentConversationTurn(turnId)) return;
         const message = formatErrorMessage(error, 'Lỗi suy luận không xác định.');
+        const errorCode = error !== null && typeof error === 'object'
+          ? (error as { code?: unknown }).code
+          : undefined;
+        if (
+          errorCode === LLM_MEMORY_EXHAUSTED_CODE &&
+          tierEval.tier <= 2 &&
+          result.entry?.answer
+        ) {
+          const source = String(result.entry.source || '');
+          const fallbackAnswer = tierEval.tier === 1
+            ? formatTier1DirectAnswer(result.entry)
+            : String(result.entry.answer || result.answer);
+          setMessages((prev) => prev.map((item) =>
+            item.id === botId
+              ? {
+                  ...item,
+                  text: `${fallbackAnswer}\n\n${LLM_MEMORY_EXHAUSTED_NOTE}`,
+                  isError: false,
+                  isStreaming: false,
+                  aiMode: 'knowledge',
+                  ...(source ? { knowledgeSource: source } : {}),
+                  ...(citations.length ? { citations } : {}),
+                }
+              : item
+          ));
+          activeBotIdRef.current = null;
+          setIsStreaming(false);
+          setLLMState((current: LLMRuntimeState) => ({
+            ...current,
+            status: 'not-loaded',
+            device: null,
+            dtype: null,
+            cached: null,
+            error: message,
+          }));
+          scheduleLLMIdleUnload();
+          return;
+        }
         const finalSpeedMeta = computeSpeedMeta();
         setMessages((prev) => prev.map((item) =>
           item.id === botId

@@ -1,5 +1,7 @@
 import {
   DEFAULT_LLM_MODEL,
+  LLM_MEMORY_EXHAUSTED_CODE,
+  LLM_MEMORY_EXHAUSTED_NOTE,
   LLM_MODEL_CATALOG,
   buildAlternatingChatMessages,
 } from '../../engines/engines.ts';
@@ -8,6 +10,7 @@ import {
   configureTransformersEnv,
   formatErrorMessage,
   isWasmMultiThreadingSupported,
+  resolveOptimalWasmThreads,
   type TransformersModule,
   type UnknownRecord,
 } from '../../utils/coreUtils.ts';
@@ -27,7 +30,7 @@ interface RuntimeChoice {
   adapter?: GPUAdapter | null;
 }
 
-const DISALLOWED_DTYPES = new Set(['fp32', 'q4f16']);
+const DISALLOWED_DTYPES = new Set(['fp32']);
 const LEGACY_MODEL_CACHE_TOKENS = ['qwen2.5-0.5b', 'qwen3-0.6b'];
 let legacyCachePurged = false;
 
@@ -188,6 +191,24 @@ function isWebGpuRuntimeError(error: unknown): boolean {
   return /unaligned accesses|RuntimeError/i.test(message);
 }
 
+function isWasmOutOfMemory(error: unknown): boolean {
+  const record = error !== null && typeof error === 'object'
+    ? error as Record<string, unknown>
+    : null;
+  const message = formatErrorMessage(error, String(error ?? ''));
+  return record?.code === 6 ||
+    /ERROR_CODE\s*:\s*6|std::bad_alloc|bad_alloc|out of memory/i.test(message);
+}
+
+function createMemoryExhaustedError(cause: unknown): Error & { code: string } {
+  const error = new Error(
+    `${LLM_MEMORY_EXHAUSTED_NOTE} Hãy thử lại sau khi giải phóng bộ nhớ trình duyệt.`,
+    { cause },
+  ) as Error & { code: string };
+  error.code = LLM_MEMORY_EXHAUSTED_CODE;
+  return error;
+}
+
 function resetLoadedModelState() {
   activeModelId = null;
   activeModelRevision = null;
@@ -278,8 +299,8 @@ function getRuntimePreferences(model: CatalogModel) {
     expectedDevices: model.runtimeCompatibility?.expectedDevices || ['webgpu', 'wasm'],
     quantization,
     flexible,
-    preferredWebGpuDtypes: flexible ? ['q4', 'int8', 'q8'] : [quantization],
-    preferredWasmDtypes: flexible ? ['int8', 'q8', 'q4'] : [quantization],
+    preferredWebGpuDtypes: flexible ? ['q4', 'q4f16', 'int8'] : [quantization],
+    preferredWasmDtypes: flexible ? ['q4', 'q4f16', 'int8'] : [quantization],
   };
 }
 
@@ -290,7 +311,7 @@ function filterAllowedDtypes(dtypes: readonly string[]): string[] {
 function selectWasmDtype(model: CatalogModel, dtypes: readonly string[], notFoundMessage: string) {
   const { quantization, preferredWasmDtypes } = getRuntimePreferences(model);
   if (DISALLOWED_DTYPES.has(quantization)) {
-    throw new Error('Không hỗ trợ định dạng lượng tử hóa nặng hoặc không tương thích: ' + quantization);
+    throw new Error('Không hỗ trợ định dạng không lượng tử hóa fp32: ' + quantization);
   }
   const allowed = filterAllowedDtypes(dtypes);
   const dtype = preferredWasmDtypes.find((item) => allowed.includes(item));
@@ -328,7 +349,7 @@ async function chooseRuntime(model: CatalogModel): Promise<RuntimeChoice> {
   const dtype = selectWasmDtype(
     model,
     dtypes,
-    'Model không có định dạng lượng tử hóa tương thích với WASM (cần int8, q8 hoặc q4).',
+    'Model không có định dạng lượng tử hóa tương thích với WASM (cần q4, q4f16 hoặc int8).',
   );
 
   return {
@@ -348,7 +369,7 @@ async function chooseWasmRuntime(model: CatalogModel): Promise<RuntimeChoice> {
   const dtype = selectWasmDtype(
     model,
     dtypes,
-    'Model không có định dạng WASM tương thích với cấu hình hiện tại (cần int8, q8 hoặc q4).',
+    'Model không có định dạng WASM tương thích với cấu hình hiện tại (cần q4, q4f16 hoặc int8).',
   );
   return { device: 'wasm', dtype, reason: 'wasm-fallback' };
 }
@@ -456,13 +477,18 @@ function setOnnxWebGpuAdapter(transformers: unknown, adapter: unknown) {
   webgpuEnv.adapter = adapter || undefined;
 }
 
-async function createPipeline(model: CatalogModel, options: RuntimeChoice, requestId: number): Promise<TextGenerationGenerator> {
+async function createPipeline(
+  model: CatalogModel,
+  options: RuntimeChoice,
+  requestId: number,
+  wasmThreadLimit?: number,
+): Promise<TextGenerationGenerator> {
   const transformers = await getTransformers();
   const { pipeline } = transformers;
   const { adapter, reason: _reason, ...pipelineOptions } = options;
   setOnnxWebGpuAdapter(transformers, pipelineOptions.device === 'webgpu' ? adapter : null);
-  if (initializedWasmDevice !== pipelineOptions.device) {
-    configureOnnxWasmPaths(transformers, pipelineOptions.device);
+  if (initializedWasmDevice !== pipelineOptions.device || wasmThreadLimit !== undefined) {
+    configureOnnxWasmPaths(transformers, pipelineOptions.device, wasmThreadLimit);
     initializedWasmDevice = pipelineOptions.device;
   }
 
@@ -471,6 +497,7 @@ async function createPipeline(model: CatalogModel, options: RuntimeChoice, reque
     dtype: pipelineOptions.dtype as TextGenPipelineOptions['dtype'],
     revision: model.revision,
     progress_callback: progressCallback(requestId) as TextGenPipelineOptions['progress_callback'],
+    session_options: { enableMemPattern: false },
   };
 
   if (pipelineOptions.device !== 'webgpu') {
@@ -641,11 +668,11 @@ function getInferenceRuntimeProfile(device: string | null) {
   if (device === 'webgpu') {
     return {
       maxPairs: 3,
-      maxChars: 2800,
-      maxItemChars: 1000,
+      maxChars: 1800,
+      maxItemChars: 700,
       maxContextItems: 3,
-      maxContextChars: 900,
-      defaultMaxNewTokens: 256,
+      maxContextChars: 600,
+      defaultMaxNewTokens: 384,
       doSample: true,
       topK: 24,
     };
@@ -653,11 +680,11 @@ function getInferenceRuntimeProfile(device: string | null) {
   if (isWasmMultiThreadingSupported()) {
     return {
       maxPairs: 2,
-      maxChars: 2000,
-      maxItemChars: 800,
+      maxChars: 1400,
+      maxItemChars: 600,
       maxContextItems: 2,
-      maxContextChars: 800,
-      defaultMaxNewTokens: 224,
+      maxContextChars: 550,
+      defaultMaxNewTokens: 256,
       doSample: true,
       topK: 20,
     };
@@ -669,7 +696,7 @@ function getInferenceRuntimeProfile(device: string | null) {
     maxItemChars: 450,
     maxContextItems: 2,
     maxContextChars: 500,
-    defaultMaxNewTokens: 160,
+    defaultMaxNewTokens: 256,
     doSample: false,
     topK: 0,
   };
@@ -695,7 +722,8 @@ function buildGenerationOptions(
   stoppingCriteriaList.push(criteria);
 
   return {
-    max_new_tokens: Math.max(32, Math.min(rawMaxTokens, 768)),
+    max_length: 1024,
+    max_new_tokens: Math.max(32, Math.min(rawMaxTokens, 384)),
     do_sample: doSample,
     ...(doSample
       ? {
@@ -815,12 +843,68 @@ async function generate(requestId: number, payload: UnknownRecord) {
       return generatedText;
     };
 
+    let wasmMemoryRetryUsed = false;
+    const runWithMemoryRecovery = async (
+      runtimeProfile: RuntimeProfile,
+      firstTokenTimeoutMs: number | null = null,
+    ) => {
+      try {
+        return await run({ runtimeProfile, firstTokenTimeoutMs });
+      } catch (error) {
+        if (
+          !isWasmOutOfMemory(error) ||
+          activeDevice !== 'wasm' ||
+          wasmMemoryRetryUsed ||
+          resolveOptimalWasmThreads() <= 1
+        ) {
+          throw error;
+        }
+        if (stopRequested) throw error;
+
+        wasmMemoryRetryUsed = true;
+        if (emittedAnyToken) {
+          emittedAnyToken = false;
+          send(requestId, { type: 'reset' });
+        }
+        emitStatusProgress(requestId, 'wasm-memory-retry', null);
+
+        const model = LLM_MODEL_CATALOG.find((item) => item.id === activeModelId);
+        if (!model) throw error;
+        const failedGenerator = generator;
+        generator = null;
+        if (failedGenerator?.dispose) {
+          try {
+            await failedGenerator.dispose();
+          } catch (disposeError) {
+            console.info('Demi: không thể giải phóng hoàn toàn pipeline sau lỗi bộ nhớ.', disposeError);
+          }
+        }
+
+        const dtype = activeDtype || 'int8';
+        const retryOptions: RuntimeChoice = {
+          device: 'wasm',
+          dtype,
+          reason: 'wasm-memory-retry',
+        };
+        generator = await createPipeline(model, retryOptions, requestId, 1);
+        activeDevice = 'wasm';
+        activeDtype = dtype;
+        interruptCriteria = new InterruptableStoppingCriteria();
+        send(requestId, {
+          type: 'runtime-changed',
+          device: activeDevice,
+          dtype: activeDtype,
+          reason: 'wasm-memory-reduced-threads',
+        });
+        return run({ runtimeProfile: getInferenceRuntimeProfile('wasm') });
+      }
+    };
+
     let text: string;
     try {
-      text = await run(
-        activeDevice === 'webgpu'
-          ? { firstTokenTimeoutMs: WEBGPU_FIRST_TOKEN_TIMEOUT_MS }
-          : undefined
+      text = await runWithMemoryRecovery(
+        initialProfile,
+        activeDevice === 'webgpu' ? WEBGPU_FIRST_TOKEN_TIMEOUT_MS : null,
       );
     } catch (gpuError) {
       if (stopRequested) {
@@ -902,7 +986,7 @@ async function generate(requestId: number, payload: UnknownRecord) {
       });
       const fallbackProfile = getInferenceRuntimeProfile(activeDevice);
       messages = buildAlternatingChatMessages(payload, fallbackProfile);
-      text = await run({ runtimeProfile: fallbackProfile });
+      text = await runWithMemoryRecovery(fallbackProfile);
     }
 
     send(requestId, {
@@ -916,6 +1000,19 @@ async function generate(requestId: number, payload: UnknownRecord) {
     if (stopRequested) {
       emitCancelled(requestId, activeDevice, activeDtype);
       return;
+    }
+    if (isWasmOutOfMemory(error)) {
+      const failedGenerator = generator;
+      generator = null;
+      if (failedGenerator?.dispose) {
+        try {
+          await failedGenerator.dispose();
+        } catch (disposeError) {
+          console.info('Demi: không thể giải phóng pipeline sau lỗi bộ nhớ.', disposeError);
+        }
+      }
+      resetLoadedModelState();
+      throw createMemoryExhaustedError(error);
     }
     const generationError = error as Error & { code?: string };
     if (isInputOrTemplateError(generationError)) {
@@ -967,7 +1064,7 @@ self.addEventListener('message', async (event) => {
 
         const dtypes = await getAvailableDtypes(modelId, {
           revision: model.revision,
-        }).catch(() => ['q4', 'int8', 'q8']);
+        }).catch(() => ['q4', 'q4f16', 'int8']);
         const variants = dtypes?.length ? dtypes : [null];
         const results: { modelId: string; result: { filesDeleted?: number } }[] = [];
         for (const dtype of variants) {

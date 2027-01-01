@@ -87,6 +87,7 @@ import {
   replaceAllLearnedKnowledge,
   resolveLearnedKnowledgeReview,
   saveLearnedKnowledgeRecord,
+  openSqliteDatabaseWithOpfsLock,
 } from './infrastructure/knowledgeStore.ts';
 import { createFullBackup, LEARNED_KEY, parseFullBackup, CHAT_STORAGE_KEY, CUSTOM_KNOWLEDGE_BASE_KEY, CUSTOM_KNOWLEDGE_KEY, DEPRECATED_KNOWLEDGE_STORAGE_KEYS, LEARNING_SETTINGS_KEY, UNKNOWN_QUESTIONS_KEY, restoreFullBackup, clearChatHistory, clearUnknownQuestions, createKnowledgeExport, getKnowledgeOverrides, loadChatHistory, mergeKnowledgeEntries, parseKnowledgeFile, parseKnowledgeImport, purgeDeprecatedKnowledgeLocalStorage, saveChatHistory, recordUnknownQuestion, loadUnknownQuestions, createKnowledgeExportReport, createKnowledgeExportReportAsync, semanticDuplicate, resolveKnowledgeExportConflicts, createLearningSnapshot, restoreLearningSnapshot, loadLearningHistory, recordLearningHistory, deleteLearningHistoryEntry, clearLearningHistory, loadLearningSettings, saveLearningSettings, serializeJsonBlobAsync } from './utils/coreUtils.ts';
 import { createKnowledgeController, createVerifiedKnowledgeExport, installKnowledgePack, parseKnowledgePackJsonl, prepareVerifiedExportReport, resolveVerifiedExportReport, sha256Hex, verifyKnowledgeExportResolution } from './features/chat/chatRuntime.ts';
@@ -97,6 +98,72 @@ import { acquireLegacyKnowledgeWriteBarrier, GENERATION_CUTOVER_KEY, LEGACY_KNOW
 type StubSearchClient = Awaited<ReturnType<typeof createKnowledgeSearchClient>>;
 type ReviewStateRecord = { conflicts: Array<Record<string, unknown>>; verifiedData?: unknown; [key: string]: unknown };
 type TestStorageValue = { [index: number]: TestStorageValue; [key: string]: TestStorageValue };
+
+test('holds the OPFS Web Lock until SQLite closes and retries one busy lock after 500ms', async () => {
+  let locked = false;
+  let closed = false;
+  const db: SqliteDatabase = {
+    exec: () => undefined,
+    prepare: () => {
+      throw new Error('Unexpected statement in lock test.');
+    },
+    close: () => {
+      closed = true;
+    },
+    isOpen: () => !closed,
+  };
+  const grantedLock = { name: 'demi-opfs-sqlite-lock', mode: 'exclusive' } as Lock;
+  const grantingLockManager = {
+    request: async (
+      _name: string,
+      _options: LockOptions,
+      callback: (lock: Lock | null) => Promise<void>,
+    ) => {
+      locked = true;
+      try {
+        await callback(grantedLock);
+      } finally {
+        locked = false;
+      }
+    },
+  } as Pick<LockManager, 'request'>;
+
+  const opened = await openSqliteDatabaseWithOpfsLock(async () => db, grantingLockManager);
+  assert.equal(opened, db);
+  assert.equal(locked, true);
+  opened?.close();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(locked, false);
+
+  let busyAttempts = 0;
+  let openedWhileBusy = false;
+  const busyLockManager = {
+    request: async (
+      _name: string,
+      _options: LockOptions,
+      callback: (lock: Lock | null) => Promise<void>,
+    ) => {
+      busyAttempts += 1;
+      await callback(null);
+    },
+  } as Pick<LockManager, 'request'>;
+  const busyResult = await openSqliteDatabaseWithOpfsLock(async () => {
+    openedWhileBusy = true;
+    return db;
+  }, busyLockManager);
+
+  assert.equal(busyResult, null);
+  assert.equal(busyAttempts, 2);
+  assert.equal(openedWhileBusy, false);
+
+  let openedWithoutLockApi = false;
+  const unsupportedLockResult = await openSqliteDatabaseWithOpfsLock(async () => {
+    openedWithoutLockApi = true;
+    return db;
+  }, null);
+  assert.equal(unsupportedLockResult, null);
+  assert.equal(openedWithoutLockApi, false);
+});
 
 function createStubSearchClient() {
   return {
@@ -2807,6 +2874,8 @@ test('rejects worker errors and terminates the worker after a request timeout', 
   const timeoutRequest = timeoutClient.search('Câu hỏi', { timeoutMs: 5 });
   const timeoutWorker = getLastWorker();
   await assert.rejects(timeoutRequest, /vượt quá thời gian chờ 5 ms/);
+  assert.equal(timeoutWorker.messages.at(-1)?.type, 'terminate');
+  await new Promise<void>((resolve) => setTimeout(resolve, 120));
   assert.equal(timeoutWorker.terminated, true);
 });
 
@@ -2824,6 +2893,8 @@ test('aborting one operation terminates the worker and rejects all pending reque
 
   await assert.rejects(cancelledRequest, { name: 'AbortError' });
   await assert.rejects(concurrentRequest, /đã dừng do một yêu cầu bị hủy/);
+  assert.equal(worker.messages.at(-1)?.type, 'terminate');
+  await new Promise<void>((resolve) => setTimeout(resolve, 120));
   assert.equal(worker.terminated, true);
 });
 });
@@ -4007,7 +4078,7 @@ test('uses the pinned Gemma 3 270M Instruct ONNX model and removes legacy models
   assert.doesNotMatch(catalog, /Qwen3-0\.6B-ONNX/);
   assert.doesNotMatch(worker, /LEGACY_LLM_MODELS/);
   assert.match(worker, /clear_pipeline_cache/);
-  assert.match(worker, /DISALLOWED_DTYPES = new Set\(\['fp32', 'q4f16'\]\)/);
+  assert.match(worker, /DISALLOWED_DTYPES = new Set\(\['fp32'\]\)/);
   assert.equal(learningFeature.includes('Xóa mô hình Gemma 3 270M ONNX (gemma-3-270m-it-ONNX) khỏi trình duyệt?'), true);
   assert.match(learningFeature, /Xóa mô hình gemma-3-270m-it-ONNX/);
   assert.doesNotMatch(learningFeature, /Qwen/i);

@@ -42,6 +42,7 @@ import {
 import * as knowledgeStoreModule from '../knowledgeStore.ts';
 import {
   clearPretrainedEmbeddingIndex,
+  closeSqliteKnowledgeDb,
   deserializeRpcArgs,
   rebuildPretrainedEmbeddingIndex,
   requireSqliteKnowledgeDb,
@@ -2360,7 +2361,29 @@ const SUPPORTED_WORKER_TYPES = new Set([
 ]);
 
 if (isDedicatedWorkerEnv) {
+  self.addEventListener('beforeunload', () => {
+    void closeSqliteKnowledgeDb().catch((error: unknown) => {
+      console.info('Demi: không thể đóng SQLite trước khi worker thoát.', error);
+    });
+  });
   self.addEventListener('message', async (event) => {
+    const incoming = event.data || {};
+    if (incoming.type === 'terminate') {
+      try {
+        for (const reader of rpcStreamReaders.values()) {
+          await reader.cancel();
+        }
+        rpcStreamReaders.clear();
+        workerFlatIndex.clear();
+        await closeSqliteKnowledgeDb();
+      } catch (error) {
+        console.info('Demi: lỗi khi đóng kho SQLite của worker.', error);
+      } finally {
+        self.close();
+      }
+      return;
+    }
+
     await wasmRuntimeReady;
     const {
       requestId,
@@ -2375,9 +2398,9 @@ if (isDedicatedWorkerEnv) {
       choices,
       precomputedReport,
       force,
-    } = event.data || {};
+    } = incoming;
     if (typeof type === 'string' && type.startsWith('db-')) {
-      await handleDbRequest(event.data || {});
+      await handleDbRequest(incoming);
       return;
     }
     if (!Number.isSafeInteger(requestId) || requestId < 1) return;

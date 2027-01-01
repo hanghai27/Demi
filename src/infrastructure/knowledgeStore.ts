@@ -815,8 +815,89 @@ CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
 `;
 
 let sqliteKnowledgePromise: Promise<SqliteDatabase | null> | null = null;
+let sqliteSynchronizationChannel: BroadcastChannel | null = null;
+const sqliteRealmId = `${Date.now()}-${Math.random()}`;
+const sqliteSnapshotTransfers = new Map<string, {
+  db: SqliteDatabase;
+  ownerId: string | null;
+  received: number;
+  total: number | null;
+  importTail: Promise<void>;
+  timeout: ReturnType<typeof setTimeout>;
+  finish: (synced: boolean) => void;
+}>();
 
 const SQLITE_MEMORY_FILE_NAME = ':memory:';
+const SQLITE_OPFS_LOCK_NAME = 'demi-opfs-sqlite-lock';
+const SQLITE_OPFS_LOCK_RETRY_MS = 500;
+const SQLITE_MEMORY_SYNC_TIMEOUT_MS = 15_000;
+let sqliteKnowledgeUsesOpfs = false;
+
+type OpfsLockResult = { db: SqliteDatabase } | { busy: true } | { error: unknown };
+
+export async function openSqliteDatabaseWithOpfsLock(
+  openDatabase: () => Promise<SqliteDatabase>,
+  lockManager: Pick<LockManager, 'request'> | null =
+    typeof navigator === 'undefined' ? null : navigator.locks,
+): Promise<SqliteDatabase | null> {
+  if (!lockManager) return null;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    let settled = false;
+    let resolveResult!: (result: OpfsLockResult) => void;
+    const resultPromise = new Promise<OpfsLockResult>((resolve) => {
+      resolveResult = resolve;
+    });
+    const settle = (result: OpfsLockResult) => {
+      if (settled) return;
+      settled = true;
+      resolveResult(result);
+    };
+    const requestPromise = lockManager.request(
+      SQLITE_OPFS_LOCK_NAME,
+      { ifAvailable: true },
+      async (lock) => {
+        if (!lock) {
+          settle({ busy: true });
+          return;
+        }
+        let releaseLock!: () => void;
+        const holdLock = new Promise<void>((resolve) => {
+          releaseLock = resolve;
+        });
+        try {
+          const db = await openDatabase();
+          const close = db.close.bind(db);
+          let closed = false;
+          db.close = () => {
+            if (closed) return;
+            closed = true;
+            try {
+              close();
+            } finally {
+              releaseLock();
+            }
+          };
+          settle({ db });
+          await holdLock;
+        } catch (error) {
+          settle({ error });
+        }
+      },
+    );
+    void requestPromise.catch((error: unknown) => settle({ error }));
+
+    const result = await resultPromise;
+    if ('db' in result) return result.db;
+    if ('error' in result) throw result.error;
+
+    await requestPromise;
+    if (attempt === 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, SQLITE_OPFS_LOCK_RETRY_MS));
+    }
+  }
+  return null;
+}
 
 /**
  * [SQLITE] Lazily boots the SQLite WASM engine.
@@ -876,31 +957,50 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
           }
           return db;
         };
-        const openMemoryDb = (): SqliteDatabase | null => {
+        const openMemoryDb = async (syncFromPrimary = false): Promise<SqliteDatabase | null> => {
           const MemoryDb = oo1.DB;
           if (typeof MemoryDb !== 'function') return null;
-          return openSchema(new MemoryDb(SQLITE_MEMORY_FILE_NAME, 'c'));
+          sqliteKnowledgeUsesOpfs = false;
+          const db = openSchema(new MemoryDb(SQLITE_MEMORY_FILE_NAME, 'c'));
+          if (syncFromPrimary) {
+            await synchronizeMemoryStoreFromPrimary(db);
+          }
+          return db;
         };
         if (!preferOpfs) {
           return openMemoryDb();
         }
         try {
-          const poolUtil = typeof sqlite3.installOpfsSAHPoolVfs === 'function'
-            ? (await sqlite3.installOpfsSAHPoolVfs({ initialCapacity: 64 }) as unknown as {
-                OpfsSAHPoolDb?: SqliteDbCtor;
-              })
-            : null;
-          const DbCtor = poolUtil?.OpfsSAHPoolDb ?? oo1.OpfsSAHPoolDb ?? oo1.OpfsDb;
-          if (typeof DbCtor !== 'function') {
-            throw new Error('OPFS SQLite VFS is unavailable in this browser.');
-          }
-          return openSchema(new DbCtor(SQLITE_FILE_NAME));
+          const db = await openSqliteDatabaseWithOpfsLock(async () => {
+            const poolInstall = sqlite3.installOpfsSAHPoolVfs;
+            if (typeof poolInstall !== 'function') {
+              throw new Error('OPFS SQLite SAH pool VFS is unavailable in this browser.');
+            }
+            const poolResult = await poolInstall({ initialCapacity: 64 });
+            const poolUtil = poolResult !== null && typeof poolResult === 'object'
+              ? poolResult as { OpfsSAHPoolDb?: SqliteDbCtor }
+              : null;
+            const DbCtor = poolUtil?.OpfsSAHPoolDb ?? oo1.OpfsSAHPoolDb ?? oo1.OpfsDb;
+            if (typeof DbCtor !== 'function') {
+              throw new Error('OPFS SQLite database constructor is unavailable.');
+            }
+            const opened = openSchema(new DbCtor(SQLITE_FILE_NAME));
+            sqliteKnowledgeUsesOpfs = true;
+            ensureSqliteSynchronizationChannel();
+            return opened;
+          });
+          if (db) return db;
+          console.info(
+            'Demi: không lấy được khóa độc quyền OPFS SQLite; chuyển sang :memory: và đồng bộ bản ghi qua BroadcastChannel.',
+          );
+          return openMemoryDb(true);
         } catch (error) {
-          console.warn(
+          sqliteKnowledgeUsesOpfs = false;
+          console.info(
             'Demi: OPFS SQLite không khả dụng; chuyển sang lưu trữ tạm thời (:memory:).',
             error,
           );
-          return openMemoryDb();
+          return openMemoryDb(true);
         }
       } catch (error) {
         sqliteKnowledgePromise = null;
@@ -910,6 +1010,20 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
     })();
   }
   return sqliteKnowledgePromise;
+}
+
+export async function closeSqliteKnowledgeDb(): Promise<void> {
+  const pending = sqliteKnowledgePromise;
+  sqliteKnowledgePromise = null;
+  databasePromise = undefined;
+  try {
+    const db = pending ? await pending : null;
+    if (db?.isOpen()) db.close();
+  } finally {
+    sqliteKnowledgeUsesOpfs = false;
+    closeSqliteSynchronizationChannel();
+    closeGenerationBroadcastListener();
+  }
 }
 
 export async function requireSqliteKnowledgeDb(
@@ -2107,6 +2221,208 @@ function sqliteQueryRows(
     return rows;
   } finally {
     statement.finalize();
+  }
+}
+
+const SQLITE_SNAPSHOT_BATCH_SIZE = 250;
+const SQLITE_SNAPSHOT_BATCH_YIELD_INTERVAL = 16;
+
+function finishSqliteSnapshot(
+  requestId: string,
+  synced: boolean,
+): void {
+  const transfer = sqliteSnapshotTransfers.get(requestId);
+  if (!transfer) return;
+  sqliteSnapshotTransfers.delete(requestId);
+  clearTimeout(transfer.timeout);
+  transfer.finish(synced);
+}
+
+async function sendActiveGenerationSnapshot(
+  requestId: string,
+  requesterId: string,
+): Promise<void> {
+  if (!sqliteKnowledgeUsesOpfs || requesterId === sqliteRealmId) return;
+  const db = await sqliteKnowledgePromise;
+  if (!db || !sqliteKnowledgeUsesOpfs || !sqliteSynchronizationChannel) return;
+  const generationId = sqliteEnsureActiveGeneration(db).generationId;
+  const total = sqliteCountRecords(db, generationId);
+  sqliteSynchronizationChannel.postMessage({
+    type: 'sqlite-snapshot-start',
+    requestId,
+    ownerId: sqliteRealmId,
+    total,
+  });
+  for (let offset = 0; offset < total; offset += SQLITE_SNAPSHOT_BATCH_SIZE) {
+    const rows = sqliteQueryRows(
+      db,
+      'SELECT record FROM knowledge_records WHERE generationId = ? ORDER BY source, id LIMIT ? OFFSET ?',
+      [generationId, SQLITE_SNAPSHOT_BATCH_SIZE, offset],
+    );
+    const records = rows
+      .map((row) => sqliteDeserializeRecord(row.record, generationId))
+      .filter((record): record is GenerationKnowledgeRecord => record !== null);
+    sqliteSynchronizationChannel.postMessage({
+      type: 'sqlite-snapshot-batch',
+      requestId,
+      ownerId: sqliteRealmId,
+      records,
+    });
+    if (
+      (offset / SQLITE_SNAPSHOT_BATCH_SIZE + 1) % SQLITE_SNAPSHOT_BATCH_YIELD_INTERVAL === 0
+    ) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+  }
+  sqliteSynchronizationChannel.postMessage({
+    type: 'sqlite-snapshot-end',
+    requestId,
+    ownerId: sqliteRealmId,
+    total,
+  });
+}
+
+function ensureSqliteSynchronizationChannel(): BroadcastChannel | null {
+  if (typeof BroadcastChannel === 'undefined') return null;
+  if (sqliteSynchronizationChannel) return sqliteSynchronizationChannel;
+  try {
+    const channel = new BroadcastChannel('demi-generation');
+    channel.onmessage = (event: MessageEvent<unknown>) => {
+      const message = event.data !== null && typeof event.data === 'object' && !Array.isArray(event.data)
+        ? event.data as Record<string, unknown>
+        : null;
+      if (!message || typeof message.type !== 'string') return;
+
+      if (message.type === 'sqlite-snapshot-request') {
+        if (
+          typeof message.requestId === 'string' &&
+          typeof message.requesterId === 'string'
+        ) {
+          void sendActiveGenerationSnapshot(message.requestId, message.requesterId)
+            .catch((error: unknown) => {
+              console.info('Demi: không thể gửi bản sao kho SQLite qua BroadcastChannel.', error);
+            });
+        }
+        return;
+      }
+
+      if (typeof message.requestId !== 'string') return;
+      const transfer = sqliteSnapshotTransfers.get(message.requestId);
+      if (!transfer) return;
+      if (
+        typeof message.ownerId !== 'string' ||
+        (transfer.ownerId !== null && transfer.ownerId !== message.ownerId)
+      ) {
+        return;
+      }
+
+      if (message.type === 'sqlite-snapshot-start') {
+        if (!Number.isSafeInteger(message.total) || (message.total as number) < 0) {
+          finishSqliteSnapshot(message.requestId, false);
+          return;
+        }
+        transfer.ownerId = message.ownerId;
+        transfer.total = message.total as number;
+        return;
+      }
+      if (transfer.ownerId === null || transfer.ownerId !== message.ownerId) return;
+
+      if (message.type === 'sqlite-snapshot-batch') {
+        if (!Array.isArray(message.records)) return;
+        const records = message.records.filter(
+          (record): record is GenerationKnowledgeRecord =>
+            record !== null &&
+            typeof record === 'object' &&
+            !Array.isArray(record) &&
+            typeof (record as Record<string, unknown>).id === 'string' &&
+            typeof (record as Record<string, unknown>).source === 'string',
+        );
+        transfer.received += records.length;
+        transfer.importTail = transfer.importTail.then(async () => {
+          if (records.length) {
+            await putKnowledgeRecordsSqlite(transfer.db, records, {
+              batchSize: SQLITE_SNAPSHOT_BATCH_SIZE,
+              conflictPolicy: 'replace',
+              respectVerified: false,
+              prenormalized: true,
+            });
+          }
+        });
+        void transfer.importTail.catch((error: unknown) => {
+          console.info('Demi: không thể áp dụng bản sao kho SQLite trong :memory:.', error);
+          finishSqliteSnapshot(message.requestId as string, false);
+        });
+        return;
+      }
+
+      if (message.type === 'sqlite-snapshot-end') {
+        void transfer.importTail.then(() => {
+          finishSqliteSnapshot(
+            message.requestId as string,
+            transfer.total === transfer.received &&
+              message.total === transfer.received,
+          );
+        }).catch((error: unknown) => {
+          console.info('Demi: đồng bộ bản sao kho SQLite thất bại.', error);
+          finishSqliteSnapshot(message.requestId as string, false);
+        });
+      }
+    };
+    (channel as BroadcastChannel & { unref?: () => void }).unref?.();
+    sqliteSynchronizationChannel = channel;
+    return channel;
+  } catch (error) {
+    console.info('Demi: BroadcastChannel không khả dụng cho đồng bộ SQLite.', error);
+    return null;
+  }
+}
+
+async function synchronizeMemoryStoreFromPrimary(db: SqliteDatabase): Promise<void> {
+  const channel = ensureSqliteSynchronizationChannel();
+  if (!channel || typeof window === 'undefined' && !isDedicatedWorkerScope()) return;
+  sqliteEnsureActiveGeneration(db);
+
+  const requestId = `${sqliteRealmId}-${Date.now()}-${Math.random()}`;
+  const synced = await new Promise<boolean>((resolve) => {
+    const timeout = setTimeout(
+      () => finishSqliteSnapshot(requestId, false),
+      SQLITE_MEMORY_SYNC_TIMEOUT_MS,
+    );
+    sqliteSnapshotTransfers.set(requestId, {
+      db,
+      ownerId: null,
+      received: 0,
+      total: null,
+      importTail: Promise.resolve(),
+      timeout,
+      finish: resolve,
+    });
+    try {
+      channel.postMessage({
+        type: 'sqlite-snapshot-request',
+        requestId,
+        requesterId: sqliteRealmId,
+      });
+    } catch (error) {
+      console.info('Demi: không thể yêu cầu bản sao SQLite qua BroadcastChannel.', error);
+      finishSqliteSnapshot(requestId, false);
+    }
+  });
+  if (!synced) {
+    console.info(
+      'Demi: không nhận được bản sao SQLite từ tab đang giữ OPFS; :memory: sẽ dùng dữ liệu sẵn có trong phiên này.',
+    );
+  }
+}
+
+function closeSqliteSynchronizationChannel(): void {
+  for (const requestId of sqliteSnapshotTransfers.keys()) {
+    finishSqliteSnapshot(requestId, false);
+  }
+  try {
+    sqliteSynchronizationChannel?.close();
+  } finally {
+    sqliteSynchronizationChannel = null;
   }
 }
 
