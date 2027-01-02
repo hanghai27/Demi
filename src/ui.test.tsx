@@ -47,7 +47,7 @@ import {
 import { createBackupManagement } from './infrastructure/knowledgeStore.ts';
 import demiKnowledgeData from './data/demi-knowledge.json';
 import { buildLLMContext, createChatController, useModelRuntime, type ChatMessage } from './features/chat/chatRuntime.ts';
-import { configureOnnxWasmPaths, resolveOptimalWasmThreads, installWasmTextNormalizer, normalizeSearchText, normalizeText, rankLexicalCandidates } from './utils/coreUtils.ts';
+import { configureOnnxWasmPaths, getOnnxSessionOptions, resolveOptimalWasmThreads, shouldUseOfflineEmbeddingOnly, installWasmTextNormalizer, normalizeSearchText, normalizeText, rankLexicalCandidates } from './utils/coreUtils.ts';
 import { assertDemiWasmModule } from './bindings/demiWasm.ts';
 
 function mockElementScrollTo() {
@@ -1648,11 +1648,33 @@ describe('WASM thread resolution and chat streaming optimization', () => {
 
     vi.stubGlobal('self', { crossOriginIsolated: true });
     vi.stubGlobal('SharedArrayBuffer', ArrayBuffer);
+    vi.stubGlobal('navigator', { hardwareConcurrency: 2 });
+    expect(resolveOptimalWasmThreads()).toBe(1);
+    expect(shouldUseOfflineEmbeddingOnly()).toBe(true);
+    vi.stubGlobal('navigator', { hardwareConcurrency: 3 });
+    expect(resolveOptimalWasmThreads()).toBe(1);
+    expect(shouldUseOfflineEmbeddingOnly()).toBe(true);
+    vi.stubGlobal('navigator', { hardwareConcurrency: 4 });
     expect(resolveOptimalWasmThreads()).toBe(2);
-    configureOnnxWasmPaths(fakeEnv, 'wasm');
+    expect(shouldUseOfflineEmbeddingOnly()).toBe(true);
+    expect(resolveOptimalWasmThreads(1)).toBe(1);
+    vi.stubGlobal('navigator', { hardwareConcurrency: 8 });
+    expect(resolveOptimalWasmThreads()).toBe(2);
+    expect(shouldUseOfflineEmbeddingOnly()).toBe(false);
+    expect(configureOnnxWasmPaths(fakeEnv, 'wasm')).toBe(2);
     expect(fakeEnv.env.backends.onnx.wasm.numThreads).toBe(2);
     expect(fakeEnv.env.backends.onnx.wasm.simd).toBe(true);
     expect(fakeEnv.env.backends.onnx.wasm.proxy).toBe(false);
+    expect(configureOnnxWasmPaths(fakeEnv, 'wasm', 1)).toBe(1);
+    expect(fakeEnv.env.backends.onnx.wasm.numThreads).toBe(1);
+    expect(configureOnnxWasmPaths(fakeEnv, 'webgpu')).toBe(1);
+    expect(getOnnxSessionOptions('wasm')).toEqual({
+      enableCpuMemArena: false,
+      enableMemPattern: false,
+    });
+    expect(getOnnxSessionOptions('webgpu')).toEqual({
+      enableMemPattern: false,
+    });
 
     const unsetPathsEnv: {
       env: {
@@ -1678,6 +1700,129 @@ describe('WASM thread resolution and chat streaming optimization', () => {
       mjs: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.mjs',
       wasm: 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort-wasm-simd-threaded.wasm',
     });
+  });
+
+  it('skips automatic 384D embedding loading on <=4-core devices and caps SQLite bulk cache at -2000 KiB', async () => {
+    vi.stubGlobal('navigator', { hardwareConcurrency: 4 });
+    const { embedTextsPretrained } = await import('./engines/engines.ts');
+    expect(await embedTextsPretrained(['xin chào'], { allowDownload: false })).toBeNull();
+
+    const { withHighSpeedBulkPragmas } = await import('./infrastructure/knowledgeStore.ts');
+    const executedSql: string[] = [];
+    const fakeDb = {
+      exec(sql: string) {
+        executedSql.push(sql);
+      },
+    } as unknown as Parameters<typeof withHighSpeedBulkPragmas>[0];
+    await withHighSpeedBulkPragmas(fakeDb, async () => {});
+    const combinedSql = executedSql.join('\n');
+    expect(combinedSql).toContain('PRAGMA cache_size=-2000;');
+    expect(combinedSql).not.toContain('-131072');
+  });
+
+  it('gates LLM worker creation and loadLLM behind sequential knowledge bootstrap completion', async () => {
+    class GateMockWorker {
+      static instances: GateMockWorker[] = [];
+      url: string;
+      messages: WorkerMessage[] = [];
+      listeners = new Map<string, WorkerEventListener[]>();
+      terminated = false;
+      constructor(url: string) {
+        this.url = String(url);
+        GateMockWorker.instances.push(this);
+      }
+      addEventListener(type: string, cb: WorkerEventListener) {
+        const list = this.listeners.get(type) || [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      }
+      postMessage(msg: WorkerMessage) {
+        this.messages.push(msg);
+      }
+      emit(type: string, data: WorkerMessage) {
+        for (const cb of this.listeners.get(type) || []) {
+          cb({ data, message: data?.message });
+        }
+      }
+      terminate() {
+        this.terminated = true;
+      }
+    }
+
+    vi.stubGlobal('Worker', GateMockWorker);
+    let resolveGate!: (ready: boolean) => void;
+    const gatePromise = new Promise<boolean>((resolve) => {
+      resolveGate = resolve;
+    });
+    const readyRef = { current: false };
+    let runtimeRef: ReturnType<typeof useModelRuntime> | null = null;
+
+    function GateHarness() {
+      const searchClientRef = useRef<StubSearchClient | null>(null);
+      const runtime = useModelRuntime({
+        searchClientRef,
+        isKnowledgeReadyRef: readyRef,
+        waitForKnowledgeReady: () => gatePromise,
+      });
+      runtimeRef = runtime;
+      return <div data-testid="gate-llm-status">{runtime.llmState.status}</div>;
+    }
+
+    const { unmount } = render(<GateHarness />);
+    expect(GateMockWorker.instances.length).toBe(0);
+
+    let loadPromise: Promise<unknown> | null = null;
+    await act(async () => {
+      loadPromise = runtimeRef!.loadLLM();
+      await Promise.resolve();
+    });
+    // Still waiting for SQLite OPFS + DEMF v2 bootstrap: no LLM worker spawned yet.
+    expect(GateMockWorker.instances.length).toBe(0);
+    expect(screen.getByTestId('gate-llm-status').textContent).toBe('loading');
+
+    await act(async () => {
+      readyRef.current = true;
+      resolveGate(true);
+      await gatePromise;
+      await Promise.resolve();
+    });
+    expect(GateMockWorker.instances.some((w) => w.url.includes('llm.worker'))).toBe(true);
+    const llmWorker = GateMockWorker.instances.find((w) => w.url.includes('llm.worker'))!;
+    await act(async () => {
+      llmWorker.emit('message', {
+        requestId: llmWorker.messages[0].requestId,
+        type: 'loaded',
+        modelId: DEFAULT_LLM_MODEL.id,
+        device: 'wasm',
+        dtype: 'q4',
+        cached: true,
+      });
+      await loadPromise;
+    });
+    expect(screen.getByTestId('gate-llm-status').textContent).toBe('loaded');
+    unmount();
+
+    // If knowledge bootstrap fails (resolves false), loadLLM must fail fast without spawning LLM worker.
+    GateMockWorker.instances.length = 0;
+    const failedReadyRef = { current: false };
+    let failedRuntimeRef: ReturnType<typeof useModelRuntime> | null = null;
+    function FailedGateHarness() {
+      const searchClientRef = useRef<StubSearchClient | null>(null);
+      const runtime = useModelRuntime({
+        searchClientRef,
+        isKnowledgeReadyRef: failedReadyRef,
+        waitForKnowledgeReady: () => Promise.resolve(false),
+      });
+      failedRuntimeRef = runtime;
+      return <div data-testid="failed-gate-status">{runtime.llmState.status}</div>;
+    }
+    const failedView = render(<FailedGateHarness />);
+    await act(async () => {
+      await failedRuntimeRef!.loadLLM();
+    });
+    expect(GateMockWorker.instances.length).toBe(0);
+    expect(screen.getByTestId('failed-gate-status').textContent).toBe('error');
+    failedView.unmount();
   });
 
   it('suppresses unrelated knowledge candidates on unknown conversational prompts while preserving matched entries', () => {

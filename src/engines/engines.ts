@@ -8,6 +8,7 @@ import {
   normalizeRecordKeywords,
   validateKnowledgeQuestionAndAnswer,
   formatKnowledgeSourceLabel,
+  shouldUseOfflineEmbeddingOnly,
   sliceTextHeadSafe,
   sliceTextTailSafe,
   type ProgressCallback,
@@ -895,6 +896,7 @@ interface PretrainedEmbeddingExtractor {
 
 interface ExtractorOptions {
   allowDownload?: boolean;
+  forceLoad?: boolean;
   onProgress?: ProgressCallback;
 }
 
@@ -926,7 +928,10 @@ async function createExtractor({ onProgress }: { onProgress?: ProgressCallback }
   return extractor as unknown as PretrainedEmbeddingExtractor;
 }
 
-async function getExtractor({ allowDownload = false, onProgress }: ExtractorOptions = {}) {
+async function getExtractor({ allowDownload = false, forceLoad = false, onProgress }: ExtractorOptions = {}) {
+  if (!allowDownload && !forceLoad && shouldUseOfflineEmbeddingOnly()) {
+    return null;
+  }
   const generation = modelGeneration;
   const { ModelRegistry } = await getTransformers();
   if (generation !== modelGeneration) {
@@ -980,13 +985,13 @@ async function getExtractor({ allowDownload = false, onProgress }: ExtractorOpti
   return extractor;
 }
 
-export async function embedTextsPretrained(texts: unknown, { allowDownload = false, onProgress }: ExtractorOptions = {}) {
+export async function embedTextsPretrained(texts: unknown, { allowDownload = false, forceLoad = false, onProgress }: ExtractorOptions = {}) {
   if (!Array.isArray(texts) || texts.some((text) => typeof text !== 'string')) {
     throw new TypeError('Danh sách văn bản embedding không hợp lệ.');
   }
   const stringTexts = texts as string[];
   if (!stringTexts.length) return [];
-  const extractor = await getExtractor({ allowDownload, onProgress });
+  const extractor = await getExtractor({ allowDownload, forceLoad, onProgress });
   if (!extractor) return null;
   const output = await extractor(stringTexts, {
     pooling: 'cls',

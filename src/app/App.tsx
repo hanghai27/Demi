@@ -10,6 +10,14 @@ import { installWasmEngines, loadDemiWasm } from './../bindings/demiWasm.ts';
 
 const EMPTY_SUGGESTED_QUESTIONS = Object.freeze([]);
 
+function createKnowledgeReadyGate() {
+  let resolve!: (ready: boolean) => void;
+  const promise = new Promise<boolean>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve, settled: false };
+}
+
 export default function App() {
   const [theme, setTheme] = useState(() => {
     try {
@@ -93,6 +101,21 @@ export default function App() {
   const knowledgePackInputRef = useRef<HTMLInputElement | null>(null);
   const searchClientRef = useRef<ReturnType<typeof createKnowledgeSearchClient> | null>(null);
   const indexReadyRef = useRef(false);
+  const [initialKnowledgeGate] = useState(createKnowledgeReadyGate);
+  const knowledgeReadyGateRef = useRef(initialKnowledgeGate);
+  const settleKnowledgeReadyGate = useCallback((ready: boolean) => {
+    const gate = knowledgeReadyGateRef.current;
+    if (gate.settled) return;
+    gate.settled = true;
+    gate.resolve(ready);
+  }, []);
+  const resetKnowledgeReadyGate = useCallback(() => {
+    knowledgeReadyGateRef.current = createKnowledgeReadyGate();
+  }, []);
+  const waitForKnowledgeReady = useCallback(() => {
+    if (indexReadyRef.current) return Promise.resolve(true);
+    return knowledgeReadyGateRef.current.promise;
+  }, []);
   const {
     embeddingState,
     setEmbeddingState,
@@ -111,7 +134,11 @@ export default function App() {
     removeLLM: handleRemoveLLM,
     installEmbeddingModel: handleInstallEmbeddingModel,
     removeEmbeddingModel: handleRemoveEmbeddingModel,
-  } = useModelRuntime({ searchClientRef });
+  } = useModelRuntime({
+    searchClientRef,
+    isKnowledgeReadyRef: indexReadyRef,
+    waitForKnowledgeReady,
+  });
 
   const {
     messages,
@@ -221,7 +248,13 @@ export default function App() {
         error: '',
       });
     }
-  }, [initializeLearningState, setEmbeddingState]);
+    settleKnowledgeReadyGate(true);
+  }, [initializeLearningState, setEmbeddingState, settleKnowledgeReadyGate]);
+
+  const onBootstrapFailure = useCallback(() => {
+    settleKnowledgeReadyGate(false);
+    handleBootstrapFailure();
+  }, [handleBootstrapFailure, settleKnowledgeReadyGate]);
 
   const {
     isDataLoading,
@@ -235,8 +268,13 @@ export default function App() {
     searchClientRef,
     indexReadyRef,
     onInitialized: handleBootstrapInitialized,
-    onFailure: handleBootstrapFailure,
+    onFailure: onBootstrapFailure,
   });
+
+  const handleRetryBootstrap = useCallback(() => {
+    resetKnowledgeReadyGate();
+    retryBootstrap();
+  }, [resetKnowledgeReadyGate, retryBootstrap]);
 
   const isTypingRef = useRef(isTyping);
   const isStreamingRef = useRef(isStreaming);
@@ -560,7 +598,7 @@ export default function App() {
         isDataLoading={isDataLoading}
         dataLoadError={dataLoadError}
         dataLoadingStatus={bootstrapProgress?.label}
-        onRetryDataLoad={retryBootstrap}
+        onRetryDataLoad={handleRetryBootstrap}
         llmStatus={llmState.status}
         reviewCount={reviewCount}
         theme={theme}

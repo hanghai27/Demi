@@ -3358,7 +3358,15 @@ const LLM_BUSY_STATES = [
   'removing',
 ];
 
-export function useModelRuntime({ searchClientRef }: { searchClientRef: { current: SearchClientLike | null } }) {
+export function useModelRuntime({
+  searchClientRef,
+  isKnowledgeReadyRef,
+  waitForKnowledgeReady,
+}: {
+  searchClientRef: { current: SearchClientLike | null };
+  isKnowledgeReadyRef?: { current: boolean };
+  waitForKnowledgeReady?: () => Promise<boolean>;
+}) {
   const [embeddingState, setEmbeddingState] = useState<EmbeddingRuntimeState>({
     status: 'not-installed',
     progress: null,
@@ -3389,16 +3397,17 @@ export function useModelRuntime({ searchClientRef }: { searchClientRef: { curren
   const embeddingStatusRef = useRef(embeddingState.status);
 
   const mountedRef = useRef(false);
+  const isKnowledgeReadyRefRef = useRef(isKnowledgeReadyRef);
+  const waitForKnowledgeReadyRef = useRef(waitForKnowledgeReady);
 
   llmStatusRef.current = llmState.status;
   embeddingStatusRef.current = embeddingState.status;
+  isKnowledgeReadyRefRef.current = isKnowledgeReadyRef;
+  waitForKnowledgeReadyRef.current = waitForKnowledgeReady;
 
-  // ============================================
-  // CLIENT INITIALIZATION AND CLEANUP
-  // ============================================
-
-  useEffect(() => {
-    mountedRef.current = true;
+  const ensureLLMClient = useCallback((): LLMClientLike | null => {
+    if (!mountedRef.current) return null;
+    if (llmClientRef.current) return llmClientRef.current;
 
     const client = createLLMClient({
       onRuntimeChanged: ({ device, dtype }) => {
@@ -3423,8 +3432,31 @@ export function useModelRuntime({ searchClientRef }: { searchClientRef: { curren
     });
 
     llmClientRef.current = client;
+    return client;
+  }, []);
+
+  // ============================================
+  // CLIENT INITIALIZATION AND CLEANUP
+  // ============================================
+
+  useEffect(() => {
+    mountedRef.current = true;
+    let active = true;
+    const waitGate = waitForKnowledgeReadyRef.current;
+    // Sequential Boot: when a knowledge bootstrap gate is supplied, defer
+    // creating the LLM client until SQLite OPFS + DEMF v2 completes.
+    if (!waitGate || isKnowledgeReadyRefRef.current?.current) {
+      ensureLLMClient();
+    } else {
+      void waitGate().then((ready) => {
+        if (active && ready && mountedRef.current) {
+          ensureLLMClient();
+        }
+      });
+    }
 
     return () => {
+      active = false;
       mountedRef.current = false;
 
       llmOpSeqRef.current += 1;
@@ -3436,15 +3468,18 @@ export function useModelRuntime({ searchClientRef }: { searchClientRef: { curren
         llmIdleTimerRef.current = null;
       }
 
+      const existingClient = llmClientRef.current;
       llmClientRef.current = null;
 
-      try {
-        client.dispose();
-      } catch (error) {
-        console.warn(
-          'Demi: không thể dispose LLM client.',
-          error
-        );
+      if (existingClient) {
+        try {
+          existingClient.dispose();
+        } catch (error) {
+          console.warn(
+            'Demi: không thể dispose LLM client.',
+            error
+          );
+        }
       }
 
       const ownedClient = ownedSearchClientRef.current;
@@ -3466,7 +3501,7 @@ export function useModelRuntime({ searchClientRef }: { searchClientRef: { curren
         }
       }
     };
-  }, [searchClientRef]);
+  }, [ensureLLMClient, searchClientRef]);
 
   // ============================================
   // LLM TIMER
@@ -3625,10 +3660,7 @@ export function useModelRuntime({ searchClientRef }: { searchClientRef: { curren
   // ============================================
 
   const loadLLM = useCallback(async () => {
-    const client = llmClientRef.current;
-
     if (
-      !client ||
       !mountedRef.current ||
       LLM_BUSY_STATES.includes(llmStatusRef.current)
     ) {
@@ -3645,6 +3677,34 @@ export function useModelRuntime({ searchClientRef }: { searchClientRef: { curren
       progress: null,
       error: '',
     }));
+
+    // Enforce Sequential Boot: SQLite OPFS + DEMF v2 must finish allocating
+    // WebAssembly.Memory before Gemma 3 270M is loaded in llm.worker.ts.
+    if (waitForKnowledgeReady && !isKnowledgeReadyRef?.current) {
+      const ready = await waitForKnowledgeReady();
+      if (
+        !mountedRef.current ||
+        llmOpSeqRef.current !== opSeq
+      ) {
+        return;
+      }
+      if (!ready) {
+        setLLMError(
+          new Error('Kho kiến thức chưa sẵn sàng; chưa thể nạp mô hình AI.'),
+          'Không thể nạp mô hình AI.'
+        );
+        return;
+      }
+    }
+
+    const client = ensureLLMClient();
+    if (
+      !client ||
+      !mountedRef.current ||
+      llmOpSeqRef.current !== opSeq
+    ) {
+      return;
+    }
 
     try {
       const result = await client.load(
@@ -3701,8 +3761,11 @@ export function useModelRuntime({ searchClientRef }: { searchClientRef: { curren
     }
   }, [
     clearLLMIdleUnload,
+    ensureLLMClient,
+    isKnowledgeReadyRef,
     scheduleLLMIdleUnload,
     setLLMError,
+    waitForKnowledgeReady,
   ]);
 
   // ============================================

@@ -8,6 +8,7 @@ import {
   formatErrorMessage,
   type KnowledgeExportReport,
   mergeHybridRankedCandidates,
+  shouldUseOfflineEmbeddingOnly,
   sliceTextHeadSafe,
   tokenizeDemfText,
   type UnknownRecord,
@@ -1943,12 +1944,14 @@ async function searchKnowledgeVectorsAccelerated(
   }
   const db = await requireSqliteKnowledgeDb();
   const { generationId } = sqliteEnsureActiveGeneration(db);
-  const pretrained = await sqliteSearchPretrainedKnowledgeVectors(db, generationId, query, {
-    source,
-    limit: Math.max(DEMF_STAGE1_MIN_POOL, limit),
-    candidateLimit,
-    minScore: -1,
-  });
+  const pretrained = shouldUseOfflineEmbeddingOnly()
+    ? null
+    : await sqliteSearchPretrainedKnowledgeVectors(db, generationId, query, {
+        source,
+        limit: Math.max(DEMF_STAGE1_MIN_POOL, limit),
+        candidateLimit,
+        minScore: -1,
+      });
   if (pretrained?.length) {
     const index = ensureWorkerFlatIndexSynced(db, generationId);
     return rerankResultsWithGlobalBm25(index, generationId, query, pretrained, {
@@ -2009,7 +2012,7 @@ async function searchHybridDetailedAccelerated(
         candidateLimit,
         minScore: -1,
       })
-    : (sqliteGetPretrainedEmbeddingMetadata(db)?.ready
+    : (!shouldUseOfflineEmbeddingOnly() && sqliteGetPretrainedEmbeddingMetadata(db)?.ready
       ? await sqliteSearchPretrainedKnowledgeVectors(db, generationId, query, {
           source,
           limit: Math.max(DEMF_STAGE1_MIN_POOL, vectorLimit),
@@ -2163,20 +2166,24 @@ async function syncWorkerFlatIndexAfterMutation(
 const isDedicatedWorkerEnv =
   typeof self !== 'undefined' && typeof self.addEventListener === 'function';
 
-const wasmRuntimeReady = isDedicatedWorkerEnv
-  ? loadDemiWasm().then((wasm) => {
-      installWasmEngines(wasm);
-      if (wasm?.DemiFlatIndex) {
-        workerFlatIndex.enableRustBackend(wasm.DemiFlatIndex, getDemiWasmMemory());
-      } else {
-        workerFlatIndex.disableRustBackend();
-      }
-    }).catch((error) => {
-      // Never leave RPC callers hanging: WASM-dependent calls fail per-request
-      // with their own errors, while pure-SQL db-invoke paths stay usable.
-      console.error('Demi WASM không khởi tạo được trong worker tìm kiếm.', error);
-    })
-  : Promise.resolve();
+let wasmRuntimeReadyPromise: Promise<void> | null = null;
+
+function ensureWasmRuntimeReady(): Promise<void> {
+  if (!isDedicatedWorkerEnv) return Promise.resolve();
+  wasmRuntimeReadyPromise ??= loadDemiWasm().then((wasm) => {
+    installWasmEngines(wasm);
+    if (wasm?.DemiFlatIndex) {
+      workerFlatIndex.enableRustBackend(wasm.DemiFlatIndex, getDemiWasmMemory());
+    } else {
+      workerFlatIndex.disableRustBackend();
+    }
+  }).catch((error) => {
+    // Never leave RPC callers hanging: WASM-dependent calls fail per-request
+    // with their own errors, while pure-SQL db-invoke paths stay usable.
+    console.error('Demi WASM không khởi tạo được trong worker tìm kiếm.', error);
+  });
+  return wasmRuntimeReadyPromise;
+}
 
 // ---------------------------------------------------------------------------
 // SQLite RPC host.
@@ -2669,6 +2676,7 @@ function ensureOpfsRpcChannel(): BroadcastChannel | null {
 async function initializeOpfsRpcRole(): Promise<WorkerRpcRole> {
   const channel = ensureOpfsRpcChannel();
   await knowledgeStoreModule.initSqliteKnowledgeDb();
+  await ensureWasmRuntimeReady();
   const mode = knowledgeStoreModule.getSqliteKnowledgeStorageMode();
   if (mode === 'follower') {
     if (!channel) {
@@ -2689,7 +2697,10 @@ async function initializeOpfsRpcRole(): Promise<WorkerRpcRole> {
 }
 
 function ensureOpfsRpcRole(): Promise<WorkerRpcRole> {
-  opfsRpcRolePromise ??= initializeOpfsRpcRole();
+  opfsRpcRolePromise ??= initializeOpfsRpcRole().catch((error) => {
+    opfsRpcRolePromise = null;
+    throw error;
+  });
   return opfsRpcRolePromise;
 }
 
@@ -2745,7 +2756,7 @@ function isKnowledgeExportReport(value: unknown): value is KnowledgeExportReport
 }
 
 async function dispatchKnowledgeWorkerMessage(incoming: UnknownRecord): Promise<void> {
-    await wasmRuntimeReady;
+    await ensureWasmRuntimeReady();
     const requestId = incoming.requestId;
     const channel = incoming.channel;
     const type = incoming.type;

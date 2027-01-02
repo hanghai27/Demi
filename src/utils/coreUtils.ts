@@ -1113,19 +1113,44 @@ export function mergeHybridRankedCandidates<TRecord extends UnknownRecord>(
   return [...merged.values()].slice(0, maxCandidates);
 }
 
-export function isWasmMultiThreadingSupported() {
+export const MAX_WASM_LLM_THREADS = 2;
+export const MIN_CORES_FOR_MULTI_THREAD_WASM = 4;
+
+export function isWasmMultiThreadingSupported(): boolean {
   const isolated = typeof self !== 'undefined'
     ? Boolean(self.crossOriginIsolated)
     : Boolean(typeof globalThis !== 'undefined' && globalThis.crossOriginIsolated);
   return isolated && typeof SharedArrayBuffer !== 'undefined';
 }
 
-export function resolveOptimalWasmThreads() {
+export function shouldUseOfflineEmbeddingOnly(): boolean {
+  const cores = typeof navigator !== 'undefined'
+    ? navigator.hardwareConcurrency
+    : undefined;
+  if (cores === undefined || !Number.isFinite(cores)) return false;
+  return cores <= MIN_CORES_FOR_MULTI_THREAD_WASM;
+}
+
+export function resolveOptimalWasmThreads(threadLimit?: number): number {
   if (!isWasmMultiThreadingSupported()) return 1;
   const cores = typeof navigator !== 'undefined'
     ? navigator.hardwareConcurrency ?? 2
     : 2;
-  return Math.min(2, Math.max(1, cores - 1));
+  if (!Number.isFinite(cores) || cores < MIN_CORES_FOR_MULTI_THREAD_WASM) {
+    return 1;
+  }
+  const budget = Math.min(MAX_WASM_LLM_THREADS, Math.max(1, cores - 2));
+  if (threadLimit === undefined) return budget;
+  return Math.max(1, Math.min(budget, Math.floor(threadLimit)));
+}
+
+export function getOnnxSessionOptions(device = 'wasm'): {
+  enableCpuMemArena?: boolean;
+  enableMemPattern: boolean;
+} {
+  return device === 'wasm'
+    ? { enableCpuMemArena: false, enableMemPattern: false }
+    : { enableMemPattern: false };
 }
 
 interface TransformersOnnxWasmEnv {
@@ -1156,18 +1181,16 @@ export function configureOnnxWasmPaths(
   transformers: unknown,
   device = 'wasm',
   threadLimit?: number,
-) {
+): number {
+  const appliedThreads = device === 'webgpu'
+    ? 1
+    : resolveOptimalWasmThreads(threadLimit);
   const wasmEnv = (transformers as TransformersModuleLike | null | undefined)
     ?.env?.backends?.onnx?.wasm;
-  if (!wasmEnv) return;
+  if (!wasmEnv) return appliedThreads;
   wasmEnv.proxy = false;
   wasmEnv.simd = true;
-  const optimalThreads = resolveOptimalWasmThreads();
-  wasmEnv.numThreads = device === 'webgpu'
-    ? 1
-    : threadLimit === undefined
-      ? optimalThreads
-      : Math.max(1, Math.min(optimalThreads, Math.floor(threadLimit)));
+  wasmEnv.numThreads = appliedThreads;
   // @huggingface/transformers defaults wasmPaths to the WebGPU .asyncify build,
   // which omits CPU GatherBlockQuantized needed by quantized models on WASM.
   const suffix = device === 'webgpu' ? '.asyncify' : '';
@@ -1177,7 +1200,7 @@ export function configureOnnxWasmPaths(
       mjs: `${current}ort-wasm-simd-threaded${suffix}.mjs`,
       wasm: `${current}ort-wasm-simd-threaded${suffix}.wasm`,
     };
-    return;
+    return appliedThreads;
   }
   const currentPaths = current as { mjs?: unknown; wasm?: unknown } | null | undefined;
   if (typeof currentPaths?.mjs === 'string' && typeof currentPaths?.wasm === 'string') {
@@ -1191,7 +1214,7 @@ export function configureOnnxWasmPaths(
         `ort-wasm-simd-threaded${suffix}.wasm`
       ),
     };
-    return;
+    return appliedThreads;
   }
   const version = (transformers as TransformersModuleLike | null | undefined)
     ?.env?.backends?.onnx?.versions?.web;
@@ -1202,6 +1225,7 @@ export function configureOnnxWasmPaths(
       wasm: `${prefix}ort-wasm-simd-threaded${suffix}.wasm`,
     };
   }
+  return appliedThreads;
 }
 
 export function configureTransformersEnv<T>(transformers: T, {

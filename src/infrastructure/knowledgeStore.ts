@@ -24,6 +24,7 @@ import {
   getWasmBackupReconcileEngine,
   getWasmStorageOpsEngine,
   sha256Hex,
+  shouldUseOfflineEmbeddingOnly,
   uniqueTrimmedStrings,
   validateBatchSize,
   type KnowledgeSource,
@@ -715,6 +716,7 @@ const SQLITE_SCHEMA_SQL = `
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 PRAGMA busy_timeout=10000;
+PRAGMA cache_size=-2000;
 CREATE TABLE IF NOT EXISTS knowledge_generations(
   generationId TEXT PRIMARY KEY,
   parentGenerationId TEXT,
@@ -838,6 +840,15 @@ function isOpfsUnavailableError(error: unknown): boolean {
   return name === 'NotSupportedError' ||
     name === 'SecurityError' ||
     /OPFS SQLite (?:SAH pool VFS|database constructor) is unavailable/i.test(message);
+}
+
+function isWasmMemoryRangeError(error: unknown): boolean {
+  const name = error !== null && typeof error === 'object' && 'name' in error
+    ? error.name
+    : null;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return (name === 'RangeError' && /WebAssembly\.Memory|could not allocate|out of memory|memory/i.test(message)) ||
+    /WebAssembly\.Memory\(\): could not allocate memory/i.test(message);
 }
 
 export async function openSqliteDatabaseWithOpfsLock(
@@ -1013,6 +1024,13 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
           sqliteKnowledgeStorageMode = 'follower';
           return null;
         } catch (error) {
+          if (isWasmMemoryRangeError(error)) {
+            console.warn(
+              'Demi: SQLite OPFS gặp lỗi cấp phát bộ nhớ WebAssembly; thoát nhanh sang lưu trữ bộ nhớ (:memory:).',
+              error,
+            );
+            return openMemoryDb();
+          }
           if (isOpfsUnavailableError(error)) {
             console.info(
               'Demi: OPFS SQLite không được hỗ trợ; chuyển sang lưu trữ tạm thời (:memory:).',
@@ -1025,6 +1043,13 @@ export function initSqliteKnowledgeDb(): Promise<SqliteDatabase | null> {
       } catch (error) {
         sqliteKnowledgePromise = null;
         sqliteKnowledgeStorageMode = 'unavailable';
+        if (isWasmMemoryRangeError(error)) {
+          console.warn(
+            'Demi: SQLite WASM gặp RangeError khi cấp phát WebAssembly.Memory; dừng nhanh thay vì treo RPC.',
+            error,
+          );
+          throw error;
+        }
         if (isOpfsAccessHandleConflict(error)) {
           console.info(
             'Demi: OPFS access handle đang được tiến trình ngoài Web Lock sử dụng; không mở :memory: để tránh phân kỳ dữ liệu.',
@@ -1115,9 +1140,9 @@ export const SQLITE_BULK_LOAD_THRESHOLD = 10_000;
 
 /**
  * Shared high-speed bulk-load PRAGMA wrapper for both opfs-sahpool and :memory:.
- * Temporarily switches journal_mode/synchronous OFF and allocates a 128 MiB cache
- * during bulk inserts, then always restores locking_mode/synchronous/journal_mode
- * back to WAL + NORMAL inside finally.
+ * Temporarily switches journal_mode/synchronous OFF while keeping cache_size
+ * bounded to 2 MiB (-2000) to avoid WebAssembly.Memory spikes, then always
+ * restores locking_mode/synchronous/journal_mode back to WAL + NORMAL.
  */
 export async function withHighSpeedBulkPragmas<T>(
   db: SqliteDatabase,
@@ -1126,7 +1151,7 @@ export async function withHighSpeedBulkPragmas<T>(
   db.exec([
     'PRAGMA journal_mode=OFF;',
     'PRAGMA synchronous=OFF;',
-    'PRAGMA cache_size=-131072;',
+    'PRAGMA cache_size=-2000;',
     'PRAGMA temp_store=MEMORY;',
     'PRAGMA locking_mode=EXCLUSIVE;',
   ].join('\n'));
@@ -1138,6 +1163,7 @@ export async function withHighSpeedBulkPragmas<T>(
         'PRAGMA locking_mode=NORMAL;',
         'PRAGMA synchronous=NORMAL;',
         'PRAGMA journal_mode=WAL;',
+        'PRAGMA cache_size=-2000;',
       ].join('\n'));
     } catch {
       // Keep original work error if DB closed.
@@ -2862,10 +2888,12 @@ export async function sqliteSearchPretrainedKnowledgeVectors(
   query: string,
   options: VectorSearchOptions = {},
 ): Promise<KnowledgeSearchResult[] | null> {
+  if (shouldUseOfflineEmbeddingOnly()) return null;
   const metadata = sqliteGetPretrainedEmbeddingMetadata(db);
   if (!metadata?.ready) return null;
-  const [queryVector] = (await embedTextsPretrained([query])) || [];
-  if (!queryVector) throw new Error('Pretrained embedding model returned no query vector.');
+  const vectors = await embedTextsPretrained([query]);
+  const queryVector = vectors?.[0];
+  if (!queryVector) return null;
   return sqliteSearchPretrainedVectors(db, generationId, queryVector, options);
 }
 
@@ -3853,7 +3881,7 @@ export async function sqliteRebuildPretrainedEmbeddingIndex(
   const writer = createSqliteRecordWriter(db, generationId);
   try {
     await forEachSqliteRecordPage(db, generationId, batchSize, async (page) => {
-      const vectors = await embedTextsPretrained(page.records.map(getRecordEmbeddingInput));
+      const vectors = await embedTextsPretrained(page.records.map(getRecordEmbeddingInput), { forceLoad: true });
       if (!vectors) {
         throw new Error('Pretrained embedding model is not available in the browser cache.');
       }

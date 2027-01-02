@@ -884,8 +884,10 @@ async function runBrowserStorageTest(): Promise<void> {
       timeoutMessage: 'Timed out waiting for storage browser test server.',
     });
 
+    const executablePath = resolveChromiumExecutablePath();
     browser = await chromium.launch({
       headless: true,
+      ...(executablePath ? { executablePath } : {}),
       args: ['--disable-dev-shm-usage', '--no-sandbox'],
     });
     const context = await browser.newContext();

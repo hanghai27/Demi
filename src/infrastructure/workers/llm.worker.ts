@@ -9,9 +9,9 @@ import {
   configureOnnxWasmPaths,
   configureTransformersEnv,
   formatErrorMessage,
+  getOnnxSessionOptions,
   isAbortError,
   isWasmMultiThreadingSupported,
-  resolveOptimalWasmThreads,
   type TransformersModule,
   type UnknownRecord,
 } from '../../utils/coreUtils.ts';
@@ -512,15 +512,10 @@ async function createPipeline(
   const { pipeline } = transformers;
   const { adapter, reason: _reason, ...pipelineOptions } = options;
   setOnnxWebGpuAdapter(transformers, pipelineOptions.device === 'webgpu' ? adapter : null);
-  configureOnnxWasmPaths(transformers, pipelineOptions.device, threadLimit);
+  const appliedThreads = configureOnnxWasmPaths(transformers, pipelineOptions.device, threadLimit);
   initializedWasmDevice = pipelineOptions.device;
-  if (pipelineOptions.device === 'wasm') {
-    const optimalThreads = resolveOptimalWasmThreads();
-    activeWasmThreads = threadLimit === undefined
-      ? optimalThreads
-      : Math.max(1, Math.min(optimalThreads, Math.floor(threadLimit)));
-  } else {
-    activeWasmThreads = 1;
+  activeWasmThreads = appliedThreads;
+  if (pipelineOptions.device !== 'wasm') {
     hasCompiledWebGpuShader = false;
   }
 
@@ -529,9 +524,7 @@ async function createPipeline(
     dtype: pipelineOptions.dtype as TextGenPipelineOptions['dtype'],
     revision: model.revision,
     progress_callback: progressCallback(requestId) as TextGenPipelineOptions['progress_callback'],
-    session_options: pipelineOptions.device === 'wasm'
-      ? { enableCpuMemArena: false, enableMemPattern: false }
-      : { enableMemPattern: false },
+    session_options: getOnnxSessionOptions(pipelineOptions.device),
   };
 
   if (pipelineOptions.device !== 'webgpu') {
